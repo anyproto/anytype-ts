@@ -470,8 +470,24 @@ const macChainTrusted = async (certs, opt = {}) => {
 	};
 };
 
-/** Windows: mcpb's own check, the one Claude Desktop runs (X509Chain, the code-signing EKU, online revocation) */
-const winChainTrusted = async (certs) => (await mcpbSign()).verifyCertificateChain(Buffer.from(toPem(certs[0])), certs.slice(1).map(c => Buffer.from(toPem(c))));
+/**
+ * Windows: mcpb's own check, the one Claude Desktop runs (X509Chain, the code-signing EKU, online revocation). mcpb
+ * starts powershell.exe with this process's environment, so PSModulePath is left out for the call (see windowsPsEnv
+ * in electron/hook/verify-forwarder.js: under a PowerShell 7 step, Windows PowerShell can't load its own modules)
+ */
+const winChainTrusted = async (certs) => {
+	const verify = (await mcpbSign()).verifyCertificateChain;
+	const saved = process.env.PSModulePath;
+
+	delete process.env.PSModulePath;
+	try {
+		return await verify(Buffer.from(toPem(certs[0])), certs.slice(1).map(c => Buffer.from(toPem(c))));
+	} finally {
+		if (saved !== undefined) {
+			process.env.PSModulePath = saved;
+		};
+	};
+};
 
 /** The OS trust-store check of this host, or null where there is none (Linux: Claude Desktop's own check differs per distribution) */
 const defaultChainCheck = (platform = process.platform) => ({ darwin: macChainTrusted, win32: winChainTrusted })[platform] || null;

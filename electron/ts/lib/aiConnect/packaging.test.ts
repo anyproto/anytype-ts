@@ -342,6 +342,36 @@ describe.skipIf(!posix)('prepare-forwarder', () => {
 		expect(await signed(OURS)).toMatchObject({ signed: true, namespace: 'release', files: { 'win32-x64': path.join(root, 'dist', 'anytype-mcp.exe') } });
 		await expect(signed('CN=Other')).rejects.toThrow(/could not be signed: .*another publisher/);
 	});
+
+	test('CI-PS: Windows PowerShell gets no PSModulePath, and an empty answer says what PowerShell printed', () => {
+		const saved = { ...process.env };
+
+		try {
+			// A PowerShell 7 step puts its module folders here; Windows PowerShell then can't load Get-AuthenticodeSignature
+			process.env.PSModulePath = 'C:\\Program Files\\PowerShell\\7\\Modules';
+			process.env.psmodulepath_other = 'kept';
+
+			const env = verifier.windowsPsEnv({ ANYTYPE_MCP_FILE: 'C:\\x\\anytype-mcp.exe' });
+
+			expect(Object.keys(env).filter(k => (k.toLowerCase() == 'psmodulepath'))).toEqual([]);
+			expect(env.ANYTYPE_MCP_FILE).toBe('C:\\x\\anytype-mcp.exe');
+			expect(env.psmodulepath_other).toBe('kept');
+			expect(env.PATH ?? env.Path).toBe(process.env.PATH ?? process.env.Path);
+		} finally {
+			for (const k of Object.keys(process.env)) {
+				if (!(k in saved)) {
+					delete process.env[k];
+				};
+			};
+			Object.assign(process.env, saved);
+		};
+
+		const OURS = 'CN=Any Association, O=Any Association, C=CH';
+		const failed = '||\r\nGet-AuthenticodeSignature : The \'Get-AuthenticodeSignature\' command was found in the module \'Microsoft.PowerShell.Security\', but the module could not be loaded.';
+
+		expect(() => verifier.verifyWindowsSignature('C:\\x\\anytype-mcp.exe', () => failed, OURS)).toThrow(/no answer: \|\| Get-AuthenticodeSignature : .*could not be loaded/);
+		expect(() => verifier.verifyWindowsSignature('C:\\x\\anytype-mcp.exe', () => '', OURS)).toThrow(/\(no answer\)/);
+	});
 });
 
 describe.skipIf(!posix)('the packaged app verifies against its own metadata (clean and incremental builds)', () => {

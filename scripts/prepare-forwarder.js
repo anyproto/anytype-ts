@@ -32,7 +32,7 @@ const NAME = 'anytype-mcp';
 const IDENTIFIER = 'com.anytype.mcp';
 /** One constant for this script, the packaged-app check and main */
 const MIN_FORWARDER_REV = require('../electron/json/aiConnect.forwarder.json').minRev;
-const { forwarderMarkers } = require('../electron/hook/verify-forwarder.js');
+const { forwarderMarkers, windowsPsEnv } = require('../electron/hook/verify-forwarder.js');
 
 const log = (...args) => console.log('[prepare-forwarder]', ...args);
 
@@ -156,7 +156,7 @@ const authenticodeStatus = (file) => {
 
 	try {
 		return execFileSync(ps, [ '-NoProfile', '-NonInteractive', '-Command', '(Get-AuthenticodeSignature -LiteralPath $env:ANYTYPE_MCP_FILE).Status' ], {
-			encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'ignore' ], env: { ...process.env, ANYTYPE_MCP_FILE: file },
+			encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'ignore' ], env: windowsPsEnv({ ANYTYPE_MCP_FILE: file }),
 		}).trim();
 	} catch (e) {
 		return '';
