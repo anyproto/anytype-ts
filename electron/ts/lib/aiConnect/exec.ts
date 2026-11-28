@@ -44,6 +44,18 @@ export const childEnvironment = (base: NodeJS.ProcessEnv, overlay: Record<string
 	return ret;
 };
 
+/**
+ * The environment of a child `file`: `childEnvironment`, and Windows PowerShell 5.1 never gets PSModulePath. Started
+ * from PowerShell 7 (a CI step, a user's terminal), the variable lists PowerShell 7's module folders first and
+ * Windows PowerShell then can't load its own Microsoft.PowerShell.Security (Get-Acl, Set-Acl,
+ * Get-AuthenticodeSignature answer nothing); without it, Windows PowerShell uses its defaults.
+ */
+export const spawnEnvironment = (file: string, base: NodeJS.ProcessEnv, overlay: Record<string, string | null> = {}, platform: NodeJS.Platform = process.platform): Record<string, string> => {
+	const windowsPowerShell = (platform == 'win32') && /(^|[\\/])powershell\.exe$/i.test(file);
+
+	return childEnvironment(base, windowsPowerShell ? { ...overlay, PSModulePath: null } : overlay, platform);
+};
+
 const POLL_MS = 25;
 
 const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
@@ -168,7 +180,7 @@ export const runFile = (file: string, args: string[], opts: RunOptions & { cwd: 
 		// spawn, not execFile: execFile drops `detached`
 		child = spawn(file, args, {
 			cwd: opts.cwd,
-			env: childEnvironment(process.env, opts.env),
+			env: spawnEnvironment(file, process.env, opts.env),
 			windowsHide: true,
 			shell: false,
 			detached: group,
