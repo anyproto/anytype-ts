@@ -1,6 +1,6 @@
 {
 	"name": "anytype",
-	"version": "0.58.0-alpha",
+	"version": "0.57.10-alpha",
 	"description": "Anytype",
 	"main": "electron.js",
 	"scripts": {
