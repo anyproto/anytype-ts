@@ -424,8 +424,10 @@ const unremovable = (t: ConfigTarget): AiError | null => {
 const primary = {
 	plan: async (ctx: Ctx, det: Detected, rec: AiRecord | null, base: AiPlan): Promise<AiPlan> => {
 		const bundle = bundleInfo(ctx.env);
-		// Always Full (§3.3): the bundle's manifest starts `serve --tier full`
-		const plan: AiPlan = { ...base, tier: 'full', method: 'package', nextStep: 'confirmInApp', sentenceKey: 'aiConnectPlanPackage', steps: [], bundleSigned: !!bundle?.signed };
+		// Always Full (§3.3): the bundle's manifest starts `serve --tier full`. `bundleSigned`: the bundle carries a
+		// signature (the UI's "Developer: unknown" note), which a release build's bundle doesn't while bundle signing is off;
+		// `signed` (the release forwarder) still picks the extension id and the copy's name
+		const plan: AiPlan = { ...base, tier: 'full', method: 'package', nextStep: 'confirmInApp', sentenceKey: 'aiConnectPlanPackage', steps: [], bundleSigned: !!bundle?.signerFingerprint };
 
 		if (!bundleUsable(bundle)) {
 			// No bundle to install (damaged, or a build without one): Claude's settings file by hand, where it can run

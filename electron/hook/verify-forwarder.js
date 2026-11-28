@@ -1,7 +1,9 @@
 /**
  * Checks the forwarder `anytype-mcp` inside a packaged app (docs/plans/…/anytype-mcp-plan.md §4.4):
  * - its sha256 equals the build's metadata (electron/json/aiConnect.build.json inside app.asar);
- * - Anytype.mcpb matches the metadata and carries the same forwarder bytes;
+ * - Anytype.mcpb matches the metadata and carries the same forwarder bytes; macOS and Windows: it must be there with
+ *   `--require-bundle` (releases and nightlies) and signed only with `--require-bundle-signed` (bundle signing on:
+ *   MCPB_SIGN_REQUIRED; it is off by default, since current Claude Desktop can't install a signed bundle);
  * - no script of the old Node connector is left under dist/mcp;
  * - a release build (`signed: true`): macOS — `codesign --verify --strict`, the identifier com.anytype.mcp,
  *   the hardened runtime and no entitlements; Windows — Authenticode `Valid` with a timestamp;
@@ -17,7 +19,7 @@
  * packages, where it automates the plan's spikes S2 (`signIgnore` keeps the pre-signed binary) and S4
  * (the sign hook's early return leaves the forwarder's bytes unchanged):
  *
- *   node electron/hook/verify-forwarder.js <appDir> [--require-signed] [--require-bundle] [--arch x64|arm64]
+ *   node electron/hook/verify-forwarder.js <appDir> [--require-signed] [--require-bundle] [--require-bundle-signed] [--arch x64|arm64]
  *
  * `<appDir>`: Anytype.app (macOS) or the unpacked folder (win-unpacked, linux-unpacked).
  */
@@ -390,7 +392,8 @@ const verifyMacArch = (file, arch) => {
 };
 
 /**
- * @param {{ appDir: string, platform: string, arch: string, requireSigned?: boolean, requireBundle?: boolean }} opt
+ * @param {{ appDir: string, platform: string, arch: string, requireSigned?: boolean, requireBundle?: boolean, requireBundleSigned?: boolean }} opt
+ *   `requireBundle`: macOS / Windows must ship Anytype.mcpb; `requireBundleSigned`: and it must be signed (implies `requireBundle`)
  * @returns {Promise<'verified' | 'none'>} `none`: the build ships no forwarder (allowed only without `requireSigned`)
  */
 const verify = async (opt) => {
@@ -469,9 +472,9 @@ const verify = async (opt) => {
 	if (opt.platform != 'linux') {
 		const bundle = path.join(mcpDir, 'Anytype.mcpb');
 
-		// Q12: a build may ship no bundle (its signing inputs were not given): Claude then uses the config route.
-		// A release requires one (`--require-bundle`)
-		if (!meta.mcpb && !opt.requireBundle) {
+		// A development build may ship no bundle (Claude then uses the config route); releases and nightlies require one
+		// (`--require-bundle`), signed or not
+		if (!meta.mcpb && !opt.requireBundle && !opt.requireBundleSigned) {
 			if (fs.existsSync(bundle)) {
 				fail('an Anytype.mcpb is packaged that the metadata does not describe');
 			};
@@ -489,8 +492,9 @@ const verify = async (opt) => {
 		if (sha256(data) != meta.mcpb.sha256) {
 			fail('Anytype.mcpb differs from the one the metadata describes');
 		};
-		if (meta.signed && !meta.mcpb.signerFingerprint) {
-			fail('Anytype.mcpb of a signed build is not signed');
+		// A signer only when bundle signing is on: the metadata names it and the file carries the signature block
+		if (opt.requireBundleSigned && (!meta.mcpb.signerFingerprint || zipPart(data).equals(data))) {
+			fail('Anytype.mcpb is not signed, but bundle signing is on (MCPB_SIGN_REQUIRED)');
 		};
 
 		const zip = await JSZip.loadAsync(zipPart(data));
@@ -535,7 +539,10 @@ const verifyPackaged = async (context) => {
 	const appDir = (platform == 'darwin') ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`) : context.appOutDir;
 	const res = await verify({
 		appDir, platform, arch: ARCH[context.arch] || process.arch,
-		requireSigned: process.env.FORWARDER_SIGN_REQUIRED == '1', requireBundle: process.env.MCPB_SIGN_REQUIRED == '1',
+		// The release flavour (releases and nightlies) ships the bundle; a signed one only when bundle signing is on
+		requireSigned: process.env.FORWARDER_SIGN_REQUIRED == '1',
+		requireBundle: (process.env.FORWARDER_SIGN_REQUIRED == '1') || (process.env.MCPB_SIGN_REQUIRED == '1'),
+		requireBundleSigned: process.env.MCPB_SIGN_REQUIRED == '1',
 	});
 
 	console.log(`[verify-forwarder] ${platform} ${ARCH[context.arch] || ''}: ${res}`);
@@ -557,7 +564,7 @@ if (require.main === module) {
 	const appDir = args.find((it, i) => !it.startsWith('--') && ((archAt < 0) || (i != (archAt + 1))));
 
 	if (!appDir || !MAC_ARCH[arch]) {
-		console.error('usage: verify-forwarder.js <appDir> [--require-signed] [--require-bundle] [--arch x64|arm64]');
+		console.error('usage: verify-forwarder.js <appDir> [--require-signed] [--require-bundle] [--require-bundle-signed] [--arch x64|arm64]');
 		process.exit(2);
 	};
 
@@ -567,6 +574,7 @@ if (require.main === module) {
 		arch,
 		requireSigned: args.includes('--require-signed'),
 		requireBundle: args.includes('--require-bundle'),
+		requireBundleSigned: args.includes('--require-bundle-signed'),
 	}).then(res => {
 		console.log(`[verify-forwarder] ${appDir}: ${res}`);
 	}).catch(e => {

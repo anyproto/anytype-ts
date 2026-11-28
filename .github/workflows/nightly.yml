@@ -418,10 +418,9 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=8192
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN_NIGHTLY }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN_NIGHTLY }}
-          # PENDING (Roma): whether nightlies must sign the Claude Desktop bundle. The default is no: a nightly ships no
-          # Anytype.mcpb (Claude uses the config route there). ONE SWITCH: set the repository variable
-          # NIGHTLY_MCPB_SIGN_REQUIRED to 1 and a macOS / Windows nightly keeps its unsigned bundle here for "Sign the Claude
-          # Desktop bundle" below, as a release does. Linux builds no bundle
+          # The Claude Desktop bundle ships UNSIGNED, as in a release (current Claude Desktop can't install a signed one).
+          # ONE SWITCH: the repository variable NIGHTLY_MCPB_SIGN_REQUIRED=1 makes a macOS / Windows nightly keep it here
+          # for "Sign the Claude Desktop bundle" below. Linux builds no bundle
           MCPB_SIGN_DEFERRED: ${{ vars.NIGHTLY_MCPB_SIGN_REQUIRED == '1' && !startsWith(matrix.os, 'ubuntu-') && '1' || '' }}
           # The release flavour of the forwarder: it must be signed (Windows: by "Sign the forwarder Windows"), or the build fails
           FORWARDER_SIGN_REQUIRED: '1'
@@ -466,6 +465,8 @@ jobs:
         env:
           DEBUG: electron-builder
           FORWARDER_SIGN_REQUIRED: '1'
+          # afterSign: the bundle must be there (the release flavour); signed only with NIGHTLY_MCPB_SIGN_REQUIRED
+          MCPB_SIGN_REQUIRED: ${{ vars.NIGHTLY_MCPB_SIGN_REQUIRED == '1' && '1' || '' }}
           APPLEID: ${{ secrets.APPLEID }}
           APPLEIDPASS: ${{ secrets.APPLEIDPASS }}
           APPLETEAM: ${{ secrets.APPLETEAM }}
@@ -481,6 +482,7 @@ jobs:
         env:
           DEBUG: electron-builder
           FORWARDER_SIGN_REQUIRED: '1'
+          MCPB_SIGN_REQUIRED: ${{ vars.NIGHTLY_MCPB_SIGN_REQUIRED == '1' && !startsWith(matrix.os, 'ubuntu-') && '1' || '' }}
           USE_HARD_LINKS: false
           AZURE_KEY_VAULT_URI: ${{ startsWith(matrix.os, 'windows-') && secrets.AZURE_KEY_VAULT_URI || '' }}
           AZURE_CLIENT_ID: ${{ startsWith(matrix.os, 'windows-') && secrets.AZURE_CLIENT_ID || '' }}
@@ -514,7 +516,7 @@ jobs:
             esac
             fwd="$app/Contents/Resources/app.asar.unpacked/dist/anytype-mcp"
             codesign --verify --strict --verbose=2 "$fwd"
-            node electron/hook/verify-forwarder.js "$app" --require-signed --arch "$arch"
+            node electron/hook/verify-forwarder.js "$app" --require-signed --require-bundle ${{ vars.NIGHTLY_MCPB_SIGN_REQUIRED == '1' && '--require-bundle-signed' || '' }} --arch "$arch"
             count=$((count + 1))
           done
           if [ "$count" -ne 2 ]; then
@@ -534,7 +536,7 @@ jobs:
             Write-Output "::error::$fwd Authenticode status is $($sig.Status)"
             exit 1
           }
-          node electron/hook/verify-forwarder.js dist/win-unpacked --require-signed
+          node electron/hook/verify-forwarder.js dist/win-unpacked --require-signed --require-bundle ${{ vars.NIGHTLY_MCPB_SIGN_REQUIRED == '1' && '--require-bundle-signed' || '' }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify the packaged forwarder Linux

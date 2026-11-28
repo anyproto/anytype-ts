@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { describe, expect, test, vi } from 'vitest';
@@ -9,7 +10,7 @@ import { FORWARDER_BIN, FORWARDER_FILES, KEY_A, KEY_B, MCP_DIR, REGISTRY, STABLE
 import { CLAUDE_PACKAGES, CLAUDE_PACKAGE_QUERY, EXTENSIONS_DIR, EXTENSION_ID, EXTENSION_ID_DEV, extensionInfo, extensionState, windowsClaudeExe } from './claudeDesktop';
 import { bundleInfo } from '../bundle';
 import { canonicalDigest } from '../digest';
-import { FAKE_REV, FAKE_SIGNER, fakeEnv, type FakeEnv, type FakeSpec } from '../testEnv';
+import { FAKE_REV, FAKE_SIGNER, FAKE_TEAM, fakeEnv, type FakeEnv, type FakeSpec } from '../testEnv';
 import type { AiRecord } from '../types';
 
 const DIR = '/Users/me/Library/Application Support/Claude';
@@ -247,6 +248,53 @@ describe('Claude Desktop: a signed build knows its installed extension by its fi
 		const res: any = await check(svc, 31009, [ { hash: 'hash-a1', present: true, active: true } ]);
 
 		expect(res.connections[0]).toMatchObject({ status: 'ok' });
+	});
+});
+
+describe('Claude Desktop: a release build whose bundle ships unsigned (bundle signing off)', () => {
+	const ours = FORWARDER_FILES[FORWARDER_BIN];
+	const sha = (data: string | Buffer) => crypto.createHash('sha256').update(data).digest('hex');
+	/** What scripts/build-mcp.js writes for a release build with signing off: the release forwarder, the bundle without a signer */
+	const unsignedReleaseMeta = (bundle: string | Buffer) => JSON.stringify({
+		signed: true,
+		forwarder: { rev: FAKE_REV, namespace: 'release', teamId: FAKE_TEAM, sha256: { darwin: sha(ours) } },
+		mcpb: { sha256: sha(bundle), version: VERSION },
+	});
+
+	test('UNSIGNED: the installed extension is known by its files (R17/F1): ours → installed and Configure offered; other bytes or another start command → outdated', () => {
+		const files = installedFiles(EXTENSION_ID, ours);
+		const { env } = machine({ signed: true, ext: {}, files, meta: unsignedReleaseMeta(files[`${MCP_DIR}/Anytype.mcpb`]) });
+
+		expect(bundleInfo(env)).toMatchObject({ signed: true, version: VERSION });
+		expect(bundleInfo(env).signerFingerprint).toBeUndefined();
+		expect(extensionInfo(env, bundleInfo(env))).toMatchObject({ state: 'installed', verified: true, configurable: true, present: 'record' });
+
+		for (const other of [ installedFiles(EXTENSION_ID, 'SOMETHING-ELSE'), installedFiles(EXTENSION_ID, ours, withServer(s => { s.mcp_config.command = '/bin/sh'; })) ]) {
+			const m = machine({ signed: true, ext: {}, files: other, meta: unsignedReleaseMeta(other[`${MCP_DIR}/Anytype.mcpb`]) });
+
+			expect(extensionInfo(m.env, bundleInfo(m.env))).toMatchObject({ state: 'outdated', verified: false, configurable: false });
+		};
+
+		// Installed files that can't be read: not known to be ours
+		const unreadable = machine({ signed: true, ext: {}, files: { [`${MCP_DIR}/Anytype.mcpb`]: bundleZip() }, meta: unsignedReleaseMeta(bundleZip()) });
+
+		expect(extensionInfo(unreadable.env, bundleInfo(unreadable.env))).toMatchObject({ state: 'unreadable', verified: false, configurable: false });
+	});
+
+	test('UNSIGNED: bundleSigned is false for an unsigned bundle on a release build (the "Developer: unknown" note shows), true for a signed one; the release extension id either way', async () => {
+		const unsigned = machine({ signed: true, meta: unsignedReleaseMeta(ARCHIVE) });
+		const signed = machine({ signed: true });
+		const dev = machine();
+
+		expect(await plan(unsigned.svc, { method: 'package', tier: 'full' })).toMatchObject({ ok: true, method: 'package', bundleSigned: false });
+		expect(await plan(signed.svc, { method: 'package', tier: 'full' })).toMatchObject({ ok: true, method: 'package', bundleSigned: true });
+		expect(await plan(dev.svc, { method: 'package', tier: 'full' })).toMatchObject({ ok: true, method: 'package', bundleSigned: false });
+		// `signed` (the release forwarder) still picks the release extension: the development one is not it
+		expect(bundleInfo(unsigned.env)).toMatchObject({ signed: true });
+
+		const devInstalled = machine({ signed: true, ext: { id: EXTENSION_ID_DEV }, meta: unsignedReleaseMeta(ARCHIVE) });
+
+		expect(extensionState(devInstalled.env, bundleInfo(devInstalled.env))).toBe('absent');
 	});
 });
 

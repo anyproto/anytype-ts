@@ -222,7 +222,8 @@ describe('where the forwarder comes from, and when it is signed', () => {
 		// signed by "Sign the forwarder Windows", right before it. Those two are the only steps before packaging with the
 		// Azure secrets
 		const AZURE = [ 'AZURE_KEY_VAULT_URI', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_CERT_NAME', 'AZURE_TENANT_ID' ];
-		const gate = file.endsWith('build.yml') ? "startsWith(github.ref, 'refs/tags/v')" : "vars.NIGHTLY_MCPB_SIGN_REQUIRED == '1'";
+		// Bundle signing is off unless its repository variable is on (release: also a tag)
+		const gate = file.endsWith('build.yml') ? "vars.MCPB_SIGN_REQUIRED == '1' && startsWith(github.ref, 'refs/tags/v')" : "vars.NIGHTLY_MCPB_SIGN_REQUIRED == '1'";
 		const signFwd = steps[at('Sign the forwarder Windows')];
 		const signBundle = steps[at('Sign the Claude Desktop bundle')];
 
@@ -305,19 +306,33 @@ describe('where the forwarder comes from, and when it is signed', () => {
 		expect(read('electron/hook/afterpack.js')).toMatch(/async function \(context\) \{\s*(\/\/[^\n]*\n\s*)*await require\('\.\/verify-forwarder\.js'\)\.verifyLinux\(context\);[\s\S]*ELECTRON_SKIP_SENTRY/);
 	});
 
-	test('Q12: a release requires the signed bundle; a nightly does not, unless the one switch (NIGHTLY_MCPB_SIGN_REQUIRED) is set', () => {
-		const release = stepsOf('.github/workflows/build.yml');
-		const nightly = stepsOf('.github/workflows/nightly.yml');
+	test('UNSIGNED: releases and nightlies require the bundle; signing, its step and the signed-bundle check follow the repository variable (MCPB_SIGN_REQUIRED; NIGHTLY_MCPB_SIGN_REQUIRED for nightlies)', () => {
 		const step = (steps: any[], name: string) => steps.find(s => s.name == name);
 
-		expect(step(release, 'Verify the packaged forwarder Mac OS').run).toContain('--require-bundle');
-		expect(step(release, 'Verify the packaged forwarder Windows').run).toContain('--require-bundle');
-		expect(step(release, 'Package and publish Mac OS').env.MCPB_SIGN_REQUIRED).toBe('1');
-		for (const name of [ 'Verify the packaged forwarder Mac OS', 'Verify the packaged forwarder Windows' ]) {
-			expect(step(nightly, name).run).not.toContain('--require-bundle');
+		for (const [ file, on, tag ] of [
+			[ '.github/workflows/build.yml', "vars.MCPB_SIGN_REQUIRED == '1'", " && startsWith(github.ref, 'refs/tags/v')" ],
+			[ '.github/workflows/nightly.yml', "vars.NIGHTLY_MCPB_SIGN_REQUIRED == '1'", '' ],
+		]) {
+			const steps = stepsOf(file);
+			const flag = `\${{ ${on} && '--require-bundle-signed' || '' }}`;
+
+			// The bundle must be there on macOS and Windows; signed only when the variable is on
+			for (const name of [ 'Verify the packaged forwarder Mac OS', 'Verify the packaged forwarder Windows' ]) {
+				expect(step(steps, name).run, `${file}: ${name}`).toMatch(/--require-signed --require-bundle /);
+				expect(step(steps, name).run, `${file}: ${name}`).toContain(`--require-bundle ${flag}`);
+				expect(step(steps, name).run.split('--require-bundle-signed').length, `${file}: ${name}`).toBe(2);
+			};
+			// The signing step runs only with the variable on, and gets the Azure secrets only then (it is skipped otherwise)
+			expect(step(steps, 'Sign the Claude Desktop bundle').if).toBe(`\${{ ${on}${tag} && !startsWith(matrix.os, 'ubuntu-') }}`);
+			expect(step(steps, 'Build frontend').env.MCPB_SIGN_DEFERRED).toBe(`\${{ ${on}${tag} && !startsWith(matrix.os, 'ubuntu-') && '1' || '' }}`);
+			// afterSign requires a signer only with the variable on
+			expect(step(steps, 'Package and publish Mac OS').env.MCPB_SIGN_REQUIRED).toBe(`\${{ ${on} && '1' || '' }}`);
+			expect(step(steps, 'Package and publish Other').env.MCPB_SIGN_REQUIRED).toBe(`\${{ ${on} && !startsWith(matrix.os, 'ubuntu-') && '1' || '' }}`);
+			// The Linux verify step checks no bundle (Linux builds none)
+			expect(step(steps, 'Verify the packaged forwarder Linux').run).not.toContain('--require-bundle');
 		};
-		expect(step(release, 'Sign the Claude Desktop bundle').if).toBe("${{ startsWith(github.ref, 'refs/tags/v') && !startsWith(matrix.os, 'ubuntu-') }}");
-		expect(step(nightly, 'Sign the Claude Desktop bundle').if).toBe("${{ vars.NIGHTLY_MCPB_SIGN_REQUIRED == '1' && !startsWith(matrix.os, 'ubuntu-') }}");
+		// The packaged check derives "the bundle must be there" from the release flavour, "signed" from MCPB_SIGN_REQUIRED
+		expect(read('electron/hook/verify-forwarder.js')).toMatch(/requireBundle: \(process\.env\.FORWARDER_SIGN_REQUIRED == '1'\) \|\| \(process\.env\.MCPB_SIGN_REQUIRED == '1'\),\s*requireBundleSigned: process\.env\.MCPB_SIGN_REQUIRED == '1'/);
 	});
 
 	test('S11: the nightly .mcpb signature follows the switch; on macOS the Azure secrets reach only the step that signs the bundle', () => {
@@ -325,7 +340,7 @@ describe('where the forwarder comes from, and when it is signed', () => {
 		const AZURE = [ 'AZURE_KEY_VAULT_URI', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_CERT_NAME', 'AZURE_TENANT_ID' ];
 		const nightly = stepsOf('.github/workflows/nightly.yml');
 
-		// With the switch off no nightly keeps an unsigned bundle or runs the signing step, whatever secrets exist
+		// With the switch off no nightly defers to or runs the signing step, whatever secrets exist
 		expect(nightly.find(s => s.name == 'Build frontend').env.MCPB_SIGN_DEFERRED).toContain(SWITCH);
 		expect(nightly.find(s => s.name == 'Sign the Claude Desktop bundle').if).toContain(SWITCH);
 
@@ -341,7 +356,7 @@ describe('where the forwarder comes from, and when it is signed', () => {
 				// The one step that can run on macOS with an Azure secret signs the bundle, and only when the bundle is signed
 				if (azure.length && !offMac) {
 					expect(s.name, `${file}: ${s.name}`).toBe('Sign the Claude Desktop bundle');
-					expect(guard).toContain(file.endsWith('build.yml') ? "startsWith(github.ref, 'refs/tags/v')" : SWITCH);
+					expect(guard).toContain(file.endsWith('build.yml') ? "vars.MCPB_SIGN_REQUIRED == '1' && startsWith(github.ref, 'refs/tags/v')" : SWITCH);
 				};
 			};
 		};
