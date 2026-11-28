@@ -116,21 +116,41 @@ const verifyMacSignature = (file) => {
 	};
 };
 
+/**
+ * The environment for a Windows PowerShell 5.1 child: ours without PSModulePath. A step run by PowerShell 7 (the
+ * default shell of Windows runners) puts its own module folders there, and Windows PowerShell then fails to load
+ * Microsoft.PowerShell.Security (Get-AuthenticodeSignature answers nothing); without the variable it uses its defaults
+ */
+const windowsPsEnv = (extra = {}) => {
+	const env = {};
+
+	for (const [ k, v ] of Object.entries(process.env)) {
+		if (k.toLowerCase() != 'psmodulepath') {
+			env[k] = v;
+		};
+	};
+	return { ...env, ...extra };
+};
+
 /** `Status|has a timestamp|subject` of a file's Authenticode signature */
 const windowsSignature = (file) => {
 	const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 	const script = '$s = Get-AuthenticodeSignature -LiteralPath $env:ANYTYPE_MCP_FILE; "$($s.Status)|$([bool]$s.TimeStamperCertificate)|$($s.SignerCertificate.Subject)"';
 
-	return output(ps, [ '-NoProfile', '-NonInteractive', '-Command', script ], { ...process.env, ANYTYPE_MCP_FILE: file }).trim();
+	return output(ps, [ '-NoProfile', '-NonInteractive', '-Command', script ], windowsPsEnv({ ANYTYPE_MCP_FILE: file })).trim();
 };
 
 /** Valid, timestamped, and signed by exactly our publisher (Q13); `query` and `expected` are injected by tests */
 const verifyWindowsSignature = (file, query = windowsSignature, expected = winPublisherSubject()) => {
-	const [ status, stamped, ...rest ] = String(query(file) || '').split('|');
+	const answer = String(query(file) || '');
+	const [ status, stamped, ...rest ] = answer.split('|');
 	const subject = rest.join('|');
 
 	if ((status != 'Valid') || (stamped != 'True')) {
-		fail(`the forwarder's Authenticode signature is not valid and timestamped (${status || 'no answer'}): ${file}`);
+		// PowerShell's own words (stderr included) when it gave no status, so a failure says why
+		const detail = status ? status : `no answer${answer.trim() ? `: ${answer.trim().replace(/\s+/g, ' ').slice(0, 600)}` : ''}`;
+
+		fail(`the forwarder's Authenticode signature is not valid and timestamped (${detail}): ${file}`);
 	};
 	if (!expected) {
 		fail('WIN_PUBLISHER_SUBJECT is not set (the repository variable, passed to this step): the signer of the forwarder can\'t be checked');
@@ -528,7 +548,7 @@ const verifyLinux = async (context, check = verifyPackaged) => {
 	};
 };
 
-module.exports = { verify, verifyPackaged, verifyLinux, verifyWindowsSignature, forwarderMarkers, verifyManifest, smoke, mcpbResolver, MIN_REV, winPublisherSubject };
+module.exports = { verify, verifyPackaged, verifyLinux, verifyWindowsSignature, windowsPsEnv, forwarderMarkers, verifyManifest, smoke, mcpbResolver, MIN_REV, winPublisherSubject };
 
 if (require.main === module) {
 	const args = process.argv.slice(2);
