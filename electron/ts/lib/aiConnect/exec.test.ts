@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { KILL_GRACE_MS, childEnvironment, isRunnableCli, runCli, runFile, windowsTreeKill } from './exec';
+import { KILL_GRACE_MS, childEnvironment, isRunnableCli, runCli, runFile, spawnEnvironment, windowsTreeKill } from './exec';
 import { claudeCodeProfile, resolveHomes, targetFor } from './detect';
 import { fakeEnv, nodeEnv, tempDir } from './testEnv';
 import type { Env, Homes } from './types';
@@ -216,6 +216,18 @@ describe('childEnvironment', () => {
 		expect(childEnvironment({ Path: 'C:\\old', claude_config_dir: 'X' }, { PATH: 'C:\\new', CLAUDE_CONFIG_DIR: null }, 'win32')).toEqual({ PATH: 'C:\\new' });
 		// POSIX names are case-sensitive
 		expect(childEnvironment({ path: 'x' }, { PATH: 'y' }, 'linux')).toEqual({ path: 'x', PATH: 'y' });
+	});
+
+	test('CI-PS: Windows PowerShell never gets PSModulePath (every spelling); other programs and other systems keep it', () => {
+		const ps = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+		const base = { PSModulePath: 'C:\\Program Files\\PowerShell\\7\\Modules', Path: 'C:\\bin', psmodulepath: 'dup' };
+
+		expect(spawnEnvironment(ps, base, { ANYTYPE_MCP_FILE: 'x' }, 'win32')).toEqual({ Path: 'C:\\bin', ANYTYPE_MCP_FILE: 'x' });
+		expect(spawnEnvironment('C:\\WINDOWS\\SYSTEM32\\WINDOWSPOWERSHELL\\V1.0\\POWERSHELL.EXE', base, {}, 'win32')).toEqual({ Path: 'C:\\bin' });
+		// PowerShell 7 and every other program keep the variable
+		expect(spawnEnvironment('C:\\Program Files\\PowerShell\\7\\pwsh.exe', base, {}, 'win32')).toMatchObject({ PSModulePath: base.PSModulePath });
+		expect(spawnEnvironment('C:\\Windows\\System32\\icacls.exe', base, {}, 'win32')).toMatchObject({ PSModulePath: base.PSModulePath });
+		expect(spawnEnvironment('/usr/bin/powershell.exe', { PSModulePath: 'x' }, {}, 'darwin')).toEqual({ PSModulePath: 'x' });
 	});
 });
 
