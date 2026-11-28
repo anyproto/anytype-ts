@@ -139,9 +139,9 @@ describe('Claude Desktop: the extension replaces the settings-file entry, with R
 		const order: string[] = [];
 		const write = env.clipboardWrite;
 
-		env.clipboardWrite = text => {
+		env.clipboardWrite = async text => {
 			order.push(`copy:${records(env).length}:${env.files()[CONFIG].includes('"anytype"') ? 'entry' : 'gone'}:${state.opened.length}`);
-			write(text);
+			await write(text);
 		};
 
 		const res: any = await svc.apply(bundle({ replace: shown.replace }));
@@ -361,7 +361,7 @@ describe('Claude Desktop: the key on the clipboard, as main reports it', () => {
 
 		expect((await view()).keyCopied).toBe(true);
 		now += CLIPBOARD_TTL_MS;
-		env.fireTimers();
+		await env.fireTimers();
 		expect((await view()).keyCopied).toBeUndefined();
 
 		expect(await svc.copySecret({ accountId: 'acc-a', connectionId: 'claude-desktop', text: KEY_A })).toEqual({ ok: true });

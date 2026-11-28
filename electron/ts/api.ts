@@ -622,7 +622,8 @@ class Api {
 		// Send shutdown start to all tabs and wait for them to close their sessions
 		this.closeAllTabSessions(win).then(() => {
 			Util.send(win, 'shutdownStart');
-			Server.stop(signal).then(() => this.shutdown(win, relaunch, isUpdate));
+			// AI apps: the clipboard's clear started above is asynchronous (Electron 45); it ends before the process does (at most 1 s)
+			Server.stop(signal).then(() => aiConnect.settled(1000)).then(() => this.shutdown(win, relaunch, isUpdate));
 		});
 	};
 

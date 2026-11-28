@@ -32,7 +32,8 @@
  *   of manual records queues every hash first; the config route queues once the entry is known to be ours,
  *   before it is deleted; HTTP adapters as before (a refused Disconnect queues nothing).
  * - The endpoint file (endpoint.ts) is kept in step with the Local API by `syncEndpoint`, the only writer.
- * - Keys reach the clipboard only through `copySecret` (clipboard.ts).
+ * - Keys reach the clipboard only through `copySecret` (clipboard.ts), asynchronously since Electron 45: a copy is
+ *   judged against its session again once written, and quit waits briefly (`settled`) for the clear it started.
  * - A queued revocation leaves `revokePending` (or the orphans) only through `aiConnectRevoked` /
  *   `aiConnectOrphan { done }`, which the renderer calls after RevokeApp answered success or "not found". A key
  *   list that lacks the hash proves nothing and prunes nothing.
@@ -281,7 +282,10 @@ export class AiConnectService {
 		};
 	};
 
-	/** Synchronously: the session ends, its probes stop, the endpoint file this instance wrote goes (logout, quit) */
+	/**
+	 * Synchronously: the session ends, its probes stop, the endpoint file this instance wrote goes (logout, quit). The
+	 * clipboard's clear starts at once (a copy still being written is revoked too) and ends asynchronously: `settled`
+	 */
 	private endSession (): void {
 		this.session++;
 		this.accountOpen = false;
@@ -378,9 +382,10 @@ export class AiConnectService {
 	};
 
 	/**
-	 * Quit (every path: Api.exit, will-quit): the endpoint file this instance wrote goes, and the clipboard is cleared
-	 * (only while it still holds the copied key). Synchronous, best effort, idempotent; afterwards nothing queued
-	 * publishes the endpoint or copies a key again
+	 * Quit (every path: Api.exit, will-quit, heart's crash): the endpoint file this instance wrote goes, and the
+	 * clipboard's clear starts (it empties the clipboard only while it still holds the copied key). Synchronous, best
+	 * effort, idempotent; afterwards nothing queued publishes the endpoint or copies a key again. The clear itself is
+	 * asynchronous (Electron 45): Api.exit waits for it with `settled`; will-quit can't wait
 	 */
 	shutdown (): void {
 		this.closing = true;
@@ -393,6 +398,36 @@ export class AiConnectService {
 		} catch (e) {
 			this.log('aiConnectShutdown', e);
 		};
+	};
+
+	/**
+	 * Ends once the clipboard work started so far (the clear of a logout or `shutdown`, a copy still being written and
+	 * the clear it starts) has ended, or after `ms`, whichever comes first. Never rejects
+	 */
+	settled (ms: number): Promise<void> {
+		if (!this.setup) {
+			return Promise.resolve();
+		};
+
+		const env = this.setup.env;
+		const idle = this.clipboard.idle();
+
+		return new Promise<void>(resolve => {
+			let cancel = (): void => {};
+
+			try {
+				cancel = env.setTimer(resolve, ms);
+			} catch (e) {
+				resolve();
+			};
+			idle.then(() => {
+				cancel();
+				resolve();
+			}, () => {
+				cancel();
+				resolve();
+			});
+		});
 	};
 
 	private log (method: string, e: any): void {
@@ -1040,7 +1075,7 @@ export class AiConnectService {
 					return UNSAVED;
 				};
 
-				const keyCopied = !this.closing && (session == this.session) && this.clipboard.copy(this.env, p.key, { accountId: p.accountId, connectionId: fresh.id });
+				const keyCopied = await this.copyInSession(session, p.key, { accountId: p.accountId, connectionId: fresh.id });
 				let opened = false;
 
 				try {
@@ -1504,7 +1539,7 @@ export class AiConnectService {
 		// A copy asked for before a logout never lands after it (D1S-20)
 		const session = this.session;
 
-		return this.call<AiCopySecretResult>('aiConnectCopySecret', param, { ok: false }, p => {
+		return this.call<AiCopySecretResult>('aiConnectCopySecret', param, { ok: false }, async p => {
 			const owner: SecretOwner = { accountId: p.accountId, ...(p.connectionId ? { connectionId: p.connectionId } : { appHash: p.appHash }) };
 
 			// Cancel of a sheet: that owner's copy goes (if it is still the latest and still on the clipboard)
@@ -1516,8 +1551,36 @@ export class AiConnectService {
 			if (this.stagedKey(p.accountId, owner)) {
 				return { ok: false };
 			};
-			return { ok: !this.closing && (session == this.session) && this.clipboard.copy(this.env, p.text, owner) };
+			return { ok: await this.copyInSession(session, p.text, owner) };
 		});
+	};
+
+	/**
+	 * Copies `text` for `owner` while `session` is the current one and the app isn't quitting, judged before the write
+	 * and again once it ended (Electron 45 writes asynchronously): a logout or quit meanwhile revoked the copy (its
+	 * clear names every copy being written), so it is never reported as copied (D1S-20)
+	 */
+	private async copyInSession (session: number, text: string, owner: SecretOwner): Promise<boolean> {
+		const live = (): boolean => !this.closing && (session == this.session);
+		const same = (o: SecretOwner): boolean => (o.accountId == owner.accountId) && (o.connectionId == owner.connectionId) && (o.appHash == owner.appHash);
+
+		if (!live()) {
+			return false;
+		};
+
+		let copied = false;
+
+		try {
+			copied = await this.clipboard.copy(this.env, text, owner);
+		} catch (e) {
+			this.log('aiConnectCopySecret', e);
+		};
+
+		if (copied && !live()) {
+			this.clipboard.clear(this.env, same);
+			return false;
+		};
+		return copied;
 	};
 
 	/** Reconciles keys (only after a successful ListApps), then checks each record (heals only while the API listens) */

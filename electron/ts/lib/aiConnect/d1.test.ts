@@ -155,7 +155,8 @@ describe('D1: Claude\'s extension route', () => {
 		// The clipboard refuses and Claude can't be asked: the record is saved anyway, both flags set
 		const { env, svc } = machine();
 
-		env.clipboardWrite = () => {
+		// Electron 45: the write's promise rejects
+		env.clipboardWrite = async () => {
 			throw new Error('no clipboard');
 		};
 		const run = env.run;
@@ -467,18 +468,18 @@ describe('D1: the clipboard', () => {
 		now += CLIPBOARD_TTL_MS - 1000;
 		expect(await copy('SECRET-TWO-0123456789')).toEqual({ ok: true });
 		now += 2000;
-		env.fireTimers();
+		await env.fireTimers();
 		expect(env.clip.text).toBe('SECRET-TWO-0123456789');
 		// …the second one's deadline does
 		now += CLIPBOARD_TTL_MS;
-		env.fireTimers();
+		await env.fireTimers();
 		expect(env.clip.text).toBe('');
 
 		// After the deadline the user copied something else: left alone
 		await copy('SECRET-THREE-0123456789');
-		env.clipboardWrite('the user\'s own text');
+		await env.clipboardWrite('the user\'s own text');
 		now += CLIPBOARD_TTL_MS + 1;
-		env.fireTimers();
+		await env.fireTimers();
 		expect(env.clip.text).toBe('the user\'s own text');
 
 		// Two sheets: an Other snippet replaces the bundle key; Disconnect of the bundle record clears nothing of the other sheet's
@@ -496,7 +497,9 @@ describe('D1: the clipboard', () => {
 		await svc.accountStopped();
 		expect(env.clip.text).toBe('');
 		await copy('SECRET-SIX-0123456789', { appHash: 'h' }, 'acc-b');
+		// Electron 45: quit starts the clear synchronously; it ends asynchronously (Api.exit waits for it)
 		svc.shutdown();
+		await svc.settled(1000);
 		expect(env.clip.text).toBe('');
 		// A copy bound to no record or key is refused
 		expect(await svc.copySecret({ accountId: 'acc-a', text: 'x' })).toEqual({ ok: false });

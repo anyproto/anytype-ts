@@ -71,6 +71,9 @@ describe('D1R1-B: quit cleans up on every path', () => {
 
 		expect(exit.indexOf('aiConnect.shutdown()')).toBeGreaterThan(0);
 		expect(exit.indexOf('aiConnect.shutdown()')).toBeLessThan(exit.indexOf('Server.stop'));
+		// Electron 45: the clipboard's clear is asynchronous; the process exits only after it (bounded), heart stopping first as before
+		expect(exit).toMatch(/Server\.stop\(signal\)\.then\(\(\) => aiConnect\.settled\((\d+)\)\)\.then\(\(\) => this\.shutdown\(/);
+		expect(Number(exit.match(/aiConnect\.settled\((\d+)\)/)[1])).toBeLessThanOrEqual(1000);
 
 		const { env, svc } = machine();
 
@@ -80,6 +83,7 @@ describe('D1R1-B: quit cleans up on every path', () => {
 		svc.shutdown();
 		svc.shutdown();
 		expect(env.files()[ENDPOINT_DEV]).toBeUndefined();
+		await svc.settled(1000);
 		expect(env.clip.text).toBe('');
 
 		await svc.apiChanged('localApiBind');

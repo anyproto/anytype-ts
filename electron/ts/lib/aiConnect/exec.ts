@@ -497,8 +497,8 @@ export const createNodeEnv = (param: {
 		openExternal: param.openExternal || (async () => false),
 		protocolHandler: param.protocolHandler || (async () => null),
 		showItemInFolder: param.showItemInFolder || (() => {}),
-		clipboardRead: param.clipboardRead || (() => ''),
-		clipboardWrite: param.clipboardWrite || (() => {}),
+		clipboardRead: param.clipboardRead || (async () => ''),
+		clipboardWrite: param.clipboardWrite || (async () => {}),
 		setTimer: (fn, ms) => {
 			const t = setTimeout(fn, ms);
 

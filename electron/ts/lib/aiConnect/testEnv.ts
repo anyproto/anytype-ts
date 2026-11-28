@@ -218,8 +218,10 @@ export interface FakeClipboard {
 export type FakeEnv = Env & {
 	calls: RunCall[];
 	clip: FakeClipboard;
-	/** Runs every timer due at env.now() */
-	fireTimers: () => void;
+	/** Runs every timer due at env.now(), then lets the clipboard work they started end (`flush`) */
+	fireTimers: () => Promise<void>;
+	/** Ends once every pending promise callback ran (the fake clipboard reads and writes are asynchronous, as in Electron 45) */
+	flush: () => Promise<void>;
 	/** The fake forwarder's store and the calls it got */
 	forwarder: ForwarderState;
 	files: () => Record<string, string>;
@@ -357,12 +359,14 @@ export const fakeEnv = (spec: FakeSpec): FakeEnv => {
 		calls,
 		forwarder,
 		clip,
-		fireTimers: () => {
+		fireTimers: async () => {
 			const due = clip.timers.filter(t => t.at <= env.now());
 
 			clip.timers = clip.timers.filter(t => t.at > env.now());
 			due.forEach(t => t.fn());
+			await env.flush();
 		},
+		flush: () => new Promise<void>(resolve => setImmediate(resolve)),
 		arch,
 		buildMeta: () => (spec.meta !== undefined) ? spec.meta : defaultMeta(),
 		files: () => {
@@ -566,8 +570,9 @@ export const fakeEnv = (spec: FakeSpec): FakeEnv => {
 		openExternal: async () => false,
 		protocolHandler: async () => null,
 		showItemInFolder: () => {},
-		clipboardRead: () => clip.text,
-		clipboardWrite: text => {
+		// Electron 45: both asynchronous; the write lands when it is called, its promise settles afterwards
+		clipboardRead: async () => clip.text,
+		clipboardWrite: async text => {
 			clip.text = text;
 			clip.writes.push(text);
 		},

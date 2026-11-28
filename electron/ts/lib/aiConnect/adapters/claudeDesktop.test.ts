@@ -269,9 +269,9 @@ describe('Claude Desktop: the extension route', () => {
 		let savedBeforeCopy = false;
 		const write = env.clipboardWrite;
 
-		env.clipboardWrite = text => {
+		env.clipboardWrite = async text => {
 			savedBeforeCopy = (records(env)[0]?.appHash == 'hash-a1') && (state.opened.length == 0);
-			write(text);
+			await write(text);
 		};
 
 		const res: any = await svc.apply(cd({ method: 'package', tier: 'full', recommendedTier: 'full' }));

@@ -130,9 +130,9 @@ export interface Env {
 	openExternal (url: string): Promise<boolean>;
 	protocolHandler (scheme: string): Promise<{ name: string; path: string } | null>;
 	showItemInFolder (p: string): void;
-	/** The system clipboard's plain text (main writes keys there only through clipboard.ts) */
-	clipboardRead (): string;
-	clipboardWrite (text: string): void;
+	/** The system clipboard's plain text (main writes keys there only through clipboard.ts); asynchronous since Electron 45 */
+	clipboardRead (): Promise<string>;
+	clipboardWrite (text: string): Promise<void>;
 	/** Runs `fn` after `ms` (the clipboard's deadline); returns a cancel function */
 	setTimer (fn: () => void, ms: number): () => void;
 	now (): number;
