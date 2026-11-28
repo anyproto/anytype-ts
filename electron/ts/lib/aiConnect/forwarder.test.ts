@@ -122,10 +122,14 @@ describe('the build\'s metadata and the in-app forwarder', () => {
 		expect(Object.keys(env.files()).filter(f => f.startsWith('/Users/me/.anytype'))).toEqual([]);
 	});
 
-	test('a signed mcpb entry needs its signer; the bundle entry is dropped otherwise', () => {
-		const env = machine('darwin', { meta: JSON.stringify({ signed: true, forwarder: { rev: 6, namespace: 'release', sha256: { darwin: sha(BYTES) } }, mcpb: { sha256: sha('zip'), version: '2.6.0' } }) });
+	test('UNSIGNED: a release build\'s bundle without a signer is kept (bundle signing off); a signer, when named, must be a SHA-256', () => {
+		const meta = (mcpb: any) => machine('darwin', { meta: JSON.stringify({ signed: true, forwarder: { rev: 6, namespace: 'release', sha256: { darwin: sha(BYTES) } }, mcpb }) });
 
-		expect(buildMeta(env)).toMatchObject({ signed: true, mcpb: null });
+		expect(buildMeta(meta({ sha256: sha('zip'), version: '2.6.0' }))).toEqual({ signed: true, forwarder: { rev: 6, namespace: 'release', sha256: { darwin: sha(BYTES) } }, mcpb: { sha256: sha('zip'), version: '2.6.0' } });
+		expect(buildMeta(meta({ sha256: sha('zip'), version: '2.6.0', signerFingerprint: 'ab'.repeat(32) })).mcpb).toEqual({ sha256: sha('zip'), version: '2.6.0', signerFingerprint: 'ab'.repeat(32) });
+		for (const bad of [ 'not-a-fingerprint', '', null, 42 ]) {
+			expect(buildMeta(meta({ sha256: sha('zip'), version: '2.6.0', signerFingerprint: bad })).mcpb, String(bad)).toBeNull();
+		};
 	});
 
 	test.each([

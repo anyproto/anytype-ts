@@ -14,14 +14,17 @@
  * the build's OS are present (Linux: one per architecture, and no bundle). No forwarder → `forwarder: null`
  * and no bundle: the stdio routes are off in that build.
  *
- * Bundle signing: with Anytype's Windows code-signing certificate in Azure Key Vault, remotely
- * (scripts/sign-mcpb-azure.js; the AZURE_* secrets AzureSignTool uses). The release workflows build with
+ * Bundle signing is OFF by default, releases included: current Claude Desktop can't install a signed bundle (its
+ * verifier, mcpb 2.1.2, can't check the signature, treats the file as unsigned, and its unzip rejects the signature
+ * block after the zip). Every build ships the bundle unsigned (no `signerFingerprint`), a release-namespace one too.
+ * Signing is switched on by the repository variable MCPB_SIGN_REQUIRED (NIGHTLY_MCPB_SIGN_REQUIRED for nightlies):
+ * then the bundle is signed with Anytype's Windows code-signing certificate in Azure Key Vault, remotely
+ * (scripts/sign-mcpb-azure.js; the AZURE_* secrets AzureSignTool uses). The workflows build with
  * MCPB_SIGN_DEFERRED=1 (no Azure secret in the frontend build) and sign in a step of their own,
- * `node scripts/build-mcp.js --sign` (tag builds on macOS and Windows; a nightly with NIGHTLY_MCPB_SIGN_REQUIRED);
- * MCPB_SIGN_REQUIRED=1 signs during the build instead. Either way the signer verifies the signature and the chain, and
- * requires the signer's subject to be exactly WIN_PUBLISHER_SUBJECT (a repository variable, read through
- * electron/hook/verify-forwarder.js). Without either switch the bundle stays unsigned. `signerFingerprint` is the
- * SHA-256 of the signer certificate's DER, the fingerprint Claude Desktop records for an installed extension.
+ * `node scripts/build-mcp.js --sign`; MCPB_SIGN_REQUIRED=1 in the environment signs during the build instead. Either
+ * way the signer verifies the signature and the chain, and requires the signer's subject to be exactly
+ * WIN_PUBLISHER_SUBJECT (read through electron/hook/verify-forwarder.js). `signerFingerprint` is the SHA-256 of the
+ * signer certificate's DER, the fingerprint Claude Desktop records for an installed extension.
  */
 const fs = require('fs');
 const os = require('os');
@@ -63,9 +66,9 @@ const pack = async (files) => {
 };
 
 /**
- * MCPB_SIGN_DEFERRED=1 (the release workflows' frontend build, which holds no Azure secret): the bundle is left
- * unsigned for the step that signs it (`node scripts/build-mcp.js --sign`, `signBuilt`) and kept in the metadata even
- * for a release-namespace forwarder. MCPB_SIGN_REQUIRED=1 signs at once instead
+ * MCPB_SIGN_DEFERRED=1 (the workflows' frontend build when signing is on, which holds no Azure secret): the bundle is
+ * left unsigned for the step that signs it (`node scripts/build-mcp.js --sign`, `signBuilt`). MCPB_SIGN_REQUIRED=1
+ * signs at once instead
  */
 const deferred = (env) => (env.MCPB_SIGN_DEFERRED == '1') && (env.MCPB_SIGN_REQUIRED != '1');
 
@@ -197,23 +200,16 @@ const build = async (opt = {}) => {
 
 			fs.writeFileSync(bundleTemp, zip);
 
-			// MCPB_SIGN_REQUIRED=1 (a release): no signature fails the build
+			// MCPB_SIGN_REQUIRED=1: no signature fails the build. Otherwise the bundle ships unsigned, on a
+			// release-namespace build too (signing off, or deferred to `--sign`): main knows the installed extension by
+			// its files (R17), and the packaged check requires a signer only when signing is on
 			const signerFingerprint = await sign(bundleTemp, env, opt.signing);
 
-			if (fwd.signed && !signerFingerprint && !deferred(env)) {
-				// A release-namespace build whose bundle wasn't signed (a nightly without NIGHTLY_MCPB_SIGN_REQUIRED) ships
-				// no bundle: the desktop only hands a key to an extension whose signer it can verify, so Claude uses the
-				// config route there. Deferred, the signing step signs it before packaging (verify-forwarder fails a
-				// release-namespace build whose bundle has no signer)
-				log(`${BUNDLE} is not shipped: a release-namespace build needs a signed bundle`);
-				fs.rmSync(bundleTemp, { force: true });
-			} else {
-				meta.mcpb = { sha256: sha256(fs.readFileSync(bundleTemp)), version: manifest.version };
-				if (signerFingerprint) {
-					meta.mcpb.signerFingerprint = signerFingerprint;
-				};
-				fs.renameSync(bundleTemp, bundle);
+			meta.mcpb = { sha256: sha256(fs.readFileSync(bundleTemp)), version: manifest.version };
+			if (signerFingerprint) {
+				meta.mcpb.signerFingerprint = signerFingerprint;
 			};
+			fs.renameSync(bundleTemp, bundle);
 		};
 
 		fs.mkdirSync(path.dirname(metaFile), { recursive: true });

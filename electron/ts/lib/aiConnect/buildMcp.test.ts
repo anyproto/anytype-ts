@@ -178,17 +178,31 @@ describe('build-mcp', () => {
 		expect(template.server.type).toBe('binary');
 	});
 
-	test('Q12: a release-namespace build whose bundle can\'t be signed ships no bundle (a nightly without the secrets); with MCPB_SIGN_REQUIRED=1 (a release) it fails', async () => {
+	test('UNSIGNED: a release-namespace build ships its bundle unsigned (signing is off by default); with MCPB_SIGN_REQUIRED=1 and no Azure settings it fails', async () => {
 		const release = forwarder({ signed: true, namespace: 'release' });
+		const out = path.join(dir, 'mcp');
 		const info = await build({ forwarder: release });
+		const bundle = fs.readFileSync(path.join(out, 'Anytype.mcpb'));
 
-		expect(info).toEqual({ signed: true, forwarder: { rev: 6, namespace: 'release', sha256: { darwin: sha256(fs.readFileSync(fwd)) } }, mcpb: null });
+		// The release extension (name `anytype`), no signer, the metadata describing exactly these bytes
+		expect(info).toEqual({
+			signed: true,
+			forwarder: { rev: 6, namespace: 'release', sha256: { darwin: sha256(fs.readFileSync(fwd)) } },
+			mcpb: { sha256: sha256(bundle), version: '2.6.0' },
+		});
 		expect(readMeta()).toEqual(info);
-		expect(fs.readdirSync(path.join(dir, 'mcp'))).toEqual([ 'skill' ]);
+		expect(signer.splitSigned(bundle)).toBeNull();
+
+		const zip = await JSZip.loadAsync(bundle);
+
+		expect(JSON.parse(await zip.file('manifest.json').async('string'))).toMatchObject({ name: 'anytype', display_name: 'Anytype' });
+
+		// Deferred to the signing step: the same unsigned bundle
+		expect((await build({ forwarder: release, env: { MCPB_SIGN_DEFERRED: '1' } })).mcpb).toEqual(info.mcpb);
 
 		await expect(build({ forwarder: release, env: { MCPB_SIGN_REQUIRED: '1' } })).rejects.toThrow(/MCPB_SIGN_REQUIRED/);
 		expect(fs.existsSync(metaFile)).toBe(false);
-		expect(fs.existsSync(path.join(dir, 'mcp', 'Anytype.mcpb'))).toBe(false);
+		expect(fs.existsSync(path.join(out, 'Anytype.mcpb'))).toBe(false);
 	});
 
 	test('the archive is reproducible', async () => {

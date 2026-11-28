@@ -18,6 +18,8 @@ const buildMcp = require('../../../../scripts/build-mcp.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const verifier = require('../../../hook/verify-forwarder.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const signer = require('../../../../scripts/sign-mcpb-azure.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const asar = require('@electron/asar');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const JSZip = require('jszip');
@@ -432,6 +434,16 @@ describe.skipIf(!posix)('the packaged app verifies against its own metadata (cle
 			fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2));
 		};
 
+		// A bundle the signing step signed: a signature block after the zip, the metadata naming its signer
+		if (over.signBundle && meta.mcpb) {
+			const file = path.join(dir, 'mcp', 'Anytype.mcpb');
+
+			fs.appendFileSync(file, signer.signatureBlock(Buffer.from('stand-in for the PKCS#7 signature')));
+			meta.mcpb.sha256 = sha(fs.readFileSync(file));
+			meta.mcpb.signerFingerprint = 'ab'.repeat(32);
+			fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2));
+		};
+
 		fs.mkdirSync(path.join(unpacked, 'dist'), { recursive: true });
 		await asar.createPackage(path.join(dir, 'app'), path.join(resources, 'app.asar'));
 		fs.cpSync(path.join(dir, 'mcp'), path.join(unpacked, 'dist', 'mcp'), { recursive: true });
@@ -712,6 +724,77 @@ describe.skipIf(!posix)('the packaged app verifies against its own metadata (cle
 		await expect(verify(p, 'win32', { requireBundle: true })).rejects.toThrow(/no Anytype\.mcpb/);
 		fs.writeFileSync(path.join(p.unpacked, 'dist', 'mcp', 'Anytype.mcpb'), 'stray');
 		await expect(verify(p, 'win32')).rejects.toThrow(/does not describe/);
+	});
+
+	test('UNSIGNED: the packaged check passes with an unsigned bundle unless signing is required, and fails without a bundle when one is required', async () => {
+		const fwd = path.join(dir, 'build', 'anytype-mcp.exe');
+		const unsigned = await pack('win32');
+
+		expect(unsigned.meta.mcpb.signerFingerprint).toBeUndefined();
+		expect(await verify(unsigned, 'win32', { requireBundle: true })).toBe('verified');
+		await expect(verify(unsigned, 'win32', { requireBundle: true, requireBundleSigned: true })).rejects.toThrow(/Anytype\.mcpb is not signed, but bundle signing is on/);
+		// The signed-bundle check alone also needs the bundle to be there
+		await expect(verify(unsigned, 'win32', { requireBundleSigned: true })).rejects.toThrow(/not signed, but bundle signing is on/);
+
+		// A signed one (signature block after the zip, signer in the metadata) passes with the flag, and without it
+		const signed = await pack('win32', { signBundle: true });
+
+		expect(await verify(signed, 'win32', { requireBundle: true, requireBundleSigned: true })).toBe('verified');
+		expect(await verify(signed, 'win32', { requireBundle: true })).toBe('verified');
+
+		// No bundle: fails when one is required, signed or not
+		const none = await pack('win32', { forwarder: { signed: false, namespace: 'dev', rev: 6, files: { 'win32-x64': fwd }, bundleFile: null } });
+
+		for (const opt of [ { requireBundle: true }, { requireBundleSigned: true } ]) {
+			await expect(verify(none, 'win32', opt)).rejects.toThrow(/the build ships no Anytype\.mcpb/);
+		};
+
+		// A release-namespace package with its unsigned bundle: the bundle checks pass (no "signed build is not signed"
+		// any more); what fails here is only the forwarder's own Authenticode check, which needs Windows and a real signature
+		const release = await pack('win32', { forwarder: { signed: true, namespace: 'release', rev: 6, files: { 'win32-x64': fwd }, bundleFile: fwd } });
+
+		expect(release.meta).toMatchObject({ signed: true, mcpb: { version: '2.6.0' } });
+		expect(release.meta.mcpb.signerFingerprint).toBeUndefined();
+		await expect(verify(release, 'win32', { requireSigned: true, requireBundle: true })).rejects.toThrow(/Authenticode signature is not valid and timestamped/);
+		await expect(verify(release, 'win32', { requireSigned: true, requireBundle: true, requireBundleSigned: true })).rejects.toThrow(/not signed, but bundle signing is on/);
+	});
+
+	test('UNSIGNED: afterSign requires the bundle in the release flavour (FORWARDER_SIGN_REQUIRED) and a signer only with MCPB_SIGN_REQUIRED', async () => {
+		const fwd = path.join(dir, 'build', 'anytype-mcp.exe');
+		const saved = { f: process.env.FORWARDER_SIGN_REQUIRED, m: process.env.MCPB_SIGN_REQUIRED };
+		const context = (p: { appDir: string }) => ({ electronPlatformName: 'win32', appOutDir: p.appDir, arch: 1, packager: { appInfo: { productFilename: 'Anytype' } } });
+		const withEnv = async (env: { f?: string; m?: string }, run: () => Promise<void>) => {
+			for (const [ k, v ] of [ [ 'FORWARDER_SIGN_REQUIRED', env.f ], [ 'MCPB_SIGN_REQUIRED', env.m ] ] as const) {
+				if (v === undefined) {
+					delete process.env[k];
+				} else {
+					process.env[k] = v;
+				};
+			};
+			try {
+				await run();
+			} finally {
+				for (const [ k, v ] of [ [ 'FORWARDER_SIGN_REQUIRED', saved.f ], [ 'MCPB_SIGN_REQUIRED', saved.m ] ] as const) {
+					if (v === undefined) {
+						delete process.env[k];
+					} else {
+						process.env[k] = v;
+					};
+				};
+			};
+		};
+		const unsigned = await pack('win32');
+
+		await withEnv({}, () => expect(verifier.verifyPackaged(context(unsigned))).resolves.toBeUndefined());
+		await withEnv({ m: '1' }, () => expect(verifier.verifyPackaged(context(unsigned))).rejects.toThrow(/not signed, but bundle signing is on/));
+
+		const none = await pack('win32', { forwarder: { signed: false, namespace: 'dev', rev: 6, files: { 'win32-x64': fwd }, bundleFile: null } });
+
+		await withEnv({}, () => expect(verifier.verifyPackaged(context(none))).resolves.toBeUndefined());
+		// The release flavour needs the bundle (it fails on the missing bundle before the forwarder's own signature)
+		const release = await pack('win32', { forwarder: { signed: true, namespace: 'release', rev: 6, files: { 'win32-x64': fwd }, bundleFile: null } });
+
+		await withEnv({ f: '1' }, () => expect(verifier.verifyPackaged(context(release))).rejects.toThrow(/the build ships no Anytype\.mcpb/));
 	});
 
 	test('no script of the Node connector may be packaged under dist/mcp', async () => {

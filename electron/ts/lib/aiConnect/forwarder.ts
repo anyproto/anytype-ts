@@ -86,7 +86,9 @@ export const buildMeta = (env: Env): BuildMeta | null => {
 			ret.forwarder.teamId = f.teamId;
 		};
 	};
-	if (m && isSha(m.sha256) && (typeof m.version == 'string') && (!data.signed || isSha(m.signerFingerprint))) {
+	// A release build's bundle ships unsigned while bundle signing is off (current Claude Desktop can't install a signed
+	// one): its installed extension is then known by its files (R17). A signer, when named, must be a SHA-256
+	if (m && isSha(m.sha256) && (typeof m.version == 'string') && ((m.signerFingerprint === undefined) || isSha(m.signerFingerprint))) {
 		ret.mcpb = { sha256: m.sha256, version: m.version };
 		if (isSha(m.signerFingerprint)) {
 			ret.mcpb.signerFingerprint = m.signerFingerprint;

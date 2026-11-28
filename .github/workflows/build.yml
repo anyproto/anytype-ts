@@ -225,21 +225,23 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=8192
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-          # Tag builds on macOS and Windows: the Claude Desktop bundle (dist/mcp/Anytype.mcpb) is built unsigned and kept for
-          # "Sign the Claude Desktop bundle" below. Linux builds no bundle
-          MCPB_SIGN_DEFERRED: ${{ startsWith(github.ref, 'refs/tags/v') && !startsWith(matrix.os, 'ubuntu-') && '1' || '' }}
+          # The Claude Desktop bundle (dist/mcp/Anytype.mcpb) ships UNSIGNED: current Claude Desktop can't install a signed
+          # one. The repository variable MCPB_SIGN_REQUIRED=1 turns signing on: then tag builds on macOS and Windows keep it
+          # here for "Sign the Claude Desktop bundle" below. Linux builds no bundle
+          MCPB_SIGN_DEFERRED: ${{ vars.MCPB_SIGN_REQUIRED == '1' && startsWith(github.ref, 'refs/tags/v') && !startsWith(matrix.os, 'ubuntu-') && '1' || '' }}
           # The release flavour of the forwarder: it must be signed (Windows: by "Sign the forwarder Windows"), or the build fails
           FORWARDER_SIGN_REQUIRED: '1'
           # The exact subject of the Windows code-signing certificate (repository variable; public, so not a secret): the
           # signed forwarder and the bundle's signer must have it, or the build fails
           WIN_PUBLISHER_SUBJECT: ${{ vars.WIN_PUBLISHER_SUBJECT }}
 
-      # Tag builds on macOS and Windows: the bundle "Build frontend" left unsigned is signed with the Windows code-signing
-      # certificate in Azure Key Vault, remotely (scripts/sign-mcpb-azure.js: the key never leaves the vault), verified
-      # (signature, chain, signer), and the build's metadata (electron/json/aiConnect.build.json) rewritten for the signed
-      # bytes. Before packaging, only this step and "Sign the forwarder Windows" hold the Azure secrets
+      # Only with the repository variable MCPB_SIGN_REQUIRED=1 (off by default; skipped otherwise, and no Azure secret
+      # reaches it), on tag builds on macOS and Windows: the bundle "Build frontend" left unsigned is signed with the
+      # Windows code-signing certificate in Azure Key Vault, remotely (scripts/sign-mcpb-azure.js: the key never leaves the
+      # vault), verified (signature, chain, signer), and the build's metadata (electron/json/aiConnect.build.json)
+      # rewritten for the signed bytes. Before packaging, only this step and "Sign the forwarder Windows" hold the Azure secrets
       - name: Sign the Claude Desktop bundle
-        if: ${{ startsWith(github.ref, 'refs/tags/v') && !startsWith(matrix.os, 'ubuntu-') }}
+        if: ${{ vars.MCPB_SIGN_REQUIRED == '1' && startsWith(github.ref, 'refs/tags/v') && !startsWith(matrix.os, 'ubuntu-') }}
         run: node scripts/build-mcp.js --sign
         env:
           WIN_PUBLISHER_SUBJECT: ${{ vars.WIN_PUBLISHER_SUBJECT }}
@@ -272,7 +274,8 @@ jobs:
         env:
           DEBUG: electron-builder
           FORWARDER_SIGN_REQUIRED: '1'
-          MCPB_SIGN_REQUIRED: '1'
+          # afterSign: the bundle must be there (the release flavour); signed only when bundle signing is on
+          MCPB_SIGN_REQUIRED: ${{ vars.MCPB_SIGN_REQUIRED == '1' && '1' || '' }}
           APPLEID: ${{ secrets.APPLEID }}
           APPLEIDPASS: ${{ secrets.APPLEIDPASS }}
           APPLETEAM: ${{ secrets.APPLETEAM }}
@@ -291,7 +294,7 @@ jobs:
         env:
           DEBUG: electron-builder
           FORWARDER_SIGN_REQUIRED: '1'
-          MCPB_SIGN_REQUIRED: ${{ !startsWith(matrix.os, 'ubuntu-') && '1' || '' }}
+          MCPB_SIGN_REQUIRED: ${{ vars.MCPB_SIGN_REQUIRED == '1' && !startsWith(matrix.os, 'ubuntu-') && '1' || '' }}
           USE_HARD_LINKS: false
           AZURE_KEY_VAULT_URI: ${{ startsWith(matrix.os, 'windows-') && secrets.AZURE_KEY_VAULT_URI || '' }}
           AZURE_CLIENT_ID: ${{ startsWith(matrix.os, 'windows-') && secrets.AZURE_CLIENT_ID || '' }}
@@ -323,7 +326,7 @@ jobs:
             esac
             fwd="$app/Contents/Resources/app.asar.unpacked/dist/anytype-mcp"
             codesign --verify --strict --verbose=2 "$fwd"
-            node electron/hook/verify-forwarder.js "$app" --require-signed --require-bundle --arch "$arch"
+            node electron/hook/verify-forwarder.js "$app" --require-signed --require-bundle ${{ vars.MCPB_SIGN_REQUIRED == '1' && '--require-bundle-signed' || '' }} --arch "$arch"
             count=$((count + 1))
           done
           if [ "$count" -ne 2 ]; then
@@ -343,7 +346,7 @@ jobs:
             Write-Output "::error::$fwd Authenticode status is $($sig.Status)"
             exit 1
           }
-          node electron/hook/verify-forwarder.js dist/win-unpacked --require-signed --require-bundle
+          node electron/hook/verify-forwarder.js dist/win-unpacked --require-signed --require-bundle ${{ vars.MCPB_SIGN_REQUIRED == '1' && '--require-bundle-signed' || '' }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify the packaged forwarder Linux
