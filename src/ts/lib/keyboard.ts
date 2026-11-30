@@ -4,6 +4,7 @@ import * as Sentry from '@sentry/browser';
 import Storage from 'Lib/storage';
 import { focus } from 'Lib/focus';
 import { membership } from 'Lib/membership';
+import { getResizeDecision } from 'Lib/sidebar';
 
 class Keyboard {
 
@@ -38,6 +39,9 @@ class Keyboard {
 	isCommonDropDisabled = false;
 	isShortcutEditing = false;
 	isShiftPressed = false;
+
+	// Window width at the last resize check: only a narrower window may collapse the vault
+	windowWidth = 0;
 
 	/**
 	 * Initializes keyboard event listeners and shortcuts.
@@ -135,16 +139,32 @@ class Keyboard {
 	};
 
 	onResize () {
-		const { hideSidebar } = S.Common;
 		const container = U.Dom.getPageContainer(false);
-		const cw = container?.clientWidth || 0;
-		const data = sidebar.getData(I.SidebarPanel.Left, false);
-		const threshold = J.Size.sidebar.left.threshold.close;
 
-		if (!data.isClosed && (cw <= threshold)) {
+		// Nothing to measure before the page renders; the first real measurement counts as a narrowing
+		if (!container) {
+			return;
+		};
+
+		const data = sidebar.getData(I.SidebarPanel.Left, false);
+		const windowWidth = window.innerWidth;
+		const { close, open } = getResizeDecision({
+			windowWidth,
+			prevWindowWidth: this.windowWidth,
+			containerWidth: container.clientWidth,
+			leftClosed: data.isClosed,
+			leftSavedClosed: data.savedClosed,
+			leftWidth: data.width,
+			threshold: J.Size.sidebar.left.threshold.close,
+			hideSidebar: S.Common.hideSidebar,
+		});
+
+		this.windowWidth = windowWidth;
+
+		if (close) {
 			sidebar.leftPanelClose(false, false);
 		} else
-		if (!hideSidebar && data.isClosed && !data.savedClosed && (cw > threshold + data.width)) {
+		if (open) {
 			sidebar.leftPanelOpen(data.width, false, false);
 		};
 	};

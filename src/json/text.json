@@ -2925,6 +2925,7 @@
 	"sidebarMenuSpaceCreateTitlePersonal": "Personal",
 	"sidebarMenuSpaceCreateTitleGroup": "Group",
 	"sidebarMenuSpaceCreateTitleJoin": "Join via invite link",
+	"sidebarMenuSpaceCreateTitleImport": "Import from file",
 
 	"sidebarTemplateEmpty": "There are no Templates yet",
 
@@ -3270,8 +3271,8 @@
 	"notificationImportErrorText11": "The imported AnyBlock file has an unsupported format. It may have been exported from an old or unsupported version of Anytype. Update it and try exporting again.",
 	"notificationImportErrorText12": "Notion API returned an internal error. Most likely something is broken on the Notion side. Try running the import again later.",
 	"notificationImportErrorText13": "Notion API returned an exceeded limits error. Wait a few minutes and try running the import again.",
-	"notificationImportErrorText14": "No objects of the required format were found in the imported archive. Make sure you have selected the correct import format, such as HTML or Markdown",
-	"notificationImportErrorText17": "No objects of the required format were found in the imported folder. Make sure you have selected the correct file format, such as HTML or Markdown",
+	"notificationImportErrorText14": "No objects of the required format were found in the imported archive. Make sure you have selected the correct import format, such as HTML, Markdown or Any-Block",
+	"notificationImportErrorText17": "No objects of the required format were found in the imported folder. Make sure you have selected the correct file format, such as HTML, Markdown or Any-Block",
 
 	"notificationJoinSuccessText": "<b>%s</b> has requested to join <b>'%s'</b> channel",
 
