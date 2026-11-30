@@ -1,4 +1,5 @@
 import { registerIcon } from '../registry';
+import AiApps from './aiApps';
 import Api from './api';
 import Chat from './chat';
 import Drive from './drive';
@@ -24,6 +25,7 @@ import Type from './type';
 
 import './space';
 
+registerIcon('settings/aiApps', AiApps);
 registerIcon('settings/api', Api);
 registerIcon('settings/chat', Chat);
 registerIcon('settings/drive', Drive);
