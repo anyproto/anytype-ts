@@ -72,7 +72,7 @@ afterEach(() => {
 	(window as any).Electron = {};
 	flow.resetFlowForTests();
 	startupConfig.delay = 2000;
-	startupConfig.nudgeDelay = 15000;
+	startupConfig.nudgeDelay = 30000;
 });
 
 describe('self-heal triggers (task 2)', () => {
@@ -245,9 +245,9 @@ describe('discovery nudge (§5.9)', () => {
 		await until(() => env.notify.mock.calls.length == 1);
 	});
 
-	test('waits ~15 s after the start check', async () => {
+	test('waits ~30 s after the start check', async () => {
 		vi.useFakeTimers();
-		startupConfig.nudgeDelay = 15000;
+		startupConfig.nudgeDelay = 30000;
 
 		const { api, env } = makeEnv();
 
@@ -255,7 +255,7 @@ describe('discovery nudge (§5.9)', () => {
 		signIn();
 		await vi.advanceTimersByTimeAsync(100);
 		expect(h.calls('aiConnectCheck').length).toBe(1);
-		await vi.advanceTimersByTimeAsync(14000);
+		await vi.advanceTimersByTimeAsync(29000);
 		expect(h.calls('aiConnectClaimNudge')).toEqual([]);
 		await vi.advanceTimersByTimeAsync(1500);
 		expect(env.notify).toHaveBeenCalledTimes(1);

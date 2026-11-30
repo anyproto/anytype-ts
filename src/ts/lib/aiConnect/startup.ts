@@ -15,8 +15,8 @@ import * as flow from './flow';
 export const startupConfig = {
 	/** The self-heal reaction's throttle */
 	delay: 2000,
-	/** From the start check to the nudge's first try */
-	nudgeDelay: 15000,
+	/** From the start check to the nudge's first try: well after login, so it doesn't greet the user */
+	nudgeDelay: 30000,
 };
 
 export const NUDGE_ID = 'aiConnectNudge';
@@ -24,7 +24,7 @@ export const NUDGE_ID = 'aiConnectNudge';
 export interface StartupEnv {
 	/** The window has focus and this tab is the one on screen */
 	focused: () => boolean;
-	/** No popup is open */
+	/** No popup and no onboarding hint is open */
 	idle: () => boolean;
 	/** Calls `fn` when the nudge may have become possible (window focus, tab shown, popups closed); returns the unsubscribe */
 	onChance: (fn: () => void) => () => void;
@@ -35,15 +35,15 @@ export interface StartupEnv {
 /** The tab's window; `notify` comes from app.tsx (it owns the notification model) */
 export const windowEnv = (): Omit<StartupEnv, 'notify'> => ({
 	focused: () => document.hasFocus() && (document.visibilityState == 'visible'),
-	idle: () => !S.Popup.isOpen(),
+	idle: () => !S.Popup.isOpen() && !S.Menu.isOpen('onboarding'),
 	onChance: (fn: () => void) => {
 		const onVisible = () => {
 			if (document.visibilityState == 'visible') {
 				fn();
 			};
 		};
-		const offPopup = reaction(() => S.Popup.isOpen(), open => {
-			if (!open) {
+		const offPopup = reaction(() => S.Popup.isOpen() || S.Menu.isOpen('onboarding'), busy => {
+			if (!busy) {
 				fn();
 			};
 		});
@@ -181,7 +181,7 @@ export const aiConnectTabActivated = (): Promise<void> => activated ? activated(
 
 /**
  * Self-heal: a reaction on the account and the API's address and state (throttled). When the account changes:
- * detection (`load(true)`), a check, and ~15 s later the nudge's first try (again on each chance while it was
+ * detection (`load(true)`), a check, and ~30 s later the nudge's first try (again on each chance while it was
  * skipped or held). Any other change: a check. A check that didn't go through (this tab wasn't the active one)
  * runs again when the tab becomes active. Logout clears the store (store/auth.ts).
  */
