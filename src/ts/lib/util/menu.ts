@@ -1761,6 +1761,7 @@ class UtilMenu {
 			[I.SpaceCreateType.Personal]: 'Space',
 			[I.SpaceCreateType.Group]: 'Chat',
 			[I.SpaceCreateType.Join]: 'Join',
+			[I.SpaceCreateType.Import]: 'Import',
 		};
 
 		const mySharedSpaces = U.Space.getMySharedSpacesList();
@@ -1781,6 +1782,11 @@ class UtilMenu {
 		// Joining produces no new space, so callers waiting on onCreate hide it.
 		if (!createOptions?.noJoin) {
 			options.push({ id: I.SpaceCreateType.Join, iconParam: { name: 'menu/spaceCreate/join', size: 20 }, name: translate('sidebarMenuSpaceCreateTitleJoin') });
+		};
+
+		// The Import screen already picks the bundle; a space made there is only its target.
+		if (createOptions?.intent != I.SpaceCreateIntent.Import) {
+			options.push({ id: I.SpaceCreateType.Import, iconParam: { name: 'menu/action/import', size: 20 }, name: translate('sidebarMenuSpaceCreateTitleImport') });
 		};
 
 		let prefix = '';

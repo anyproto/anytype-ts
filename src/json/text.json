@@ -2916,6 +2916,7 @@
 	"sidebarMenuSpaceCreateTitlePersonal": "Personal",
 	"sidebarMenuSpaceCreateTitleGroup": "Group",
 	"sidebarMenuSpaceCreateTitleJoin": "Join via invite link",
+	"sidebarMenuSpaceCreateTitleImport": "Import from file",
 
 	"sidebarTemplateEmpty": "There are no Templates yet",
 

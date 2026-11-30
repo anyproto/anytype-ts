@@ -30,6 +30,7 @@ export enum SpaceCreateType {
 	Personal				 = 0,
 	Group					 = 1,
 	Join					 = 2,
+	Import					 = 3,
 };
 
 // What the user asked for before the space existed. Carried through the create flow so the
