@@ -3285,8 +3285,8 @@
 	"notificationPermissionSuccessText": "Your access rights were changed to <b>'%s'</b> in the <b>'%s'</b> channel.",
 
 	"notificationAiConnectSuccessTitle": "Use Anytype in %s",
-	"notificationAiConnectSuccessText": "Anytype found %s on this computer. Connect it to use your spaces there.",
-	"notificationAiConnectSuccessTextMany": "Anytype found AI apps on this computer. Connect one to use your spaces there.",
+	"notificationAiConnectSuccessText": "Anytype found %s on this computer. Connect it to use your channels there.",
+	"notificationAiConnectSuccessTextMany": "Anytype found AI apps on this computer. Connect one to use your channels there.",
 
 	"notificationButtonSpaceSwitch": "Go to Channel",
 	"notificationButtonSpaceExport": "Export Channel",
