@@ -7,7 +7,8 @@ import { EXPIRY_DAYS } from 'Lib/aiConnect/catalog';
 import { sentenceArgs } from 'Lib/aiConnect/steps';
 import { apiKeyCreateError } from 'Lib/apiKey';
 import { linkApprovalGrant } from 'Lib/linkApprovalGrant';
-import { planReason, spaceSummary, tierLabel, tierNote, tierOptions, tr } from './text';
+import { Icon } from 'Component';
+import { planReason, spaceSummary, tierInfoParam, tierLabel, tierNote, tierOptions, tr } from './text';
 
 export interface AiConnectFormProps {
 	appName: string;
@@ -198,13 +199,19 @@ const AiConnectForm = (props: AiConnectFormProps) => {
 				<div id={ids.advanced} className="advanced">
 					{(showTier && fullOnly) ? (
 						<div className="expiryRow">
-							<span>{translate('aiConnectTier')}</span>
+							<span className="tierName">
+								{translate('aiConnectTier')}
+								<Icon name="common/info" className="info" tooltipParam={tierInfoParam()} />
+							</span>
 							<span>{tierLabel('full')}</span>
 						</div>
 					) : null}
 					{(showTier && !fullOnly) ? (
 						<div className="expiryRow">
-							<label htmlFor={ids.tier}>{translate('aiConnectTier')}</label>
+							<span className="tierName">
+								<label htmlFor={ids.tier}>{translate('aiConnectTier')}</label>
+								<Icon name="common/info" className="info" tooltipParam={tierInfoParam()} />
+							</span>
 							<div className="expirySelect">
 								<select id={ids.tier} value={tier} disabled={fixed} onChange={e => onTier(e.target.value as I.AiTier)}>
 									{tiers.map(it => <option key={it.id} value={it.id}>{it.name}</option>)}

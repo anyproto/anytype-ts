@@ -5,7 +5,8 @@ import AiAppIcon from 'Component/util/aiAppIcon';
 import ChevronDown from 'Component/util/icons/arrow/chevronDown';
 import { BUNDLE_STATUS, connectionState, revocationPending } from 'Lib/aiConnect/gallery';
 import { isValidLinkGrant, linkApprovalGrant } from 'Lib/linkApprovalGrant';
-import { accessSummary, spaceSummary, tierLabel, tierNote, tierOptions, tr } from './text';
+import { Icon } from 'Component';
+import { accessSummary, spaceSummary, tierInfoParam, tierLabel, tierNote, tierOptions, tr } from './text';
 
 export interface AiConnectManageProps {
 	appName: string;
@@ -266,7 +267,10 @@ const AiConnectManage = (props: AiConnectManageProps) => {
 
 				{(connection.route != 'skill') ? (
 					<div className="manageRow">
-						<dt>{translate('aiConnectTier')}</dt>
+						<dt className="tierName">
+							{translate('aiConnectTier')}
+							<Icon name="common/info" className="info" tooltipParam={tierInfoParam()} />
+						</dt>
 						<dd>{isManual ? translate('aiConnectOtherTierHint') : tierLabel(connection.tier)}</dd>
 						{!isManual && !isBundle && changeable && (editing != 'tier') ? change('tier', !apiListening) : null}
 					</div>
@@ -275,7 +279,10 @@ const AiConnectManage = (props: AiConnectManageProps) => {
 				{(editing == 'tier') ? (
 					<div ref={editRef} className="manageEdit">
 						<div className="expiryRow">
-							<label htmlFor={ids.tier}>{translate('aiConnectTier')}</label>
+							<span className="tierName">
+								<label htmlFor={ids.tier}>{translate('aiConnectTier')}</label>
+								<Icon name="common/info" className="info" tooltipParam={tierInfoParam()} />
+							</span>
 							<div className="expirySelect">
 								<select id={ids.tier} value={tierDraft} disabled={busy} onChange={e => setTierDraft(e.target.value as I.AiTier)}>
 									{tiers.map(it => <option key={it.id} value={it.id}>{it.name}</option>)}

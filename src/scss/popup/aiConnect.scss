@@ -59,6 +59,9 @@
 		p { margin: 0px; }
 	}
 
+	// "Tool set" with its info icon: the label row of the settings pages (.flex)
+	.tierName { display: flex; align-items: center; gap: 0px 6px; }
+
 	.manageRows { display: flex; flex-direction: column; margin: 0px 0px 12px; }
 	.manageRow { display: flex; align-items: center; gap: 0px 12px; min-height: 32px; @include text-common; }
 	.manageRow {

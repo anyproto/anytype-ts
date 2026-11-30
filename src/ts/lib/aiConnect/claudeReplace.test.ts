@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('Component/form/appGrantFields', () => ({ default: () => null }));
 // The Finish view's spinner only (the whole component index needs the app's window)
-vi.mock('Component', () => ({ Loader: () => null }));
+vi.mock('Component', () => ({ Loader: () => null, Icon: () => null }));
 
 import AiConnectFinish from '../../component/popup/aiConnect/finish';
 import AiConnectForm from '../../component/popup/aiConnect/form';
