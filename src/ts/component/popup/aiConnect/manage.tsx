@@ -137,9 +137,14 @@ const AiConnectManage = (props: AiConnectManageProps) => {
 	const link = (text: string, onClick: () => void, disabled = false) => (
 		<button type="button" className="linkButton" disabled={disabled || busy} onClick={onClick}>{text}</button>
 	);
-	const change = (which: 'access' | 'tier', disabled = false) => (
-		<button ref={changeRef[which]} type="button" className="linkButton" disabled={disabled || busy} onClick={() => setEditing(which)}>{translate('commonChange')}</button>
-	);
+	// A row's own action (Change, Reveal): the small blank button the AI apps list uses for Get app, not a text link
+	const rowAction = (text: string, onClick: () => void, disabled = false, ref?: React.Ref<HTMLButtonElement>) => {
+		const isDisabled = disabled || busy;
+		const cn = [ 'button', 'blank', 'size28', 'rowAction', (isDisabled ? 'disabled' : '') ];
+
+		return <button ref={ref} type="button" className={cn.join(' ')} disabled={isDisabled} onClick={onClick}>{text}</button>;
+	};
+	const change = (which: 'access' | 'tier', disabled = false) => rowAction(translate('commonChange'), () => setEditing(which), disabled, changeRef[which]);
 
 	// The notice for a status that needs the user, with its own actions
 	let attention: { text: string; actions: React.ReactNode } | null = null;
@@ -290,7 +295,7 @@ const AiConnectManage = (props: AiConnectManageProps) => {
 					<div className="manageRow">
 						<dt>{translate('aiConnectManageTarget')}</dt>
 						<dd className="path" title={connection.displayTarget}>{connection.displayTarget}</dd>
-						{link(translate('aiConnectReveal'), onReveal)}
+						{rowAction(translate('aiConnectReveal'), onReveal)}
 					</div>
 				) : null}
 			</dl>

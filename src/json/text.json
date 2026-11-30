@@ -3534,7 +3534,7 @@
 	"binCleanupIgnore": "Dismiss suggestion",
 	"binDeleteDisabledTooltip": "You can only delete objects you created",
 
-	"aiAppsTitle": "AI apps",
+	"aiAppsTitle": "AI apps & MCP",
 	"aiAppsDescription": "Use your spaces in the AI app you choose. Anytype stays on this computer; you decide which spaces each app can use.",
 	"aiAppsSectionConnected": "Connected",
 	"aiAppsSectionDetected": "On this computer",

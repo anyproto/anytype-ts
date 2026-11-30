@@ -2,7 +2,7 @@ import React, { forwardRef, useEffect, useRef, useSyncExternalStore } from 'reac
 import { observer } from 'mobx-react-lite';
 import * as I from 'Interface';
 import { getCatalogItem } from 'Lib/aiConnect/catalog';
-import { AiConnectController, isErrorMsg, type AiConnectPopupData, type AiMsg } from 'Lib/aiConnect/controller';
+import { AiConnectController, closeGuard, isErrorMsg, type AiConnectPopupData, type AiMsg } from 'Lib/aiConnect/controller';
 import * as flow from 'Lib/aiConnect/flow';
 import { movedConnection } from 'Lib/aiConnect/gallery';
 import { canOpenApp } from 'Lib/aiConnect/steps';
@@ -82,9 +82,9 @@ const PopupAiConnectFlow = observer(({ data, close, position }: { data: AiConnec
 		};
 	}, []);
 
-	// Esc does nothing while a call is in flight
+	// Esc and a click outside close the sheet, except while a call is in flight
 	useEffect(() => {
-		S.Popup.update(POPUP_ID, { preventCloseByEscape: state.busy });
+		S.Popup.update(POPUP_ID, closeGuard(state));
 	}, [ state.busy ]);
 
 	// The API moved to another port while manual steps are open: they are made again for it (W13, X4)
