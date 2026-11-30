@@ -84,8 +84,43 @@ const getAutoHideDecision = (input: AutoHideInput): AutoHideDecision => {
 	return { show, hide, armed: nextArmed };
 };
 
-export { getAutoHideDecision };
-export type { AutoHideInput, AutoHideDecision };
+interface ResizeInput {
+	windowWidth: number;
+	prevWindowWidth: number;
+	containerWidth: number;
+	leftClosed: boolean;
+	leftSavedClosed: boolean;
+	leftWidth: number;
+	threshold: number;
+	hideSidebar: boolean;
+};
+
+interface ResizeDecision {
+	close: boolean;
+	open: boolean;
+};
+
+/**
+ * Pure decision for collapsing and restoring the vault (left panel) as the page width changes.
+ *
+ * Menus, popups, cells and page opens dispatch synthetic window resize events at an unchanged
+ * window width. Only a window that actually got narrower may collapse the vault, so a vault the
+ * user opened in a narrow window stays open while they navigate. The first measurement
+ * (`prevWindowWidth` of 0) counts as a narrowing, so a cramped page still starts collapsed.
+ *
+ * @returns whether to collapse or restore the vault.
+ */
+const getResizeDecision = (input: ResizeInput): ResizeDecision => {
+	const { windowWidth, prevWindowWidth, containerWidth, leftClosed, leftSavedClosed, leftWidth, threshold, hideSidebar } = input;
+	const isNarrowed = !prevWindowWidth || (windowWidth < prevWindowWidth);
+	const close = isNarrowed && !leftClosed && (containerWidth <= threshold);
+	const open = !close && !hideSidebar && leftClosed && !leftSavedClosed && (containerWidth > threshold + leftWidth);
+
+	return { close, open };
+};
+
+export { getAutoHideDecision, getResizeDecision };
+export type { AutoHideInput, AutoHideDecision, ResizeInput, ResizeDecision };
 
 /**
  * Sidebar manages the left and right sidebar panels in the application.

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getAutoHideDecision, type AutoHideInput } from './sidebar';
+import { getAutoHideDecision, getResizeDecision, type AutoHideInput, type ResizeInput } from './sidebar';
 
 /**
  * Regression coverage for the auto-hide ("Automatically show and hide sidebars")
@@ -165,6 +165,65 @@ describe('getAutoHideDecision', () => {
 
 		const reset = getAutoHideDecision(widgetOnly({ x: 900, armed: false }));
 		expect(reset.hide).toBe(false);
+	});
+
+});
+
+/**
+ * Regression coverage for the vault collapsing whenever a space or object was opened in a
+ * narrow window (1024 px), right after the user had opened it explicitly.
+ *
+ * Root cause: keyboard.onResize collapsed the vault on every window resize event while the
+ * page was narrower than the threshold, and menus, popups and page opens dispatch synthetic
+ * resize events at an unchanged window width. Only a window that actually got narrower may
+ * collapse it now.
+ *
+ * Geometry: window 1024, vault 284, widgets 336 → page 404, below the 480 close threshold.
+ */
+describe('getResizeDecision', () => {
+
+	const input = (over: Partial<ResizeInput>): ResizeInput => ({
+		windowWidth: 1024,
+		prevWindowWidth: 1024,
+		containerWidth: 404,
+		leftClosed: false,
+		leftSavedClosed: false,
+		leftWidth: 284,
+		threshold: 480,
+		hideSidebar: false,
+		...over,
+	});
+
+	it('keeps an open vault on a resize event at an unchanged window width', () => {
+		expect(getResizeDecision(input({}))).toEqual({ close: false, open: false });
+	});
+
+	it('collapses the vault when the window gets narrower and the page is cramped', () => {
+		expect(getResizeDecision(input({ prevWindowWidth: 1100 })).close).toBe(true);
+	});
+
+	it('collapses a cramped vault on the first measurement, so the page starts collapsed', () => {
+		expect(getResizeDecision(input({ prevWindowWidth: 0 })).close).toBe(true);
+	});
+
+	it('keeps the vault when the window gets wider, even if the page is still cramped', () => {
+		expect(getResizeDecision(input({ windowWidth: 1040, containerWidth: 420 })).close).toBe(false);
+	});
+
+	it('keeps the vault when the window gets narrower but the page still has room', () => {
+		expect(getResizeDecision(input({ windowWidth: 1400, prevWindowWidth: 1500, containerWidth: 780 })).close).toBe(false);
+	});
+
+	it('restores a vault it collapsed once the page has room for it again', () => {
+		const decision = getResizeDecision(input({ windowWidth: 1300, containerWidth: 964, leftClosed: true }));
+		expect(decision).toEqual({ close: false, open: true });
+	});
+
+	it('does not restore a vault the user closed, nor one the auto-hide setting manages', () => {
+		const roomy = { windowWidth: 1300, containerWidth: 964, leftClosed: true };
+
+		expect(getResizeDecision(input({ ...roomy, leftSavedClosed: true })).open).toBe(false);
+		expect(getResizeDecision(input({ ...roomy, hideSidebar: true })).open).toBe(false);
 	});
 
 });
