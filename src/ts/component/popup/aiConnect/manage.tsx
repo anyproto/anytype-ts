@@ -5,7 +5,8 @@ import AiAppIcon from 'Component/util/aiAppIcon';
 import ChevronDown from 'Component/util/icons/arrow/chevronDown';
 import { BUNDLE_STATUS, connectionState, revocationPending } from 'Lib/aiConnect/gallery';
 import { isValidLinkGrant, linkApprovalGrant } from 'Lib/linkApprovalGrant';
-import { accessSummary, spaceSummary, tierLabel, tierNote, tierOptions, tr } from './text';
+import { Icon } from 'Component';
+import { accessSummary, spaceSummary, tierInfoParam, tierLabel, tierNote, tierOptions, tr } from './text';
 
 export interface AiConnectManageProps {
 	appName: string;
@@ -137,9 +138,14 @@ const AiConnectManage = (props: AiConnectManageProps) => {
 	const link = (text: string, onClick: () => void, disabled = false) => (
 		<button type="button" className="linkButton" disabled={disabled || busy} onClick={onClick}>{text}</button>
 	);
-	const change = (which: 'access' | 'tier', disabled = false) => (
-		<button ref={changeRef[which]} type="button" className="linkButton" disabled={disabled || busy} onClick={() => setEditing(which)}>{translate('commonChange')}</button>
-	);
+	// A row's own action (Change, Reveal): the small blank button the AI apps list uses for Get app, not a text link
+	const rowAction = (text: string, onClick: () => void, disabled = false, ref?: React.Ref<HTMLButtonElement>) => {
+		const isDisabled = disabled || busy;
+		const cn = [ 'button', 'blank', 'size28', 'rowAction', (isDisabled ? 'disabled' : '') ];
+
+		return <button ref={ref} type="button" className={cn.join(' ')} disabled={isDisabled} onClick={onClick}>{text}</button>;
+	};
+	const change = (which: 'access' | 'tier', disabled = false) => rowAction(translate('commonChange'), () => setEditing(which), disabled, changeRef[which]);
 
 	// The notice for a status that needs the user, with its own actions
 	let attention: { text: string; actions: React.ReactNode } | null = null;
@@ -261,7 +267,10 @@ const AiConnectManage = (props: AiConnectManageProps) => {
 
 				{(connection.route != 'skill') ? (
 					<div className="manageRow">
-						<dt>{translate('aiConnectTier')}</dt>
+						<dt className="tierName">
+							{translate('aiConnectTier')}
+							<Icon name="common/info" className="info" tooltipParam={tierInfoParam()} />
+						</dt>
 						<dd>{isManual ? translate('aiConnectOtherTierHint') : tierLabel(connection.tier)}</dd>
 						{!isManual && !isBundle && changeable && (editing != 'tier') ? change('tier', !apiListening) : null}
 					</div>
@@ -270,7 +279,10 @@ const AiConnectManage = (props: AiConnectManageProps) => {
 				{(editing == 'tier') ? (
 					<div ref={editRef} className="manageEdit">
 						<div className="expiryRow">
-							<label htmlFor={ids.tier}>{translate('aiConnectTier')}</label>
+							<span className="tierName">
+								<label htmlFor={ids.tier}>{translate('aiConnectTier')}</label>
+								<Icon name="common/info" className="info" tooltipParam={tierInfoParam()} />
+							</span>
 							<div className="expirySelect">
 								<select id={ids.tier} value={tierDraft} disabled={busy} onChange={e => setTierDraft(e.target.value as I.AiTier)}>
 									{tiers.map(it => <option key={it.id} value={it.id}>{it.name}</option>)}
@@ -290,7 +302,7 @@ const AiConnectManage = (props: AiConnectManageProps) => {
 					<div className="manageRow">
 						<dt>{translate('aiConnectManageTarget')}</dt>
 						<dd className="path" title={connection.displayTarget}>{connection.displayTarget}</dd>
-						{link(translate('aiConnectReveal'), onReveal)}
+						{rowAction(translate('aiConnectReveal'), onReveal)}
 					</div>
 				) : null}
 			</dl>

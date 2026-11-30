@@ -163,3 +163,6 @@ export const planReason = (plan: I.AiPlan, app: string): string => {
 	};
 	return errorText(plan.error, app, plan.displayTarget);
 };
+
+/** "Tool set" with an info icon whose tooltip explains Full and Compact */
+export const tierInfoParam = (): Partial<I.TooltipParam> => ({ text: translate('aiConnectTierInfo'), className: 'big', typeY: I.MenuDirection.Bottom });

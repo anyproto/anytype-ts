@@ -59,12 +59,16 @@
 		p { margin: 0px; }
 	}
 
+	// "Tool set" with its info icon: the label row of the settings pages (.flex)
+	.tierName { display: flex; align-items: center; gap: 0px 6px; }
+
 	.manageRows { display: flex; flex-direction: column; margin: 0px 0px 12px; }
 	.manageRow { display: flex; align-items: center; gap: 0px 12px; min-height: 32px; @include text-common; }
 	.manageRow {
 		dt { flex-shrink: 0; width: 30%; color: var(--color-text-secondary); }
 		dd { flex: 1; min-width: 0; margin: 0px; @include text-overflow-nw; }
-		.linkButton { flex-shrink: 0; }
+		// Change and Reveal: the small blank button, with the font and text color the Button component inherits
+		.rowAction { flex-shrink: 0; font: inherit; color: inherit; }
 	}
 	.manageEdit { display: flex; flex-direction: column; gap: 8px; margin: 4px 0px 12px; }
 	.manageEdit {

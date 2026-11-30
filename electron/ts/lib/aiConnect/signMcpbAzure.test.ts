@@ -35,7 +35,8 @@ const hasOpenssl = (() => {
 })();
 
 const sha256 = (buf: Buffer) => crypto.createHash('sha256').update(buf).digest('hex');
-const NOW = new Date('2026-11-28T12:34:56Z');
+// The pinned clock is the real time of this run (whole seconds): the test PKI is issued around the real time, so a fixed date would expire
+const NOW = new Date(Math.floor(Date.now() / 1000) * 1000);
 const OIDS = { contentType: '1.2.840.113549.1.9.3', signingTime: '1.2.840.113549.1.9.5', messageDigest: '1.2.840.113549.1.9.4' };
 
 const derOf = (node: any): Buffer => Buffer.from(forge.asn1.toDer(node).getBytes(), 'binary');

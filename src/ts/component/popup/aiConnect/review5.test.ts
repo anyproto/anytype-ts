@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('Component/form/appGrantFields', () => ({ default: () => null }));
+vi.mock('Component', () => ({ Icon: () => null }));
 
 import AiConnectForm from './form';
 import AiConnectManual from './manual';

@@ -39,7 +39,10 @@ const SidebarPageSettingsIndex = forwardRef<{}, I.SidebarPageComponent>((props, 
 		// The hint points at the Membership item: opened right on that page (e.g. from Upgrade), it has nothing left to show
 		if (param.id == 'membership') {
 			Storage.setOnboarding('membership');
-		} else {
+		} else
+		// Opened on AI apps (the discovery nudge's Connect, a Connect link): its sheet opens on top, so the hint waits
+		// for the next time Settings opens
+		if ((param.id != 'aiApps') && !S.Popup.isOpen('aiConnect')) {
 			Onboarding.start('membership', false);
 		};
 	}, []);
@@ -121,7 +124,7 @@ const SidebarPageSettingsIndex = forwardRef<{}, I.SidebarPageComponent>((props, 
 					{ id: 'dataIndex', iconParam: { name: 'settings/storage' } },
 					{ id: 'spaceList', iconParam: { name: 'settings/spaces' } },
 					{ id: 'dataPublish', iconParam: { name: 'settings/sites' } },
-					{ id: 'aiApps', iconParam: { name: 'settings/api' } },
+					{ id: 'aiApps', iconParam: { name: 'settings/aiApps' } },
 					{ id: 'api', iconParam: { name: 'settings/api' } },
 				],
 			},

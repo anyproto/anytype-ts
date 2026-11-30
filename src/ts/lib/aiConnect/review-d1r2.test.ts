@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('Component/form/appGrantFields', () => ({ default: () => null }));
-vi.mock('Component', () => ({ Loader: () => null }));
+vi.mock('Component', () => ({ Loader: () => null, Icon: () => null }));
 
 import { AiConnectController, type AiConnectPopupData } from './controller';
 import * as flow from './flow';

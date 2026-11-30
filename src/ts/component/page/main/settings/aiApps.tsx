@@ -10,9 +10,12 @@ import type { AiConnectPopupData } from 'Component/popup/aiConnect';
 import { connectionName, errorText, tr } from 'Component/popup/aiConnect/text';
 import AiAppsList from './aiAppsList';
 
-/** Opens the connect popup (Connect, Manage, Continue, manual setup, Details) */
+/**
+ * Opens the connect popup (Connect, Manage, Continue, manual setup, Details). Esc and a click outside close it,
+ * as other popups; the flow blocks both only while a call is in flight (closeGuard)
+ */
 export const openAiConnect = (data: AiConnectPopupData): void => {
-	S.Popup.open('aiConnect', { preventCloseByClick: true, data });
+	S.Popup.open('aiConnect', { data });
 };
 
 const nameOf = (item: I.AiAppCatalogItem): string => item.name || translate(item.nameKey);

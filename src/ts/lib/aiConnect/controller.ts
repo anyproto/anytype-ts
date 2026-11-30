@@ -189,6 +189,16 @@ export const probeMessage = (res: flow.RetryProbeResult): AiMsg => {
 };
 
 /**
+ * How the sheet may close, as the popup's flags: Esc and a click outside close it in every view, except while a
+ * call is in flight (a delivery, a save, a disconnect), which closing would stop midway
+ */
+export const closeGuard = (state: Pick<AiConnectState, 'busy'>): { preventCloseByClick: boolean; preventCloseByEscape: boolean } => {
+	const busy = !!state?.busy;
+
+	return { preventCloseByClick: busy, preventCloseByEscape: busy };
+};
+
+/**
  * The access Manage shows for a record: its own, as main's last check reconciled it with heart (no key lookup,
  * D1S-15). `present: false` for a key that ended (status `accessEnded`) or a retired one (appHash '')
  */
