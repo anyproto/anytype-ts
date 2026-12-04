@@ -737,7 +737,7 @@ const PopupAIOnboarding = observer(forwardRef<{}, I.Popup>(({ param = {}, getId,
 								value={inputValue}
 								onChange={(e) => setInputValue(e.target.value)}
 								onKeyDown={(e) => {
-									if (e.key === 'Enter' && !e.shiftKey) {
+									if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !keyboard.isComposition && e.keyCode !== 229) {
 										e.preventDefault();
 										handleSubmit();
 									};

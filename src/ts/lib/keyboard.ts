@@ -1862,7 +1862,10 @@ class Keyboard {
 	 * @param {function} callBack - The callback to execute if shortcut matches.
 	 */
 	shortcut (s: string, e: any, callBack: (pressed: string) => void) {
-		if (!e || !e.key || this.isShortcutEditing) {
+		// IME uses Enter to confirm the current composition. Some browsers report
+		// compositionend before keydown, so isComposing alone is not sufficient;
+		// keyCode/which 229 identifies that confirmation key event.
+		if (!e || !e.key || this.isShortcutEditing || e.isComposing || this.isComposition || (e.keyCode == 229) || (e.which == 229)) {
 			return;
 		};
 
