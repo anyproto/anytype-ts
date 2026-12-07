@@ -748,15 +748,8 @@ class Keyboard {
 
 					// A PIN round trip (… → AI apps → PIN → AI apps) is collapsed first: the PIN entry and the copy of
 					// this page before it go, so Back reaches what was before and Forward this page (B4)
-					const isPin = (p: any) => (p.page == 'auth') && (p.action == 'pin-check');
-					let i = history.index - 1;
+					const i = this.getAiAppsBackIndex();
 
-					while ((i >= 0) && isPin(U.Router.getParam(history.entries[i].pathname))) {
-						i--;
-					};
-					if ((i < history.index - 1) && (i >= 0) && (history.entries[i].pathname == history.location.pathname)) {
-						i--;
-					};
 					if (i < history.index - 1) {
 						history.entries = [ ...history.entries.slice(0, i + 1), ...history.entries.slice(history.index) ];
 						history.index = i + 1;
@@ -799,6 +792,26 @@ class Keyboard {
 		this.restoreSource();
 		this.closeTocSidebar(isPopup);
 		analytics.event('HistoryBack');
+	};
+
+	/**
+	 * Where Back from AI apps lands: the history entry before it, past a PIN round trip (… → AI apps → PIN → AI apps)
+	 * and the copy of the page before the PIN. Reads the history only; onBack collapses it.
+	 * @returns {number} The history index, -1 when there is none.
+	 */
+	getAiAppsBackIndex (): number {
+		const history = U.Router.history;
+		const isPin = (p: any) => (p.page == 'auth') && (p.action == 'pin-check');
+
+		let i = history.index - 1;
+
+		while ((i >= 0) && isPin(U.Router.getParam(history.entries[i].pathname))) {
+			i--;
+		};
+		if ((i < history.index - 1) && (i >= 0) && (history.entries[i].pathname == history.location.pathname)) {
+			i--;
+		};
+		return i;
 	};
 
 	/**

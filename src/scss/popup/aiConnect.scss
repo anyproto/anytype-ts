@@ -42,9 +42,11 @@
 	}
 	.finishLinks { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 0px 0px 12px; @include text-common; }
 
-	// Close plus one button per installed app the card offers (Claude on the web: two): the row wraps instead of clipping (W22)
+	// Close plus one button per installed app the card offers: a long single Connect wraps instead of clipping (W22);
+	// two or more (Claude on the web) stack full-width, the primary on top, as the confirm popups do
 	.aiConnectUnsupported {
 		.apiKeyButtons { flex-wrap: wrap; }
+		.apiKeyButtons.isStacked { flex-direction: column; align-items: stretch; }
 	}
 
 	.delivering { display: flex; align-items: center; gap: 0px 8px; min-height: 36px; margin: 0px 0px 12px; }

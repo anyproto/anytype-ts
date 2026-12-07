@@ -2,7 +2,7 @@ import React, { forwardRef, useRef, useEffect, useState } from 'react';
 import { Icon, IconObject, Label } from 'Component';
 import { AutoSizer, CellMeasurer, InfiniteLoader, List, CellMeasurerCache } from 'react-virtualized';
 import * as I from 'Interface';
-import { aiAppsIsNew, aiAppsMarkSeen, apiKeyIsNew, apiKeyMarkSeen } from 'Lib/apiKey';
+import { aiAppsIsNew, aiAppsMarkSeen } from 'Lib/apiKey';
 import Storage from 'Lib/storage';
 
 const LIMIT = 30;
@@ -62,6 +62,9 @@ const SidebarPageSettingsIndex = forwardRef<{}, I.SidebarPageComponent>((props, 
 			importExport.unshift({ id: 'importIndex', iconParam: { name: 'menu/action/import' }, subPages: [ 'importNotion', 'importNotionWarning', 'importCsv' ] });
 		};
 
+		// AI apps is an app-wide page: it leaves the channel's settings, hence the arrow
+		const integrations: any[] = [ ...importExport, { id: 'aiApps', iconParam: { name: 'settings/aiApps' }, isExternal: true } ];
+
 		const isOwner = U.Space.isMyOwner();
 		const leaveOrRemove = !spaceview.isPersonal ? {
 			id: 'remove',
@@ -86,7 +89,7 @@ const SidebarPageSettingsIndex = forwardRef<{}, I.SidebarPageComponent>((props, 
 					{ id: 'relations', iconParam: { name: 'settings/relation' } },
 				],
 			},
-			{ id: 'integrations', name: translate('pageSettingsSpaceIntegrations'), children: importExport },
+			{ id: 'integrations', name: translate('pageSettingsSpaceIntegrations'), children: integrations },
 			leaveOrRemove ? { id: 'delete', isDiv: true, children: [ leaveOrRemove ] } : null,
 		].filter(it => it).map(s => {
 			s.children = s.children.filter(it => it).map((c: any) => {
@@ -183,19 +186,33 @@ const SidebarPageSettingsIndex = forwardRef<{}, I.SidebarPageComponent>((props, 
 		} else {
 			// Before the re-render below, so the "New" badge goes with the click
 			// rather than lingering until the page mounts and clears it
-			if (item.id == 'api') {
-				apiKeyMarkSeen();
-			};
 			if (item.id == 'aiApps') {
 				aiAppsMarkSeen();
 			};
 
 			setActiveId(item.id);
-			Action.openSettings(item.id, analytics.route.settings);
+			Action.openSettings(item.id, (item.isExternal ? analytics.route.settingsSpace : analytics.route.settings));
 		};
 	};
 
+	// AI apps opened from a channel's settings (its Integrations link): Back returns there, one history step as
+	// keyboard Back takes, rather than to the dashboard
+	const isBackToSpaceSettings = (): boolean => {
+		const history = U.Router.history;
+		if (isSpace || !history || (U.Router.getParam(history.location.pathname).id != 'aiApps')) {
+			return false;
+		};
+
+		const prev = U.Router.getParam(history.entries[keyboard.getAiAppsBackIndex()]?.pathname);
+		return (prev.page == 'main') && (prev.action == 'settings') && U.Common.getSpaceSettingsPages().includes(prev.id);
+	};
+
 	const onBack = () => {
+		if (isBackToSpaceSettings()) {
+			keyboard.onBack(false);
+			return;
+		};
+
 		if (space) {
 			U.Space.openDashboard();
 			S.Common.setLeftSidebarState('vault', 'widget');
@@ -289,7 +306,7 @@ const SidebarPageSettingsIndex = forwardRef<{}, I.SidebarPageComponent>((props, 
 				caption = item.alert;
 				ccn.push('alert');
 			} else
-			if (((item.id == 'api') && apiKeyIsNew()) || ((item.id == 'aiApps') && aiAppsIsNew())) {
+			if ((item.id == 'aiApps') && aiAppsIsNew()) {
 				caption = translate('commonNew');
 				ccn.push('new');
 			};
@@ -304,6 +321,7 @@ const SidebarPageSettingsIndex = forwardRef<{}, I.SidebarPageComponent>((props, 
 					{icon}
 					<div className="name">{name}</div>
 					{caption ? <div className={ccn.join(' ')}>{caption}</div> : ''}
+					{item.isExternal ? <Icon name="arrow/upRight" className="external" /> : ''}
 				</div>
 			);
 		};

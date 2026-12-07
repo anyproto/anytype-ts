@@ -28,6 +28,18 @@ export const Unsupported: Story = {};
 /** The desktop app is installed: Connect it instead */
 export const UnsupportedInstalled: Story = { args: { offers: [ { appId: 'chatgpt', name: 'ChatGPT', installed: true } ] } };
 
+/** Claude on the web with Claude Desktop and Claude Code both installed: the buttons stack, Connect Claude Desktop on top */
+export const ClaudeWebBothInstalled: Story = {
+	args: {
+		appId: 'claude-web',
+		appName: 'Claude on the web and mobile',
+		offers: [
+			{ appId: 'claude-desktop', name: 'Claude Desktop', installed: true },
+			{ appId: 'claude-code', name: 'Claude Code', installed: true },
+		],
+	},
+};
+
 /** The Gemini app (listed only when installed): Gemini CLI is here, Antigravity isn't */
 export const Gemini: Story = {
 	args: {
