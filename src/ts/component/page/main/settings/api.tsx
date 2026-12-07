@@ -1,7 +1,7 @@
 import React, { forwardRef, useState, useEffect, useRef } from 'react';
 import { Title, Icon, Button, EmptyState, Label, Switch, Input } from 'Component';
 import * as I from 'Interface';
-import { apiKeySpaceTooltip, apiKeySupportsV1, apiKeyMarkSeen } from 'Lib/apiKey';
+import { apiKeySpaceTooltip, apiKeySupportsV1 } from 'Lib/apiKey';
 import { approvalSpaces } from 'Lib/linkApproval';
 import { connectionForKey } from 'Lib/aiConnect/entry';
 import * as aiConnectFlow from 'Lib/aiConnect/flow';
@@ -241,9 +241,6 @@ const PageMainSettingsApi = forwardRef<I.PageRef, I.PageSettingsComponent>((prop
 		if (aiConnectFlow.isDesktop()) {
 			aiConnectFlow.load();
 		};
-
-		// Clears the "New" badge the settings sidebar shows on this entry
-		apiKeyMarkSeen();
 	}, []);
 
 	const statusCn = [ 'localApiStatus', (jsonApiStatus?.success ? 'isSuccess' : 'isError') ];
