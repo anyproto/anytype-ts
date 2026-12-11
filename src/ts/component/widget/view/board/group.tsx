@@ -10,19 +10,26 @@ interface Props extends I.WidgetViewComponent {
 	id: string;
 	value: any;
 	searchIds: string[];
+	isHiddenRow?: boolean;
 };
 
 const Group = forwardRef<{}, Props>((props, ref) => {
 
 	const nodeRef = useRef(null);
-	const { rootId, block, id, value, canCreate, searchIds, onCreate, getView, getViewLimit, getObject, getContentParam } = props;
+	const { rootId, block, id, value, canCreate, searchIds, isHiddenRow, onCreate, getView, getViewLimit, getObject, getContentParam } = props;
 	const { viewId } = getContentParam();
 	const view = getView();
 	const subId = S.Record.getGroupSubId(rootId, J.Constant.blockId.dataview, id);
 	const object = getObject();
 	const limit = getViewLimit();
-	const { total } = S.Record.getMeta(subId, '');
 	const head = { [view.groupRelationKey]: value };
+	const loadedLimit = useRef(limit);
+	const cn = [ 'group' ];
+
+	// "No value" stays mounted to keep its subscription, see Dataview.isGroupHiddenEmpty
+	if (isHiddenRow) {
+		cn.push('dn');
+	};
 
 	const load = () => {
 		if (!view || !object) {
@@ -35,10 +42,12 @@ const Group = forwardRef<{}, Props>((props, ref) => {
 		};
 
 		const isCollection = U.Object.isCollectionLayout(object.layout);
-		const filters: I.Filter[] = Dataview.getFilteredFilters([
+		// Same filters as the board column: the "No value" row hides when this subscription finds nothing,
+		// so a filter the user never filled in must not narrow it (GO-7638)
+		const filters: I.Filter[] = [
 			{ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: U.Object.excludeFromSet() },
 			Dataview.getGroupFilter(relation, value),
-		].concat(view.filters)).map(it => Dataview.filterMapper(it, { rootId }));
+		].concat(Dataview.getActiveFilters(view)).map(it => Dataview.filterMapper(it, { rootId }));
 		const sorts: I.Sort[] = Dataview.getFilteredSorts(view.sorts).map(it => Dataview.sortMapper(it));
 
 		if (searchIds) {
@@ -152,7 +161,17 @@ const Group = forwardRef<{}, Props>((props, ref) => {
 		};
 	}, []);
 
-	const items = getItems();
+	// Load again with the new limit, keeping the rows on screen until it answers
+	useEffect(() => {
+		if (loadedLimit.current != limit) {
+			loadedLimit.current = limit;
+			load();
+		};
+	}, [ limit ]);
+
+	// A hidden row reads nothing it would draw: the board widget observes when it shows again
+	const items = isHiddenRow ? [] : getItems();
+	const total = isHiddenRow ? 0 : S.Record.getMeta(subId, '').total;
 
 	// Subscriptions
 	items.forEach(id => {
@@ -161,8 +180,8 @@ const Group = forwardRef<{}, Props>((props, ref) => {
 
 	return (
 		<div
-			ref={nodeRef} 
-			className="group"
+			ref={nodeRef}
+			className={cn.join(' ')}
 		>
 			<div id={`item-${id}`} className="clickable" onClick={onToggle}>
 				<Icon name="arrow/button" size={8} className="arrow" />
@@ -183,7 +202,7 @@ const Group = forwardRef<{}, Props>((props, ref) => {
 			</div>
 
 			<div id={`item-${id}-children`} className="items">
-				{!items.length ? (
+				{isHiddenRow ? '' : !items.length ? (
 					<div className="item empty">{translate('commonNoObjects')}</div>
 				) : (
 					<>

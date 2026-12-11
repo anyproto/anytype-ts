@@ -56,8 +56,10 @@ const WidgetView = forwardRef<WidgetViewRefProps, I.WidgetComponent>((props, ref
 	const isAllowedShowAll = [ I.ViewType.Board, I.ViewType.List, I.ViewType.Grid, I.ViewType.Gallery ].includes(viewType);
 
 	if (isAllowedShowAll) {
-		if (view && view.isBoard()) {
-			total = Dataview.getGroups(rootId, J.Constant.blockId.dataview, viewId, false).length;
+		// Only the View layout draws a board as groups: Compact and List draw its objects
+		if (viewType == I.ViewType.Board) {
+			// Read in render so the "Show all" check runs again when "No value" gets or loses objects
+			total = Dataview.getVisibleGroups(rootId, J.Constant.blockId.dataview, viewId).length;
 		} else {
 			total = S.Record.getMeta(subId, '').total;
 		};

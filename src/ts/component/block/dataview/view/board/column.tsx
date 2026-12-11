@@ -1,4 +1,4 @@
-import React, { forwardRef, useRef, useEffect, useImperativeHandle } from 'react';
+import React, { forwardRef, useRef, useEffect, useLayoutEffect, useImperativeHandle, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Icon, LoadMore, Cell } from 'Component';
 import Card from './card';
@@ -8,6 +8,8 @@ interface Props extends I.ViewComponent {
 	id: string;
 	value: any;
 	recordIdx?: number;
+	isHiddenEmpty?: () => boolean;
+	onHiddenChange?: () => void;
 	onDragStartColumn?: (e: any, groupId: string) => void;
 	onDragStartCard?: (e: any, groupId: string, record: any) => void;
 	getSubId?: () => string;
@@ -15,13 +17,14 @@ interface Props extends I.ViewComponent {
 
 interface RefProps {
 	getItems: () => any[];
+	forceUpdate: () => void;
 };
 
 const BoardColumn = forwardRef<RefProps, Props>((props, ref) => {
 
 	const { 
-		id, rootId, block, value, isCollection, getSubId, getView, getLimit, onDragStartColumn, getTarget, onRefRecord, applyObjectOrder, 
-		getSearchIds, getKeys, onRecordAdd,
+		id, rootId, block, value, isCollection, isHiddenEmpty, getSubId, getView, getLimit, onDragStartColumn, getTarget, onRefRecord, applyObjectOrder,
+		getSearchIds, getKeys, onRecordAdd, onHiddenChange,
 	} = props;
 	const view = getView();
 	const { coverRelationKey, hideIcon } = view;
@@ -43,6 +46,16 @@ const BoardColumn = forwardRef<RefProps, Props>((props, ref) => {
 	if (view.groupBackgroundColors) {
 		cn.push('withColor');
 		cnbg.push(`bgColor bgColor-${orderGroup.bgColor || group.bgColor || 'grey'}`);
+	};
+
+	// "No value" stays mounted to keep its subscription, see Dataview.isGroupHiddenEmpty.
+	// Read here, not in the board, so a flip re-renders this column only
+	const isHidden = isHiddenEmpty ? isHiddenEmpty() : false;
+	const wasHidden = useRef(isHidden);
+	const [ , setDummy ] = useState(0);
+
+	if (isHidden) {
+		cn.push('dn');
 	};
 
 	head[view.groupRelationKey] = value;
@@ -161,8 +174,18 @@ const BoardColumn = forwardRef<RefProps, Props>((props, ref) => {
 		load(true);
 	}, []);
 
+	// Only "No value" flips, and the board sizes itself after it renders: tell it about changes, not mounts.
+	// A layout effect, so the board is sized before a drag measures the columns
+	useLayoutEffect(() => {
+		if (wasHidden.current != isHidden) {
+			wasHidden.current = isHidden;
+			onHiddenChange?.();
+		};
+	}, [ isHidden ]);
+
 	useImperativeHandle(ref, () => ({
 		getItems,
+		forceUpdate: () => setDummy(v => v + 1),
 	}));
 
 	return (
