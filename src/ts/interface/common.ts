@@ -493,6 +493,7 @@ export interface AppInfo {
 	scope: LocalApiScope;
 	isActive: boolean;
 	grant?: I.LinkAppGrant;
+	lastUsedAt: number; // unix seconds of the key's last authenticated use; 0 means no use recorded yet
 };
 
 // Outcome of one bind attempt of the local JSON API server. listenAddr is the bound address on success

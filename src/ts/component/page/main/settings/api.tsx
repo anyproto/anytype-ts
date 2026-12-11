@@ -27,6 +27,24 @@ const PageMainSettingsApi = forwardRef<I.PageRef, I.PageSettingsComponent>((prop
 	const shortDate = (t: number) => U.Date.dateWithFormat(I.DateFormat.MonthAbbrBeforeDay, t);
 	const fullDate = (t: number) => U.Date.dateWithFormat(dateFormat, t);
 
+	// 0 is "no recorded use", not "never used": heart only tracks use since GO-7636, so older keys
+	// may have been used before it. Such a key shows nothing rather than a claim that may be false.
+	const lastUsed = (t: number): string => {
+		if (!t) {
+			return '';
+		};
+
+		if (U.Date.isToday(t)) {
+			return translate('apiKeyLastUsedToday');
+		};
+
+		if (U.Date.date('d.m.Y', t) == U.Date.date('d.m.Y', U.Date.now() - J.Constant.day)) {
+			return translate('apiKeyLastUsedYesterday');
+		};
+
+		return U.String.sprintf(translate('apiKeyLastUsed'), shortDate(t));
+	};
+
 	const load = () => {
 		C.AccountLocalLinkListApps((message: any) => {
 			if (!message.error.code) {
@@ -191,13 +209,18 @@ const PageMainSettingsApi = forwardRef<I.PageRef, I.PageSettingsComponent>((prop
 		const expireTitle = item.expireAt ? fullDate(item.expireAt) : translate('apiKeyNeverExpires');
 		const access = grant ? translate(grant.perm == I.LocalApiPermission.ReadWrite ? 'linkApprovalReadWrite' : 'linkApprovalRead') : translate('apiKeyUnrestricted');
 		const aiConnection = connectionForKey(item.hash, aiConnections);
+		const lastUsedText = lastUsed(item.lastUsedAt);
+		const lastUsedTitle = item.lastUsedAt ? `${fullDate(item.lastUsedAt)}, ${U.Date.timeWithFormat(S.Common.timeFormat, item.lastUsedAt)}` : '';
 
 		return (
 			<div className="row">
 				<div className="col colObject">
 					<div className="appDetails">
 						<div className="name" title={name}>{name}</div>
-						<div className="keyMeta">{scope}</div>
+						<div className="keyMeta">
+							{scope}
+							{lastUsedText ? <span title={lastUsedTitle}>{` · ${lastUsedText}`}</span> : null}
+						</div>
 						{aiConnection ? <ApiKeyAiAppsLink onClick={() => Action.openAiApps({ connection: aiConnection.id }, analytics.route.settingsApi)} /> : null}
 					</div>
 				</div>
