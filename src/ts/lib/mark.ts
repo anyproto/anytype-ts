@@ -1,12 +1,27 @@
-import $ from 'jquery';
-import { I, U } from 'Lib';
+import * as I from 'Interface';
 
 const Tags: { [key: string]: string } = {};
 for (const i in I.MarkType) {
 	if (!isNaN(Number(i))) {
-		Tags[i] = `markup${I.MarkType[i].toLowerCase()}`;
+		const type = Number(i) as I.MarkType;
+		Tags[i] = type == I.MarkType.Link ? 'a' : `markup${I.MarkType[i].toLowerCase()}`;
 	};
 };
+
+const TagValues = Object.values(Tags).join('|');
+const TagSet = new Set(Object.values(Tags));
+const RE_HTML_TAGS = new RegExp(`<(\/)?(${TagValues})\\b(?:([^>]*)>|>)`, 'ig');
+const RE_DATA_PARAM = new RegExp('data-param="([^"]*)"', 'i');
+
+// toHtml output is parsed as HTML, text and attribute values are escaped before markup goes around them
+const HTML_ENTITIES: { [key: string]: string } = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+const escapeText = (s: string): string => s.replace(/[&<>]/g, c => HTML_ENTITIES[c]);
+const escapeAttr = (s: string): string => s.replace(/[&<>"]/g, c => HTML_ENTITIES[c]);
+
+// Entities the browser writes into attribute values when it serializes them
+const ATTR_ENTITIES: { [key: string]: string } = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&nbsp;': '\u00a0' };
+const decodeAttr = (s: string): string => s.replace(/&(?:amp|lt|gt|quot|nbsp);/g, e => ATTR_ENTITIES[e]);
+const RE_MARK_OPEN_TAGS = new RegExp(`<(?:${TagValues})\\b[^<>]*>`, 'ig');
 
 const Patterns: { [key: string]: string } = {
 	// Arrows and Directional Indicators
@@ -47,6 +62,15 @@ const Patterns: { [key: string]: string } = {
 	'|~': '≉',
 };
 
+let RE_UNICODE_PATTERNS: RegExp = null;
+const getUnicodePatternRegex = (): RegExp => {
+	if (!RE_UNICODE_PATTERNS) {
+		const keys = Object.keys(Patterns).map(it => U.String.regexEscape(it));
+		RE_UNICODE_PATTERNS = new RegExp(`(${keys.join('|')})`, 'g');
+	};
+	return RE_UNICODE_PATTERNS;
+};
+
 const Order = [
 	I.MarkType.Change,
 	I.MarkType.Object,
@@ -76,7 +100,28 @@ const Order = [
  * They can overlap and are processed in a specific priority order
  * to produce correct nested HTML output.
  */
+const ZWS = '\u200B';
+const ZWS_TYPES = [ ...Order ];
+const RE_ZWS = new RegExp(ZWS, 'g');
+
 class Mark {
+
+	/**
+	 * Trims trailing spaces from a text range (for intelligent formatting).
+	 * When a user double-clicks a word on Windows, the trailing space is included
+	 * in the selection. This method excludes that space so formatting doesn't
+	 * extend to it.
+	 */
+	trimRange (text: string, range: I.TextRange): I.TextRange {
+		const { from } = range;
+		let { to } = range;
+
+		while ((to > from) && (text[to - 1] == ' ')) {
+			to--;
+		};
+
+		return { from, to };
+	};
 
 	/**
 	 * Toggles a mark in the list of marks, handling overlaps and merging.
@@ -89,7 +134,10 @@ class Mark {
 			return marks;
 		};
 
-		const map = U.Common.mapToArray(marks, 'type');
+		// Copy before mutating: callers pass the block's stored marks, so editing
+		// them in place makes the store look already-updated and the write is
+		// then dropped as a no-op, never reaching middleware (JS-9853)
+		const map = U.Common.mapToArray((marks || []).map(m => ({ ...m, range: { ...m.range } })), 'type');
 		const type = mark.type;
 
 		let add = true;
@@ -177,7 +225,7 @@ class Mark {
 			map[type].push(mark);
 		};
 
-		return U.Common.unmap(map).sort(this.sort);
+		return (U.Common.unmap(map) as I.Mark[]).sort(this.sort);
 	};
 
 	/**
@@ -205,11 +253,31 @@ class Mark {
 	 * @returns {I.Mark[]} The updated list of marks.
 	 */
 	checkRanges(text: string, marks: I.Mark[]) {
-		marks = (marks || []).slice().sort(this.sort);
+		// slice() copied the array but not the marks inside it, and the loop below
+		// edits mark.range in place. toHtml runs this on every render with the
+		// block's stored marks, so the ranges were rewritten in the store, which
+		// then defeats the save's no-op guard the same way toggle did (JS-9853)
+		marks = (marks || []).map(m => ({ ...m, range: { ...m.range } })).sort(this.sort);
 
 		for (let i = 0; i < marks.length; ++i) {
 			const mark = marks[i];
 			const prev = marks[(i - 1)];
+
+			// Inline code renders as a padded pill (box-decoration-break: clone): a
+			// range that starts or ends on a soft line break ('\n' → <br/>) opens or
+			// closes the pill on the adjacent line, leaving an empty code fragment
+			// there — trim boundary newlines out of the range (JS-9825)
+			if (mark.type == I.MarkType.Code) {
+				mark.range.to = Math.min(mark.range.to, text.length);
+
+				while ((mark.range.from < mark.range.to) && (text[mark.range.from] == '\n')) {
+					mark.range.from++;
+				};
+
+				while ((mark.range.to > mark.range.from) && (text[mark.range.to - 1] == '\n')) {
+					mark.range.to--;
+				};
+			};
 
 			let del = false;
 			if (mark.range.from >= text.length) {
@@ -295,7 +363,7 @@ class Mark {
 	 * @returns {I.Mark[]} The adjusted marks.
 	 */
 	adjust(marks: I.Mark[], from: number, length: number) {
-		marks = U.Common.objectCopy(marks || []);
+		marks = (marks || []).map(m => ({ ...m, range: { ...m.range } }));
 
 		for (const mark of marks) {
 			if ((mark.range.from < from) && (mark.range.to > from)) {
@@ -312,6 +380,56 @@ class Mark {
 	};
 
 	/**
+	 * Adjusts mark ranges for a replacement of text[from, to) with `length` new characters.
+	 * A mark whose whole range sat inside the replaced text is dropped rather than shifted:
+	 * its anchor text is gone, and adjust() alone would slide it down onto unrelated words
+	 * (a pasted-over link keeps pointing at its old URL from the middle of the new text,
+	 * and checkUrls then adds a second mark for the real one — JS-9869). Only param-carrying
+	 * marks are dropped, mirroring the guard onKeyUpInput applies when a character is typed
+	 * over a selection.
+	 * @param {I.Mark[]} marks - The list of marks.
+	 * @param {number} from - The start of the replaced range.
+	 * @param {number} to - The end of the replaced range.
+	 * @param {number} length - The length of the inserted text.
+	 * @returns {I.Mark[]} The updated list of marks.
+	 */
+	adjustForReplace(marks: I.Mark[], from: number, to: number, length: number): I.Mark[] {
+		const kept = (marks || []).filter(mark => {
+			if ((to <= from) || !this.needsBreak(mark.type)) {
+				return true;
+			};
+
+			return !((mark.range.from >= from) && (mark.range.to <= to));
+		});
+
+		return this.adjust(kept, from, length - (to - from));
+	};
+
+	/**
+	 * Extracts marks for a text slice, clamped to the slice and rebased to zero.
+	 * @param {I.Mark[]} marks - The list of marks.
+	 * @param {number} from - The start of the slice.
+	 * @param {number} to - The end of the slice.
+	 * @returns {I.Mark[]} The marks of the extracted slice.
+	 */
+	cutRange(marks: I.Mark[], from: number, to: number): I.Mark[] {
+		const ret: I.Mark[] = [];
+
+		for (const mark of (marks || [])) {
+			const mf = Math.max(mark.range.from, from);
+			const mt = Math.min(mark.range.to, to);
+
+			if (mf >= mt) {
+				continue;
+			};
+
+			ret.push({ ...mark, range: { from: mf - from, to: mt - from } });
+		};
+
+		return ret;
+	};
+
+	/**
 	 * Converts text and marks to HTML.
 	 * @param {string} text - The text content.
 	 * @param {I.Mark[]} marks - The list of marks.
@@ -321,7 +439,7 @@ class Mark {
 		text = String(text || '');
 		marks = this.checkRanges(text, marks || []);
 
-		const r = text.split('');
+		const r = text.split('').map(escapeText);
 		const parts: I.Mark[] = [];
 		const ranges: I.TextRange[] = [];
 		const hasParam = [
@@ -385,7 +503,7 @@ class Mark {
 			const data = [];
 
 			if (param) {
-				data.push(`data-param="${fixedParam}"`);
+				data.push(`data-param="${escapeAttr(fixedParam)}"`);
 			};
 
 			if ([I.MarkType.Link, I.MarkType.Object, I.MarkType.Mention].includes(mark.type)) {
@@ -405,8 +523,13 @@ class Mark {
 			};
 
 			if (r[mark.range.from] && r[mark.range.to - 1]) {
-				r[mark.range.from] = `<${tag} ${attr} ${data.join(' ')}>${prefix}${r[mark.range.from]}`;
-				r[mark.range.to - 1] += `${suffix}</${tag}>`;
+				const needsZws = ZWS_TYPES.includes(mark.type);
+				const zwsBefore = needsZws ? ZWS : '';
+				const zwsAfter = needsZws ? ZWS : '';
+				const zwsInner = needsZws ? ZWS : '';
+
+				r[mark.range.from] = `${zwsBefore}<${tag} ${attr} ${data.join(' ')}>${prefix}${zwsInner}${r[mark.range.from]}`;
+				r[mark.range.to - 1] += `${suffix}</${tag}>${zwsAfter}`;
 			};
 		};
 
@@ -422,13 +545,6 @@ class Mark {
 			if (!priorityRender.includes(mark.type)) {
 				render(mark);
 			};
-		};
-
-		// Replace tags in text
-		for (let i = 0; i < r.length; ++i) {
-			r[i] = r[i].replace(/&/, '&amp;');
-			r[i] = r[i].replace(/<$/, '&lt;');
-			r[i] = r[i].replace(/^>/, '&gt;');
 		};
 
 		return r.join('');
@@ -459,34 +575,56 @@ class Mark {
 	 */
 	cleanHtml(html: string) {
 		html = String(html || '');
+		html = html.replace(/\u200B/g, '');
 		html = html.replace(/&nbsp;/g, ' ');
+
+		// Native edits (e.g. macOS Writing Tools replace) insert lines as <div>/<p> blocks —
+		// convert them to newlines, otherwise the tags end up as literal text
+		const startsWithBlock = /^<(div|p)\b/i.test(html);
+
+		html = html.replace(/<(div|p)\b[^>]*>\s*<br\s*\/?>\s*<\/\1>/gi, '\n');
+		html = html.replace(/<(div|p)\b[^>]*>/gi, '\n');
+		html = html.replace(/<\/(div|p)>/gi, '');
+
+		if (startsWithBlock) {
+			html = html.replace(/^\n/, '');
+		};
+
 		html = html.replace(/<br\/?>/g, '\n');
 
 		// Remove inner tags from mentions and emoji
-		const obj = $(`<div>${html}</div>`);
+		const wrapper = document.createElement('div');
+		wrapper.innerHTML = html;
 
-		obj.find(this.getTag(I.MarkType.Mention)).removeAttr('class').each((i: number, item: any) => {
-			item = $(item);
-			item.html(item.find('name').html());
+		U.Dom.selectAll(this.getTag(I.MarkType.Mention), wrapper).forEach(item => {
+			item.removeAttribute('class');
+			const nameEl = U.Dom.select('name', item);
+			if (nameEl) {
+				item.innerHTML = nameEl.innerHTML;
+			};
 		});
 
-		obj.find('font').each((i: number, item: any) => {
-			item = $(item);
-			item.replaceWith(item.find('span').html());
+		U.Dom.selectAll('font', wrapper).forEach(item => {
+			const span = U.Dom.select('span', item);
+			if (span) {
+				item.replaceWith(document.createTextNode(span.innerHTML));
+			};
 		});
 
-		obj.find(this.getTag(I.MarkType.Emoji)).removeAttr('class').html(' ');
+		U.Dom.selectAll(this.getTag(I.MarkType.Emoji), wrapper).forEach(item => {
+			item.removeAttribute('class');
+			item.innerHTML = ' ';
+		});
 
 		// Restore original LaTeX from rendered markuplatex elements
-		obj.find(this.getTag(I.MarkType.Latex)).each((i: number, item: any) => {
-			item = $(item);
-			const original = item.attr('data-latex');
+		U.Dom.selectAll(this.getTag(I.MarkType.Latex), wrapper).forEach(item => {
+			const original = item.getAttribute('data-latex');
 			if (original) {
 				item.replaceWith(U.String.fromHtmlSpecialChars(original).replace(/&#36;/g, '$'));
 			};
 		});
 
-		return obj;
+		return wrapper;
 	};
 
 	/**
@@ -496,13 +634,13 @@ class Mark {
 	 * @returns {I.FromHtmlResult} The parsed result.
 	 */
 	fromHtml(html: string, restricted: I.MarkType[]): I.FromHtmlResult {
-		const tags = this.getTags();
-		const rh = new RegExp(`<(\/)?(${Object.values(tags).join('|')})(?:([^>]*)>|>)`, 'ig');
-		const rp = new RegExp('data-param="([^"]*)"', 'i');
+		RE_HTML_TAGS.lastIndex = 0;
+		const rh = RE_HTML_TAGS;
+		const rp = RE_DATA_PARAM;
 		const obj = this.cleanHtml(html);
 		const marks: I.Mark[] = [];
 
-		let text = obj.html();
+		let text = obj.innerHTML;
 
 		text = text.replace(/data-range="[^"]+"/g, '');
 		text = text.replace(/contenteditable="[^"]+"/g, '');
@@ -513,7 +651,7 @@ class Mark {
 		text = text.replace(/<span style="font-weight:(?:[^;]+);">([^<]*)(?:<\/span>)?/g, (s: string, p: string) => p);
 
 		// Fix browser markup bug
-		text = text.replace(/<\/?(i|b|strike|font|markupsearch)[^>]*>/g, (s: string, p: string) => {
+		text = text.replace(/<\/?(i|b|strike|font|markupsearch)\b[^>]*>/g, (s: string, p: string) => {
 			let r = '';
 
 			if (p == 'i') r = this.getTag(I.MarkType.Italic);
@@ -524,36 +662,85 @@ class Mark {
 			return p;
 		});
 
+		// Params are taken out and decoded once on their own, and brackets in the other attributes of their tags stay encoded.
+		// Decoded with the text, a literal entity in a param would be decoded twice, and a quote or bracket would end its tag early.
+		// References carry a random key, so text that only looks like a tag cannot claim another tag's param
+		const params: string[] = [];
+		const ref = `\u0001${Math.random().toString(36).substring(2)}:`;
+
+		text = text.replace(RE_MARK_OPEN_TAGS, (tag: string) => {
+			const pm = tag.match(rp);
+			if (!pm || !pm[1]) {
+				return tag;
+			};
+
+			params.push(decodeAttr(pm[1]));
+			return tag.replace(rp, `data-param="${ref}${params.length - 1}"`).replace(/&(lt|gt);/g, '&amp;$1;');
+		});
+
 		// Fix html special symbols
 		text = U.String.fromHtmlSpecialChars(text);
 
 		const newHtml = text;
+
+		// Tags are processed in scan order and stripping only ever shortens the
+		// part of `text` after the previous occurrence, so the occurrence that
+		// belongs to the current match always sits at or after searchFrom.
+		// Searching from there — and advancing past kept literals — keeps
+		// identical strings (e.g. a kept user-typed </a> before a real closing
+		// </a>) from shadowing each other and corrupting offsets (JS-7238)
+		let searchFrom = 0;
+
 		newHtml.replace(rh, (s: string, p1: string, p2: string, p3: string) => {
 			p1 = String(p1 || '').trim();
 			p2 = String(p2 || '').trim();
 			p3 = String(p3 || '').trim();
 
 			const end = p1 == '/';
-			const offset = Number(text.indexOf(s)) || 0;
+			const offset = text.indexOf(s, searchFrom);
 
-			const key = U.Common.getKeyByValue(tags, p2);
+			if (offset < 0) {
+				return '';
+			};
+
+			const key = U.Common.getKeyByValue(Tags, p2);
 			if (undefined === key) {
-				return;
+				searchFrom = offset + s.length;
+				return '';
 			};
 
 			const type = Number(key) as I.MarkType;
 
 			if (end) {
+				let found = false;
+
 				for (let i = 0; i < marks.length; ++i) {
 					const m = marks[i];
 					if ((m.type == type) && !m.range.to) {
 						marks[i].range.to = offset;
+						found = true;
 						break;
 					};
 				};
+
+				// A closing </a> without a matching link markup opening is user-typed
+				// literal text — keep it instead of stripping it (JS-7238)
+				if (!found && (type == I.MarkType.Link)) {
+					searchFrom = offset + s.length;
+					return '';
+				};
 			} else {
 				const pm = p3.match(rp);
-				const param = pm ? pm[1] : '';
+				const value = pm ? pm[1] : '';
+				const param = value.startsWith(ref) ? params[Number(value.substring(ref.length))] : value;
+
+				// Link markup rendered by toHtml always carries data-param, so a bare
+				// <a>/<a ...> is user-typed literal text (e.g. inside inline code) —
+				// keep it instead of swallowing it as a Link mark (JS-7238)
+				if ((type == I.MarkType.Link) && !param) {
+					searchFrom = offset + s.length;
+					return '';
+				};
 
 				marks.push({
 					type,
@@ -562,7 +749,10 @@ class Mark {
 				});
 			};
 
-			text = text.replace(s, '');
+			// Strip exactly the occurrence at offset (not the first match of an
+			// identical string elsewhere in the text)
+			text = text.slice(0, offset) + text.slice(offset + s.length);
+			searchFrom = offset;
 			return '';
 		});
 
@@ -580,7 +770,11 @@ class Mark {
 	 * @returns {I.FromHtmlResult} The parsed result.
 	 */
 	fromMarkdown(html: string, marks: I.Mark[], restricted: I.MarkType[], adjustMarks: boolean, updatedValue: boolean): I.FromHtmlResult {
-		const reg1 = /(^|[\s\(\[\{])(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_|~~[^~]+~~|\[[^\]]+\]\([^\)]+\)\s|$)/;
+		// Underscore emphasis requires a Unicode word boundary on both sides of
+		// the _/__ pair so identifiers like _physics_process() and non-Latin
+		// text like слово_физика_процесс never get italicized/bolded mid-word
+		// (JS-7786). Asterisks intentionally stay intra-word (CommonMark rule)
+		const reg1 = /(^|[\s\(\[\{]|[^\x00-\x7F])(`[^`]+`|\*\*[^*]+\*\*|(?<![\p{L}\p{N}_])__[^_]+__(?![\p{L}\p{N}_])|\*[^*]+\*|(?<![\p{L}\p{N}_])_[^_]+_(?![\p{L}\p{N}_])|~~[^~]+~~|\[[^\]]+\]\([^\)]+\)\s|$)/u;
 		const reg2 = /^(`{1}|\*+|_+|\[|~{2})/;
 		const test = reg1.test(html);
 		const checked = marks.filter(it => [I.MarkType.Code].includes(it.type));
@@ -636,11 +830,24 @@ class Mark {
 			const length = symbol.length;
 			const from = o + p1l;
 			const to = from + p2l - length * 2;
-			const replace = p2.replace(new RegExp(U.String.regexEscape(symbol), 'g'), '') + ' ';
+			const hasZws = ZWS_TYPES.includes(type);
+			const suffix = hasZws ? '' : ' ';
+			const replace = p2.replace(new RegExp(U.String.regexEscape(symbol), 'g'), '') + suffix;
+
+			// Trim leading/trailing spaces from mark range so they stay outside the formatting
+			const inner = p2.slice(length, p2.length - length);
+			const leadingSpaces = inner.length - inner.trimStart().length;
+			const trailingSpaces = inner.length - inner.trimEnd().length;
+			const markFrom = from + leadingSpaces;
+			const markTo = to - trailingSpaces;
+
+			if (markFrom >= markTo) {
+				return s;
+			};
 
 			let check = true;
 			for (const mark of checked) {
-				const overlap = this.overlap({ from, to }, mark.range);
+				const overlap = this.overlap({ from: markFrom, to: markTo }, mark.range);
 				if (overlaps.includes(overlap)) {
 					check = false;
 					break;
@@ -652,8 +859,8 @@ class Mark {
 			};
 
 			marks = this.adjust(marks, from, -length);
-			marks = this.adjust(marks, to, -length + 1);
-			marks.push({ type, range: { from, to }, param: '' });
+			marks = this.adjust(marks, to, -length + (hasZws ? 0 : 1));
+			marks.push({ type, range: { from: markFrom, to: markTo }, param: '' });
 
 			text = U.String.insert(text, replace, o + p1l, o + p1l + p2l);
 			adjustMarks = true;
@@ -711,9 +918,14 @@ class Mark {
 	 * @returns {I.FromHtmlResult} The parsed result.
 	 */
 	fromUnicode(html: string, marks: I.Mark[], updatedValue: boolean): I.FromHtmlResult {
-		const keys = Object.keys(Patterns).map(it => U.String.regexEscape(it));
-		const reg = new RegExp(`(${keys.join('|')})`, 'g');
+		if (!S.Common?.unicodeReplace) {
+			return { marks, text: html, adjustMarks: false, updatedValue };
+		};
+
+		const reg = getUnicodePatternRegex();
+		reg.lastIndex = 0;
 		const test = reg.test(html);
+		reg.lastIndex = 0;
 		const overlaps = [I.MarkOverlap.Inner, I.MarkOverlap.InnerLeft, I.MarkOverlap.InnerRight, I.MarkOverlap.Equal];
 
 		if (!test) {
@@ -735,6 +947,11 @@ class Mark {
 				};
 			};
 
+			// Skip replacement inside a fenced code block or inline code (typography must not corrupt code).
+			if (check && (U.Chat.isInCode(html, o, o) || U.Chat.isInInlineCode(html, o))) {
+				check = false;
+			};
+
 			if (check && Patterns[p]) {
 				text = text.replace(s, Patterns[p]);
 				marks = this.adjust(marks, o, Patterns[p].length - p.length);
@@ -753,21 +970,18 @@ class Mark {
 	 * @returns {string} The attribute string.
 	 */
 	paramToAttr(type: I.MarkType, param: string): string {
-		if (!param) {
-			return '';
-		};
-
 		param = String(param || '');
 		param = param.replace(/\r?\n/g, '');
-		param = param.replace(/</g, '&lt;');
-		param = param.replace(/>/g, '&gt;');
-		param = param.replace(/"/g, '&quot;');
 		param = param.replace(/```/g, '');
+
+		// Color names become class names, anything else in them would add classes of its own
+		const color = param.replace(/[^\w-]/g, '');
 
 		let attr = '';
 		switch (type) {
 			case I.MarkType.Link: {
-				attr = `href="${U.String.urlFix(param)}" class="markuplink"`;
+				// Normalized before escaping, escaping lengthens the url and urlFix drops long ones
+				attr = `href="${escapeAttr(U.String.urlFix(param))}" class="markuplink"`;
 				break;
 			};
 
@@ -778,12 +992,17 @@ class Mark {
 			};
 
 			case I.MarkType.Color: {
-				attr = `class="textColor textColor-${param}"`;
+				attr = `class="textColor textColor-${color}"`;
 				break;
 			};
 
 			case I.MarkType.BgColor: {
-				attr = `class="bgColor bgColor-${param}"`;
+				attr = `class="bgColor bgColor-${color}"`;
+				break;
+			};
+
+			case I.MarkType.Code: {
+				attr = 'spellcheck="false"';
 				break;
 			};
 
@@ -824,19 +1043,16 @@ class Mark {
 	 * @returns {I.Mark[]} The updated marks.
 	 */
 	toggleLink(newMark: I.Mark, marks: I.Mark[]) {
-		for (let i = 0; i < marks.length; ++i) {
-			const mark = marks[i];
-			if ([I.MarkType.Link, I.MarkType.Object].includes(mark.type) &&
+		// Filter into a new list rather than splicing the caller's: the input is the
+		// block's stored marks and must not be edited in place (JS-9853)
+		const list = (marks || []).filter(mark => {
+			return !([ I.MarkType.Link, I.MarkType.Object ].includes(mark.type) &&
 				(mark.range.from >= newMark.range.from) &&
 				(mark.range.to <= newMark.range.to) &&
-				(mark.param == newMark.param)
-			) {
-				marks.splice(i, 1);
-				i--;
-			};
-		};
+				(mark.param == newMark.param));
+		});
 
-		return this.toggle(marks, newMark);
+		return this.toggle(list, newMark);
 	};
 
 	/**
@@ -849,29 +1065,29 @@ class Mark {
 		if (a.from == b.from && a.to == b.to) {
 			return I.MarkOverlap.Equal;
 		} else
-			if (a.to < b.from) {
-				return I.MarkOverlap.Before;
-			} else
-				if (a.from > b.to) {
-					return I.MarkOverlap.After;
-				} else
-					if ((a.from <= b.from) && (a.to >= b.to)) {
-						return I.MarkOverlap.Outer;
-					} else
-						if ((a.from > b.from) && (a.to < b.to)) {
-							return I.MarkOverlap.Inner;
-						} else
-							if ((a.from == b.from) && (a.to < b.to)) {
-								return I.MarkOverlap.InnerLeft;
-							} else
-								if ((a.from > b.from) && (a.to == b.to)) {
-									return I.MarkOverlap.InnerRight;
-								} else
-									if ((a.from < b.from) && (a.to >= b.from)) {
-										return I.MarkOverlap.Left;
-									} else {
-										return I.MarkOverlap.Right;
-									};
+		if (a.to < b.from) {
+			return I.MarkOverlap.Before;
+		} else
+		if (a.from > b.to) {
+			return I.MarkOverlap.After;
+		} else
+		if ((a.from <= b.from) && (a.to >= b.to)) {
+			return I.MarkOverlap.Outer;
+		} else
+		if ((a.from > b.from) && (a.to < b.to)) {
+			return I.MarkOverlap.Inner;
+		} else
+		if ((a.from == b.from) && (a.to < b.to)) {
+			return I.MarkOverlap.InnerLeft;
+		} else
+		if ((a.from > b.from) && (a.to == b.to)) {
+			return I.MarkOverlap.InnerRight;
+		} else
+		if ((a.from < b.from) && (a.to >= b.from)) {
+			return I.MarkOverlap.Left;
+		} else {
+			return I.MarkOverlap.Right;
+		};
 	};
 
 	/**
@@ -882,8 +1098,8 @@ class Mark {
 		const tags: any = {};
 
 		for (const i in I.MarkType) {
-			if (isNaN(I.MarkType[i] as any)) {
-				tags[i] = this.getTag(i as any);
+			if (isNaN(Number(I.MarkType[i]))) {
+				tags[i] = this.getTag(Number(i));
 			};
 		};
 
@@ -915,7 +1131,6 @@ class Mark {
 			I.MarkType.Search,
 			I.MarkType.Change,
 			I.MarkType.Highlight,
-			I.MarkType.Code,
 		].includes(t);
 	};
 
@@ -926,6 +1141,30 @@ class Mark {
 	 */
 	canSave(t: I.MarkType): boolean {
 		return ![I.MarkType.Search, I.MarkType.Change, I.MarkType.Highlight].includes(t);
+	};
+
+	/**
+	 * Converts internal markup HTML (custom tags) to standard HTML for clipboard.
+	 * @param {string} html - HTML string with custom markup tags.
+	 * @returns {string} HTML with standard tags (b, i, s, u, code).
+	 */
+	toStandardHtml (html: string): string {
+		html = String(html || '');
+
+		const map: { from: string; to: string }[] = [
+			{ from: 'markupbold', to: 'b' },
+			{ from: 'markupitalic', to: 'i' },
+			{ from: 'markupstrike', to: 's' },
+			{ from: 'markupunderline', to: 'u' },
+			{ from: 'markupcode', to: 'code' },
+		];
+
+		for (const { from, to } of map) {
+			html = html.replace(new RegExp(`<${from}(\\s[^>]*)?>`, 'gi'), `<${to}>`);
+			html = html.replace(new RegExp(`</${from}>`, 'gi'), `</${to}>`);
+		};
+
+		return html;
 	};
 
 	/**
@@ -967,6 +1206,165 @@ class Mark {
 		};
 
 		return { text, marks: rM, range: r, save };
+	};
+
+	/**
+	 * Build a flat text representation of the element's DOM that includes
+	 * BR elements as \n characters, matching how selection-ranges counts them.
+	 * textContent alone omits BRs, causing offset mismatches.
+	 */
+	getDomText (el: HTMLElement): string {
+		const parts: string[] = [];
+		const walk = (node: Node) => {
+			if (node.nodeType === Node.TEXT_NODE) {
+				parts.push(node.textContent || '');
+			} else
+			if (node.nodeType === Node.ELEMENT_NODE) {
+				if ((node as HTMLElement).tagName === 'BR') {
+					parts.push('\n');
+				} else {
+					for (let i = 0; i < node.childNodes.length; i++) {
+						walk(node.childNodes[i]);
+					};
+				};
+			};
+		};
+
+		for (let i = 0; i < el.childNodes.length; i++) {
+			walk(el.childNodes[i]);
+		};
+
+		return parts.join('');
+	};
+
+	/**
+	 * Convert a DOM text offset (with ZWS) to model text offset (without ZWS).
+	 * Scans the element's DOM text (including BRs) for ZWS characters and subtracts them.
+	 */
+	domToModel (domOffset: number, el: HTMLElement): number {
+		const text = this.getDomText(el);
+		let model = 0;
+
+		for (let i = 0; i < domOffset && i < text.length; i++) {
+			if (text[i] !== ZWS) {
+				model++;
+			};
+		};
+
+		return model;
+	};
+
+	/**
+	 * Convert a model text offset (without ZWS) to DOM text offset (with ZWS).
+	 * Scans the element's DOM text (including BRs) for ZWS characters and adds them.
+	 */
+	modelToDom (modelOffset: number, el: HTMLElement): number {
+		const text = this.getDomText(el);
+		let model = 0;
+		let dom = 0;
+
+		while ((model < modelOffset) && (dom < text.length)) {
+			if (text[dom] !== ZWS) {
+				model++;
+			};
+			dom++;
+		};
+
+		return dom;
+	};
+
+	/**
+	 * Check if the element contains any ZWS characters (i.e. has atomic marks).
+	 */
+	hasZws (el: HTMLElement): boolean {
+		const text = el.textContent || '';
+		return text.includes(ZWS);
+	};
+
+	/**
+	 * Remove ZWS characters from plain text before it is rendered into the DOM.
+	 * ZWS is the editor's own cursor anchor around inline markup, never content:
+	 * the model drops it on read (Editable.getTextValue). A ZWS that arrives with
+	 * pasted text is not an anchor, so rendering it leaves a character the model
+	 * does not have — the caret can sit behind it and Backspace deletes it without
+	 * changing a single visible character (JS-9857).
+	 * @param {string} text - The plain text to render.
+	 * @returns {string} The text without ZWS characters.
+	 */
+	stripZws (text: string): string {
+		return String(text || '').replace(RE_ZWS, '');
+	};
+
+	/**
+	 * Check if a node is a markup element (markupbold, markupitalic, a, etc.).
+	 */
+	isMarkupElement (node: Node): boolean {
+		return node && (node.nodeType === Node.ELEMENT_NODE) && TagSet.has((node as HTMLElement).tagName.toLowerCase());
+	};
+
+	/**
+	 * Move a collapsed caret sitting right after a closing markup tag past the
+	 * trailing ZWS anchor. The browser canonicalizes a caret on the element
+	 * boundary to the end of the text inside the tag, so typed characters would
+	 * inherit the mark's formatting (e.g. right after markdown auto-conversion).
+	 * The model offset is unchanged: domToModel does not count ZWS characters.
+	 * @param {HTMLElement} root - The editable element containing the caret.
+	 */
+	escapeMarkBoundary (root: HTMLElement) {
+		const sel = window.getSelection();
+		if (!sel || !sel.rangeCount || !sel.isCollapsed) {
+			return;
+		};
+
+		const range = sel.getRangeAt(0);
+
+		let node: Node = range.startContainer;
+		let offset = range.startOffset;
+		let moved = false;
+
+		if (!root.contains(node)) {
+			return;
+		};
+
+		for (let i = 0; i < 16; ++i) {
+			// Caret at the end of a ZWS-only closing anchor — hop out of the enclosing tag
+			if ((node.nodeType === Node.TEXT_NODE) && (node.textContent === ZWS) && (offset == 1)) {
+				const parent = node.parentNode;
+
+				if (!parent || (parent === root) || !this.isMarkupElement(parent) || (parent.lastChild !== node)) {
+					break;
+				};
+
+				const grand = parent.parentNode;
+				if (!grand) {
+					break;
+				};
+
+				offset = Array.prototype.indexOf.call(grand.childNodes, parent) + 1;
+				node = grand;
+				moved = true;
+				continue;
+			};
+
+			if (node.nodeType !== Node.ELEMENT_NODE) {
+				break;
+			};
+
+			const prev = node.childNodes[offset - 1];
+			const next = node.childNodes[offset];
+
+			if (!prev || !this.isMarkupElement(prev) || !next || (next.nodeType !== Node.TEXT_NODE) || !String(next.textContent || '').startsWith(ZWS)) {
+				break;
+			};
+
+			node = next;
+			offset = 1;
+			moved = true;
+		};
+
+		if (moved) {
+			sel.collapse(node, offset);
+		};
 	};
 
 };

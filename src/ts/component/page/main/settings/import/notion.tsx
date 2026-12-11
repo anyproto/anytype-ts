@@ -1,9 +1,9 @@
 import React, { forwardRef, useState, useRef } from 'react';
-import { observer } from 'mobx-react';
 import { Title, Button, Input, Label, Icon, Error } from 'Component';
-import { I, C, S, U, J, translate, analytics } from 'Lib';
+import * as I from 'Interface';
+import Back from '../back';
 
-const PageMainSettingsImportNotion = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, ref) => {
+const PageMainSettingsImportNotion = forwardRef<I.PageRef, I.PageSettingsComponent>((props, ref) => {
 
 	const { onPage } = props;
 	const [ error, setError ] = useState('');
@@ -26,11 +26,24 @@ const PageMainSettingsImportNotion = observer(forwardRef<I.PageRef, I.PageSettin
 		});
 	};
 
+	// Only the two steps that happen on a Notion screen carry a shot; the first is a
+	// link and the last happens back here
+	const steps = [
+		{ id: 1, url: J.Url.notionTokens },
+		{ id: 2, image: 'tokens' },
+		{ id: 3, image: 'create' },
+		{ id: 4 },
+	];
+
 	return (
 		<>
-			<Icon className="logo" />
+			<Icon name="import/notion" className="logo" size={56} />
 			<Title text={U.Menu.getImportNames()[I.ImportType.Notion]} />
-			<Label className="description" text={translate('popupSettingsImportNotionDescription')} />
+			<Back page="importIndex" />
+			<Label
+				className="description"
+				text={U.String.sprintf(translate('popupSettingsImportNotionDescription'), J.Url.notionFAQ)}
+			/>
 
 			<div className="inputWrapper flex">
 				<div className="errorWrapper">
@@ -42,35 +55,24 @@ const PageMainSettingsImportNotion = observer(forwardRef<I.PageRef, I.PageSettin
 					/>
 					{error ? <Error text={error} /> : ''}
 				</div>
-				<Button text={translate('popupSettingsImportData')} className="c36" onClick={onImport} />
+				<Button color="accent" text={translate('popupSettingsImportData')} size={36} onClick={onImport} />
 			</div>
 
-			<div className="line" />
-
-			<div className="helpWrapper flex">
-				<Title text={U.String.sprintf(translate('popupSettingsImportNotionHowTo'), J.Url.notionFAQ)} />
-				<div className="btn" onClick={() => onPage('importNotionHelp')}>
-					<Icon className="help" />{translate('popupSettingsImportNotionStepByStepGuide')}
-				</div>
-			</div>
+			<Title className="howTo" text={translate('popupSettingsImportNotionHowTo')} />
+			<Label className="step" text={U.String.sprintf(translate('popupSettingsImportNotionHelpStep'), 1)} />
 
 			<ol className="list">
-				<li>
-					<Label text={translate('popupSettingsImportNotionIntegrationList11')} />
-					<Label className="grey" text={translate('popupSettingsImportNotionIntegrationList12')} />
-				</li>
-				<li>
-					<Label text={translate('popupSettingsImportNotionIntegrationList21')} />
-					<Label className="grey" text={translate('popupSettingsImportNotionIntegrationList22')} />
-				</li>
-				<li>
-					<Label text={translate('popupSettingsImportNotionIntegrationList31')} />
-					<Label className="grey" text={translate('popupSettingsImportNotionIntegrationList32')} />
-				</li>
+				{steps.map(item => (
+					<li key={item.id}>
+						<Label text={translate(`popupSettingsImportNotionHelpStep1${item.id}`)} />
+						{item.url ? <a className="url" href={item.url}>{item.url}</a> : ''}
+						{item.image ? <img src={`./img/help/notion/${item.image}.jpg`} /> : ''}
+					</li>
+				))}
 			</ol>
 		</>
 	);
-	
-}));
+
+});
 
 export default PageMainSettingsImportNotion;

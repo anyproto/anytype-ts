@@ -1,29 +1,20 @@
-import React, { forwardRef, useEffect } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
-import { InputWithFile, ObjectName, ObjectDescription, Loader, Error, Icon } from 'Component';
-import { I, C, S, U, focus, translate, analytics, Action, keyboard, Preview } from 'Lib';
+import React, { forwardRef, useEffect, useRef, MouseEvent } from 'react';
+import raf from 'raf';
+import { InputWithFile, ObjectName, ObjectDescription, Loader, Error, MediaState } from 'Component';
+import * as I from 'Interface';
+import { focus } from 'Lib/focus';
 
-const BlockBookmark = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref) => {
+const BlockBookmark = forwardRef<I.BlockRef, I.BlockComponent>((props, ref) => {
 
 	const { rootId, block, readonly, onKeyDown, onKeyUp, getWrapperWidth } = props;
 	const { state, targetObjectId } = block.content;
-	const nodeRef = React.useRef<HTMLDivElement>(null);
-	const innerRef = React.useRef<HTMLAnchorElement>(null);
+	const nodeRef = useRef<HTMLDivElement>(null);
+	const innerRef = useRef<HTMLAnchorElement>(null);
 	const object = S.Detail.get(rootId, targetObjectId, [ 'picture', 'source' ]);
 	const { iconImage, picture, isArchived, isDeleted } = object;
-	const url = object.source || block.content.url;
-	const cn = [ 'focusable', `c${block.id}`, 'resizable' ];
+	const url = block.content.url || object.source;
+	const cn = [ 'focusable', `c${block.id}` ];
 
-	const rebind = () => {
-		unbind();
-		$(nodeRef.current).on('resizeInit resizeMove', e => resize());
-	};
-	
-	const unbind = () => {
-		$(nodeRef.current).off('resizeInit resizeMove');
-	};
-	
 	const onKeyDownHandler = (e: any) => {
 		onKeyDown?.(e, '', [], { from: 0, to: 0 }, props);
 	};
@@ -46,12 +37,18 @@ const BlockBookmark = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, 
 		const selection = S.Common.getRef('selectionProvider');
 		const ids = selection?.get(I.SelectType.Block) || [];
 
-		if (!(keyboard.withCommand(e) && ids.length)) {
-			open();
+		if (
+			((e.ctrlKey || e.metaKey) && (ids.length > 1)) || 
+			keyboard.isSelectionClearDisabled
+		) {
+			return;
 		};
+
+		e.stopPropagation();
+		open();
 	};
 
-	const onMouseEnter = (e: React.MouseEvent) => {
+	const onMouseEnter = (e: MouseEvent) => {
 		if (!targetObjectId || object._empty_ || object.isArchived || object.isDeleted) {
 			return;
 		};
@@ -73,17 +70,14 @@ const BlockBookmark = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, 
 	const onMouseDown = (e: any) => {
 		e.persist();
 
-		if (keyboard.withCommand(e)) {
+		if (keyboard.withCommand(e) || (e.button != 1)) {
 			return;
 		};
 
-		// middle mouse click
-		if (e.button == 1) {
-			e.preventDefault();
-			e.stopPropagation();
+		e.preventDefault();
+		e.stopPropagation();
 
-			open();
-		};
+		open();
 	};
 
 	const open = () => {
@@ -99,20 +93,18 @@ const BlockBookmark = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, 
 	
 	const resize = () => {
 		window.setTimeout(() => {
-			const inner = $(innerRef.current);
-			inner.toggleClass('isVertical', inner.width() <= getWrapperWidth() / 2);
-		});
+			const inner = innerRef.current;
+			if (inner) {
+				U.Dom.toggleClass(inner, 'isVertical', inner.offsetWidth <= getWrapperWidth() / 2);
+			};
+		}, 0);
 	};
 
 	let element = null;
+	const typeName = translate('blockNameBookmark');
 
-	if (isDeleted) {
-		element = (
-			<div className="deleted">
-				<Icon className="ghost" />
-				<div className="name">{translate('commonDeletedObject')}</div>
-			</div>
-		);
+	if (isDeleted || isArchived) {
+		element = <MediaState object={object} rootId={rootId} typeName={typeName} />;
 	} else {
 		switch (state) {
 			default:
@@ -121,52 +113,44 @@ const BlockBookmark = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, 
 				element = (
 					<>
 						{state == I.BookmarkState.Error ? <Error text={translate('blockBookmarkError')} /> : ''}
-						<InputWithFile 
-							block={block} 	
-							icon="bookmark" 
-							textFile={translate('inputWithFileTextUrl')} 
-							withFile={false} 
-							onChangeUrl={onChangeUrl} 
-							readonly={readonly} 
+						<InputWithFile
+							block={block}
+							iconParam={{ name: 'menu/block/common/bookmark' }}
+							textFile={translate('inputWithFileTextUrl')}
+							withFile={false}
+							onChangeUrl={onChangeUrl}
+							readonly={readonly}
 						/>
 					</>
 				);
 				break;
 			};
-				
+
 			case I.BookmarkState.Fetching: {
 				element = <Loader />;
 				break;
 			};
-				
+
 			case I.BookmarkState.Done: {
 				const cni = [ 'inner' ];
 				const cnl = [ 'side', 'left' ];
-				
-				let archive = null;
-					
+
 				if (picture) {
 					cni.push('withImage');
-				};
-
-				if (isArchived) {
-					cni.push('isArchived');
 				};
 
 				if (block.bgColor) {
 					cni.push(`bgColor bgColor-${block.bgColor}`);
 				};
 
-				if (isArchived) {
-					archive = <div className="tagItem isMultiSelect archive">{translate('blockLinkArchived')}</div>;
-				};
-
 				element = (
-					<a 
+					<a
 						href={url}
 						ref={innerRef}
-						className={cni.join(' ')} 
-						onClick={onClick} 
+						className={cni.join(' ')}
+						draggable={false}
+						onDragStart={e => e.preventDefault()}
+						onClick={onClick}
 						onMouseDown={onMouseDown}
 						{...U.Common.dataProps({ href: url })}
 					>
@@ -177,8 +161,6 @@ const BlockBookmark = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, 
 							</div>
 							<ObjectName object={object} />
 							<ObjectDescription object={object} />
-
-							{archive}
 						</div>
 						<div className="side right">
 							{picture ? <img src={S.Common.imageUrl(picture, I.ImageSize.Medium)} className="img" /> : ''}
@@ -192,17 +174,19 @@ const BlockBookmark = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, 
 
 	useEffect(() => {
 		resize();
-		rebind();
+
+		const resizeObserver = new ResizeObserver(() => {
+			raf(() => resize());
+		});
+
+		if (nodeRef.current) {
+			resizeObserver.observe(nodeRef.current);
+		};
 
 		return () => {
-			unbind();
+			resizeObserver.disconnect();
 		};
 	}, []);
-
-	useEffect(() => {
-		resize();
-		rebind();
-	});
 
 	return (
 		<div 
@@ -219,6 +203,6 @@ const BlockBookmark = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, 
 		</div>
 	);
 
-}));
+});
 
 export default BlockBookmark;

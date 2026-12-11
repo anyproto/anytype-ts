@@ -1,9 +1,15 @@
-import { I } from 'Lib';
+import { MouseEvent } from 'react';
+import * as I from 'Interface';
 
 export enum CardSize {
 	Small			 = 0,
 	Medium			 = 1,
 	Large			 = 2,
+};
+
+export enum ListSize {
+	Compact			 = 0,
+	Regular			 = 1,
 };
 
 export enum DateFormat {
@@ -47,8 +53,8 @@ export enum EmptyType {
 
 export enum FilterOperator { 
 	None			 = 0,
-	And				 = 1,
-	Or				 = 2,
+	Or				 = 1,
+	And				 = 2,
 };
 
 export enum FilterCondition { 
@@ -91,9 +97,8 @@ export enum FilterQuickOption {
 
 export enum FilterValueTemplate {
 	None			 = 0,
-	User			 = 1,
-	Object			 = 2,
-	Participant		 = 3,
+	Object			 = 1,
+	Participant		 = 2,
 };
 
 export enum FormulaType {
@@ -138,6 +143,7 @@ export interface Filter {
 	operator?: FilterOperator;
 	format?: I.RelationType;
 	quickOption?: FilterQuickOption;
+	includeTime?: boolean;
 	nestedFilters?: Filter[];
 };
 
@@ -164,7 +170,6 @@ export interface ViewComponent {
 	rootId?: string;
 	block?: I.Block;
 	readonly: boolean;
-	pageContainer?: string;
 	isPopup?: boolean;
 	isInline?: boolean;
 	isCollection?: boolean;
@@ -184,6 +189,7 @@ export interface ViewComponent {
 	getIdPrefix?(): string;
 	getLimit?(): number;
 	getVisibleRelations?(): I.ViewRelation[];
+	getWrapperWidth?(): number;
 	getTypeId?(): string;
 	getTemplateId?(): string;
 	getEmpty?(type: string): any;
@@ -192,14 +198,16 @@ export interface ViewComponent {
 	onRecordAdd?: (e: any, dir: number, groupId?: string) => void;
 	onTemplateAdd?: () => void;
 	onSortAdd?: (item: any, callBack?: () => void) => void;
-	onFilterAdd?: (item: any, callBack?: () => void) => void;
-	onFilterAddClick?: (menuParam: I.MenuParam, noToggle?: boolean) => void;
+	onFilterAdd?: (item: any, callBack?: (message: any) => void) => void;
+	onFilterAddClick?: (menuParam: I.MenuParam) => void;
+	toggleFilters?: () => void;
+	closeFilters?: () => void;
 	onTemplateMenu?: (e: any, dur: number) => void;
 	onCellClick?(e: any, key: string, id?: string, record?: any): void;
 	onContext?(e: any, id: string, subId?: string): void;
 	onCellChange?: (id: string, key: string, value: any, callBack?: (message: any) => void) => void;
 	onDragRecordStart?: (e: any, id?: string) => void;
-	onSelectToggle?: (e: React.MouseEvent, id: string) => void;
+	onSelectToggle?: (e: MouseEvent, id: string) => void;
 	onSelectEnd?: () => void;
 	isAllowedObject?: () => boolean;
 	isAllowedDefaultType?: () => boolean;
@@ -237,6 +245,7 @@ export interface View {
 	groupBackgroundColors: boolean;
 	coverFit: boolean;
 	cardSize: I.CardSize;
+	listSize: I.ListSize;
 	hideIcon: boolean;
 	pageLimit: number;
 	sorts: Sort[];
@@ -266,7 +275,6 @@ export interface Cell {
 	readonly?: boolean;
 	canOpen?: boolean;
 	canEdit?: boolean;
-	pageContainer?: string;
 	isInline?: boolean;
 	size?: number;
 	iconSize?: number;
@@ -300,6 +308,7 @@ export interface CellRef {
 	isEditing?(): boolean;
 	onChange?(value: any): void;
 	getValue?(): any;
+	getEntryValue?(): string;
 	forceUpdate?(): void;
 	canEdit?(): boolean;
 };

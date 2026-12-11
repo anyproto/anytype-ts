@@ -1,11 +1,9 @@
 import React, { forwardRef, useRef, useState, useEffect } from 'react';
-import $ from 'jquery';
 import { observable } from 'mobx';
-import { observer } from 'mobx-react';
-import { I, C, S, U, J, analytics, Preview, translate, keyboard, Relation, Action } from 'Lib';
 import { Input, MenuItemVertical, Button, Icon } from 'Component';
+import * as I from 'Interface';
 
-const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
+const MenuBlockRelationEdit = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 	const { param, position, getId, getSize, close } = props;
 	const { data, classNameWrap } = param;
@@ -15,6 +13,7 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 	} = data;
 	const filterRef = useRef(null);
 	const buttonRef = useRef(null);
+	const keyHandlerRef = useRef<(e: any) => void>(() => {});
 	const [ format, setFormat ] = useState<I.RelationType>(null);
 	const [ objectTypes, setObjectTypes ] = useState<string[]>([]);
 	const [ includeTime, setIncludeTime ] = useState(false);
@@ -37,6 +36,8 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 		rebind();
 
 		return () => {
+			isUnmountedRef.current = true;
+
 			menuClose();
 			unbind();
 		};
@@ -49,13 +50,20 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 		position();
 	});
 
+	const keydownHandler = useRef(null);
+	const isUnmountedRef = useRef(false);
+
 	const rebind = () => {
 		unbind();
-		$(window).on('keydown.menu', e => onKeyDown(e));
+		keydownHandler.current = (e: any) => keyHandlerRef.current(e);
+		U.Dom.addEvent(window, 'keydown', keydownHandler.current);
 	};
-	
+
 	const unbind = () => {
-		$(window).off('keydown.menu');
+		if (keydownHandler.current) {
+			U.Dom.removeEvent(window, 'keydown', keydownHandler.current);
+			keydownHandler.current = null;
+		};
 	};
 
 	const focus = () => {
@@ -120,7 +128,7 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 				addParam: {
 					details: { type: type.id }
 				},
-				placeholderFocus: translate('menuBlockRelationEditFilterObjectTypes'),
+				placeholder: translate('menuBlockRelationEditFilterObjectTypes'),
 				value: objectTypes, 
 				types: [ type.id ],
 				filters: [
@@ -143,8 +151,16 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 	};
 
 	const onKeyDown = (e: any) => {
+		// A leaked window listener must never act for a dead menu — bail before
+		// any preventDefault or it silently eats the key app-wide until restart
+		if (isUnmountedRef.current) {
+			return;
+		};
+
 		keyboard.shortcut('enter', e, () => onSubmit(e));
 	};
+
+	keyHandlerRef.current = (e: any) => onKeyDown(e);
 
 	const onChangeTime = (v: boolean) => {
 		const relation = getRelation();
@@ -152,7 +168,7 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 		setIncludeTime(v);
 
 		if (relation && relation.id) {
-			save();
+			save(v);
 		};
 	};
 
@@ -234,13 +250,13 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 		close();
 	};
 
-	const save = () => {
+	const save = (time?: boolean) => {
 		const name = String(filterRef.current?.getValue() || '');
 		const relation = getRelation();
-		const item: any = { 
+		const item: any = {
 			relationFormat: format,
 			relationFormatObjectTypes: Relation.isObject(format) ? Relation.getArrayValue(objectTypes) : [],
-			relationFormatIncludeTime: includeTime,
+			relationFormatIncludeTime: time !== undefined ? time : includeTime,
 		};
 
 		if (name) {
@@ -262,7 +278,7 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 			const { details } = message;
 			
 			data.relationId = details.id;
-			S.Detail.update(J.Constant.subId.relation, { id: details.id, details }, false);
+			S.Detail.update(U.Subscription.spaceSubId(J.Constant.subId.relation), { id: details.id, details }, false);
 			addCommand?.(rootId, blockId, details, onChange);
 
 			Preview.toastShow({ text: U.String.sprintf(translate('menuBlockRelationEditToastOnCreate'), details.name) });
@@ -391,7 +407,7 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 			<div className="section">
 				<MenuItemVertical
 					id="includeTime"
-					icon="clock"
+					iconParam={{ name: 'common/clock' }}
 					name={translate('commonIncludeTime')}
 					onMouseEnter={menuClose}
 					readonly={readonly}
@@ -423,7 +439,7 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 					</div>
 				) : (
 					<div className="item isReadonly">
-						<Icon className="lock" />
+						<Icon name="menu/action/pageLock" className="lock" width={8} height={20} />
 						{relation ? relation.name : ''}
 					</div>
 				)}
@@ -433,7 +449,7 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 				<div className="name">{translate('menuBlockRelationEditRelationType')}</div>
 				<MenuItemVertical 
 					id="relation-type" 
-					icon={format === null ? undefined : `relation ${Relation.className(format)}`} 
+					iconParam={format === null ? undefined : { name: Relation.registryName('', format) }}
 					name={format === null ? translate('menuBlockRelationEditSelectRelationType') : translate(`relationName${format}`)}
 					onMouseEnter={onRelationType} 
 					onClick={onRelationType} 
@@ -452,7 +468,7 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 							type="input" 
 							text={translate(relation ? 'commonSave' : 'commonCreate')} 
 							color="blank"
-							className="c28"
+							size={28}
 						/>
 					</div>
 				</div>
@@ -460,15 +476,15 @@ const MenuBlockRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref
 
 			{relation ? (
 				<div className="section">
-					<MenuItemVertical icon="expand" name={translate('commonOpenObject')} onClick={onOpen} onMouseEnter={menuClose} />
-					{canDuplicate ? <MenuItemVertical icon="copy" name={translate('commonDuplicate')} onClick={onCopy} onMouseEnter={menuClose} /> : ''}
-					{canUnlink ? <MenuItemVertical icon="unlink" name={unlinkText} onClick={onUnlink} onMouseEnter={menuClose} /> : ''}
-					{canDelete ? <MenuItemVertical icon="remove" name={translate('commonMoveToBin')} onClick={onRemove} onMouseEnter={menuClose} /> : ''}
+					<MenuItemVertical iconParam={{ name: 'common/expand' }} name={translate('commonOpenObject')} onClick={onOpen} onMouseEnter={menuClose} />
+					{canDuplicate ? <MenuItemVertical iconParam={{ name: 'menu/action/duplicate' }} name={translate('commonDuplicate')} onClick={onCopy} onMouseEnter={menuClose} /> : ''}
+					{canUnlink ? <MenuItemVertical iconParam={{ name: 'common/unlink' }} name={unlinkText} onClick={onUnlink} onMouseEnter={menuClose} /> : ''}
+					{canDelete ? <MenuItemVertical iconParam={{ name: 'menu/action/remove' }} name={translate('commonMoveToBin')} onClick={onRemove} onMouseEnter={menuClose} /> : ''}
 				</div>
 			) : ''}
 		</form>
 	);
 
-}));
+});
 
 export default MenuBlockRelationEdit;

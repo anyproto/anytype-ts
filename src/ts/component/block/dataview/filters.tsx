@@ -1,40 +1,52 @@
-import React, { forwardRef, useImperativeHandle, useState, useRef } from 'react';
-import { observer } from 'mobx-react';
+import React, { forwardRef, useRef, useImperativeHandle, MouseEvent } from 'react';
 import { Icon, Label } from 'Component';
-import { I, U, keyboard, translate, S, Relation, C } from 'Lib';
 import Item from './filters/item';
+import AdvancedItem from './filters/advanced';
+import * as I from 'Interface';
+
+interface RefProps {
+	openFilterMenu: (filterId: string) => void;
+};
 
 interface Props extends I.ViewComponent {
 	onClear?: () => void;
 };
 
-const BlockDataviewFilters = observer(forwardRef<{}, Props>((props, ref) => {
+const BlockDataviewFilters = forwardRef<RefProps, Props>((props, ref) => {
 
-	const { rootId, block, className, isInline, isCollection, getView, onFilterAddClick, loadData, readonly, getTarget } = props;
+	const { rootId, block, className, isInline, getView, onFilterAddClick, onSortAdd, loadData, readonly, getTarget, closeFilters } = props;
 	const blockId = block.id;
 	const view = getView();
-	const filters = view?.filters;
 	const nodeRef = useRef(null);
 
 	if (!view) {
 		return null;
 	};
 
+	const filters = Dataview.getFilteredFilters(view.filters);
+	const sorts = Dataview.getFilteredSorts(view.sorts);
+	const isReadonly = readonly || !S.Block.checkFlags(rootId, blockId, [ I.RestrictionDataview.View ]);
+	const cn = [ 'dataviewFilters' ];
 	const items = U.Common.objectCopy(filters).map((it: any) => {
+		const relation = S.Record.getRelationByKey(it.relationKey);
 		return {
 			...it,
-			relation: S.Record.getRelationByKey(it.relationKey),
+			relation: (relation && !relation.isArchived && !relation.isDeleted) ? relation : null,
 		};
-	}).filter(it => it.relation).sort((a, b) => {
+	}).filter(it => it.relation || Dataview.isAdvancedFilter(it)).sort((a, b) => {
+		const aAdvanced = Dataview.isAdvancedFilter(a);
+		const bAdvanced = Dataview.isAdvancedFilter(b);
+
+		if (aAdvanced !== bAdvanced) {
+			return aAdvanced ? -1 : 1;
+		};
+
 		const aActive = Relation.isFilterActive(a);
 		const bActive = Relation.isFilterActive(b);
 
 		if (aActive === bActive) return 0;
 		return aActive ? -1 : 1;
 	});
-	const isReadonly = readonly || !S.Block.checkFlags(rootId, blockId, [ I.RestrictionDataview.View ]);
-
-	const cn = [ 'dataviewFilters' ];
 
 	if (className) {
 		cn.push(className);
@@ -44,12 +56,11 @@ const BlockDataviewFilters = observer(forwardRef<{}, Props>((props, ref) => {
 	};
 
 	const onClick = (e: any, item: any) => {
-		const filter: I.Filter = view.getFilter(item.id);
-
-		S.Menu.open('dataviewFilterValues', {
-			element: `#block-${blockId} #dataviewFilters #item-${item.id}`,
+		const isAdvanced = Dataview.isAdvancedFilter(item);
+		const menuId = isAdvanced ? 'dataviewFilterAdvanced' : 'dataviewFilterValues';
+		const menuParam: I.MenuParam = {
+			element: `#block-${U.Common.esc(blockId)} #dataviewFilters #item-${U.Common.esc(item.id)}`,
 			classNameWrap: 'fromBlock',
-			horizontal: I.MenuDirection.Left,
 			offsetY: 4,
 			noFlipY: true,
 			data: {
@@ -59,62 +70,94 @@ const BlockDataviewFilters = observer(forwardRef<{}, Props>((props, ref) => {
 				getView,
 				getTarget,
 				readonly: isReadonly,
-				save: () => {
-					C.BlockDataviewFilterReplace(rootId, blockId, view.id, item.id, filter, () => {
-						loadData(view.id, 0, false);
-					});
-				},
+			},
+		};
+
+		if (isAdvanced) {
+			menuParam.noFlipX = true;
+			menuParam.data = Object.assign(menuParam.data, {
+				loadData,
+			});
+		} else {
+			menuParam.data = Object.assign(menuParam.data, {
 				itemId: item.id,
-			}
-		});
+				save: () => {
+					const currentFilter = view.getFilter(item.id);
+					if (currentFilter) {
+						C.BlockDataviewFilterReplace(rootId, blockId, view.id, item.id, currentFilter, () => {
+							loadData(view.id, 0, false);
+						});
+					};
+				},
+			});	
+		};
+
+		S.Menu.open(menuId, menuParam);
 	};
 
 	const onAdd = () => {
 		const menuParam = {
-			element: `#block-${blockId} #dataviewFilters #item-add`,
+			element: `#block-${U.Common.esc(blockId)} #dataviewFilters #item-add`,
 			classNameWrap: 'fromBlock',
 			vertical: I.MenuDirection.Bottom,
 			horizontal: I.MenuDirection.Left,
 			offsetY: 4,
+			noFlipX: true,
 		};
 
-		onFilterAddClick(menuParam, true);
+		onFilterAddClick(menuParam);
 	};
 
 	const onRemove = (e: any, item: any) => {
 		e.preventDefault();
 		e.stopPropagation();
 
-		if (items.length == 1) {
+		const object = getTarget();
+		const rel = S.Record.getRelationByKey(item.relationKey);
+
+		if (items.length === 1) {
 			props.onClear?.();
 		};
+
 		C.BlockDataviewFilterRemove(rootId, blockId, view.id, [ item.id ], () => loadData(view.id, 0, false));
+
+		analytics.event('RemoveFilter', {
+			objectType: object.type,
+			relationKey: item.relationKey,
+			format: rel?.format,
+			embedType: analytics.embedType(isInline)
+		});
 	};
 
 	const onClear = () => {
-		C.BlockDataviewFilterRemove(rootId, blockId, view.id, items.map(it => it.id), () => loadData(view.id, 0, false));
-		props.onClear?.();
+		const sorts = Dataview.getFilteredSorts(view.sorts);
+
+		C.BlockDataviewFilterRemove(rootId, blockId, view.id, items.map(it => it.id), () => {
+			if (sorts.length) {
+				C.BlockDataviewSortRemove(rootId, blockId, view.id, sorts.map(it => it.id), () => {
+					loadData(view.id, 0, false);
+					props.onClear?.();
+				});
+			} else {
+				loadData(view.id, 0, false);
+				props.onClear?.();
+			};
+		});
 	};
 
 	const onClearFilter = (item: any) => {
-		const conditions = Relation.filterConditionsByType(item.relation.format);
-		const condition = conditions[0]?.id || I.FilterCondition.Equal;
-		const quickOptions = Relation.filterQuickOptions(item.relation.format, condition);
-		const quickOption = quickOptions[0]?.id || I.FilterQuickOption.ExactDate;
+		const filter = view.getFilter(item.id);
 
-		const filter = {
-			...item,
-			condition,
-			quickOption,
-			value: Relation.formatValue(item.relation, null, false),
+		if (!filter) {
+			return;
 		};
 
-		C.BlockDataviewFilterReplace(rootId, blockId, view.id, item.id, filter, () => {
+		Dataview.clearFilter(rootId, blockId, view.id, filter, () => {
 			loadData(view.id, 0, false);
 		});
 	};
 
-	const onContextMenu = (e: React.MouseEvent, item: any) => {
+	const onContextMenu = (e: MouseEvent, item: any) => {
 		e.preventDefault();
 
 		if (isReadonly) {
@@ -122,7 +165,7 @@ const BlockDataviewFilters = observer(forwardRef<{}, Props>((props, ref) => {
 		};
 
 		S.Menu.open('select', {
-			element: `#block-${blockId} #dataviewFilters #item-${item.id}`,
+			element: `#block-${U.Common.esc(blockId)} #dataviewFilters #item-${U.Common.esc(item.id)}`,
 			classNameWrap: 'fromBlock',
 			offsetY: 4,
 			data: {
@@ -140,23 +183,82 @@ const BlockDataviewFilters = observer(forwardRef<{}, Props>((props, ref) => {
 		});
 	};
 
+	const openFilterMenu = (filterId: string) => {
+		const item = items.find(it => it.id == filterId);
+		if (!item) {
+			return;
+		};
+
+		onClick(null, item);
+	};
+
+	useImperativeHandle(ref, () => ({
+		openFilterMenu,
+	}));
+
+	const sortTitle = sorts.length === 1
+		? (S.Record.getRelationByKey(sorts[0].relationKey)?.name || '')
+		: U.String.sprintf(translate('commonCountSorts'), sorts.length, U.Common.plural(sorts.length, translate('pluralSort')));
+
+	const onSortClick = () => {
+		S.Menu.open('dataviewSort', {
+			element: `#block-${U.Common.esc(blockId)} #dataviewFilters #item-sort`,
+			classNameWrap: 'fromBlock',
+			horizontal: I.MenuDirection.Left,
+			offsetY: 4,
+			noFlipY: true,
+			data: {
+				rootId,
+				blockId,
+				getView,
+				getTarget,
+				onSortAdd,
+				isInline,
+				readonly: isReadonly,
+				closeFilters,
+				loadData,
+			}
+		});
+	};
+
 	return (
 		<div ref={nodeRef} id="dataviewFilters" className={cn.join(' ')}>
 			<div className="sides">
 				<div id="sideLeft" className="side left">
-					{items.map((item: any) => (
-						<Item
-							{...props}
-							key={item.id}
-							filter={item}
-							subId={rootId}
-							onRemove={e => onRemove(e, item)}
-							onClick={e => onClick(e, item)}
-							onContextMenu={e => onContextMenu(e, item)}
-							readonly={isReadonly}
-						/>
-					))}
-					<Icon id="item-add" className="plus" onClick={onAdd} />
+					{sorts.length ? (
+						<>
+							<div id="item-sort" className="filterItem isActive" onClick={onSortClick}>
+								<Icon name="control/dataview/filterSort" className={`sortArrow c${sorts[0].type}`} />
+								<div className="content">
+									<Label className="name" text={sortTitle} />
+								</div>
+								<Icon name="arrow/button" size={8} className="arrow" />
+							</div>
+							<div className="separator vertical" />
+						</>
+					) : ''}
+					{items.map((item: any) => {
+						const isAdvanced = Dataview.isAdvancedFilter(item);
+						const Component = isAdvanced ? AdvancedItem : Item;
+
+						return (
+							<Component
+								{...props}
+								key={item.id}
+								filter={item}
+								subId={rootId}
+								onRemove={e => onRemove(e, item)}
+								onClick={e => onClick(e, item)}
+								onContextMenu={e => onContextMenu(e, item)}
+								readonly={isReadonly}
+							/>
+						);
+					})}
+					<div id="item-add" className="itemAdd" onClick={onAdd}>
+						<Icon name="control/dataview/filterPlus" className="plus" />
+						<Label text={translate('commonFilter')} />
+					</div>
+
 				</div>
 
 				<div id="sideRight" className="side right">
@@ -170,6 +272,6 @@ const BlockDataviewFilters = observer(forwardRef<{}, Props>((props, ref) => {
 		</div>
 	);
 
-}));
+});
 
 export default BlockDataviewFilters;

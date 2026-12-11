@@ -1,8 +1,7 @@
 import React, { forwardRef, useEffect, useRef, useState, useImperativeHandle } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
 import { Icon } from 'Component';
-import { I, S, U, J, translate, analytics, focus, Renderer, Relation, Action, Onboarding, keyboard } from 'Lib';
+import * as I from 'Interface';
+import { focus } from 'Lib/focus';
 
 interface Props {
 	rootId: string;
@@ -21,7 +20,7 @@ interface ControlButtonsRef {
 	forceUpdate: () => void;
 };
 
-const ControlButtons = observer(forwardRef<ControlButtonsRef, Props>((props, ref) => {
+const ControlButtons = forwardRef<ControlButtonsRef, Props>((props, ref) => {
 
 	const { rootId, readonly, onIcon, onLayout, onCoverOpen, onCoverClose, onEdit, onUploadStart, onUpload, onCoverSelect } = props;
 	const [ dummy, setDummy ] = useState(0);
@@ -32,20 +31,24 @@ const ControlButtons = observer(forwardRef<ControlButtonsRef, Props>((props, ref
 	const isBookmark = U.Object.isBookmarkLayout(root?.layout);
 	const isChat = U.Object.isChatLayout(root?.layout);
 	const isType = U.Object.isTypeLayout(root?.layout);
-	const object = S.Detail.get(rootId, rootId, [ 'featuredRelations', 'targetObjectType', 'layoutAlign' ]);
+	const object = S.Detail.get(rootId, rootId, [ 'featuredRelations', 'targetObjectType', 'layoutAlign', 'type', 'templateNamePrefillType' ]);
+	const isTemplate = U.Object.isTemplateType(object.type);
 	const hasDescription = Relation.getArrayValue(object.featuredRelations).includes('description');
+	const prefillType = Number(object.templateNamePrefillType) || 0;
 	const hasConflict = U.Object.hasLayoutConflict(object);
 	const check = U.Data.checkDetails(rootId);
 	const nodeRef = useRef(null);
 	const timeout = useRef(0);
 
+	const resizeHandler = useRef(() => resize());
+
 	const rebind = () => {
 		unbind();
-		$(window).on('resize.controlButtons', () => resize());
+		U.Dom.addEvent(window, 'resize', resizeHandler.current);
 	};
 
 	const unbind = () => {
-		$(window).off('resize.controlButtons');
+		U.Dom.removeEvent(window, 'resize', resizeHandler.current);
 	};
 
 	const onIconHandler = (e: any) => {
@@ -68,12 +71,16 @@ const ControlButtons = observer(forwardRef<ControlButtonsRef, Props>((props, ref
 		Action.toggleFeatureRelation(rootId, 'description');
 	};
 
+	const onPrefillNameHandler = (e: any) => {
+		C.ObjectListSetDetails([ rootId ], [ { key: 'templateNamePrefillType', value: prefillType ? 0 : 1 } ]);
+	};
+
 	const onCoverHandler = (e: any) => {
 		e.preventDefault();
 		e.stopPropagation();
 
 		const object = S.Detail.get(rootId, rootId, J.Relation.cover, true);
-		const element = $(e.currentTarget);
+		const element = e.currentTarget as HTMLElement;
 		const { coverType, coverId } = object;
 		const hasCover = coverType != I.CoverType.None;
 		
@@ -83,17 +90,17 @@ const ControlButtons = observer(forwardRef<ControlButtonsRef, Props>((props, ref
 		};
 
 		const options: any[] = [
-			{ id: 'change', icon: 'coverChange', name: translate('pageHeadControlButtonsChangeCover') },
+			{ id: 'change', iconParam: { name: 'common/image' }, name: translate('pageHeadControlButtonsChangeCover') },
 		];
 		if (U.Data.coverIsImage(coverType)) {
-			options.push({ id: 'position', icon: 'coverPosition', name: translate('pageHeadControlButtonsReposition') });
+			options.push({ id: 'position', iconParam: { name: 'control/cover/position' }, name: translate('pageHeadControlButtonsReposition') });
 		};
 		if ([ I.CoverType.Upload, I.CoverType.Source ].includes(coverType) && coverId) {
-			options.push({ id: 'download', icon: 'download', name: translate('commonDownload') });
+			options.push({ id: 'download', iconParam: { name: 'menu/action/download' }, name: translate('commonDownload') });
 		};
 
 		if (hasCover) {
-			options.push({ id: 'remove', icon: 'remove', name: translate('commonRemove') });
+			options.push({ id: 'remove', iconParam: { name: 'menu/action/remove' }, name: translate('commonRemove') });
 		};
 
 		S.Menu.open('select', {
@@ -158,14 +165,15 @@ const ControlButtons = observer(forwardRef<ControlButtonsRef, Props>((props, ref
 		});
 	};
 
-	const getAllowedButtons = (): { allowedIcon: boolean, allowedLayout: boolean, allowedCover: boolean, allowedDescription: boolean } => {
+	const getAllowedButtons = (): { allowedIcon: boolean, allowedLayout: boolean, allowedCover: boolean, allowedDescription: boolean, allowedPrefillName: boolean } => {
 		let allowedLayout = false;
 		let allowedIcon = false;
 		let allowedCover = false;
 		let allowedDescription = false;
+		let allowedPrefillName = false;
 
 		if (!root) {
-			return { allowedIcon, allowedLayout, allowedCover, allowedDescription };
+			return { allowedIcon, allowedLayout, allowedCover, allowedDescription, allowedPrefillName };
 		};
 
 		const allowedDetails = S.Block.checkFlags(rootId, rootId, [ I.RestrictionObject.Details ]);
@@ -174,6 +182,7 @@ const ControlButtons = observer(forwardRef<ControlButtonsRef, Props>((props, ref
 		allowedIcon = allowedDetails && !isTask && !isNote && !isBookmark && !isType;
 		allowedCover = allowedDetails && !isNote && !isType;
 		allowedDescription = allowedDetails && !isNote;
+		allowedPrefillName = allowedDetails && isTemplate;
 
 		if (isInSets && !hasConflict) {
 			allowedLayout = false;
@@ -184,17 +193,18 @@ const ControlButtons = observer(forwardRef<ControlButtonsRef, Props>((props, ref
 			allowedLayout = false;
 			allowedCover = false;
 			allowedDescription = false;
+			allowedPrefillName = false;
 		};
 
-		return { allowedIcon, allowedLayout, allowedCover, allowedDescription };
+		return { allowedIcon, allowedLayout, allowedCover, allowedDescription, allowedPrefillName };
 	};
 
 	const resize = () => {
-		const { ww } = U.Common.getWindowDimensions();
-		$(nodeRef.current).toggleClass('small', ww <= 900);
+		const { ww } = U.Dom.getWindowDimensions();
+		U.Dom.toggleClass(nodeRef.current, 'small', ww <= 900);
 	};
 
-	const { allowedIcon, allowedLayout, allowedCover, allowedDescription } = getAllowedButtons();
+	const { allowedIcon, allowedLayout, allowedCover, allowedDescription, allowedPrefillName } = getAllowedButtons();
 
 	useEffect(() => {
 		if (allowedDescription) {
@@ -219,34 +229,41 @@ const ControlButtons = observer(forwardRef<ControlButtonsRef, Props>((props, ref
 		>
 			{allowedIcon ? (
 				<div id="button-icon" className="btn white withIcon" onClick={onIconHandler}>
-					<Icon className="icon" />
+					<Icon name="control/editor/icon" />
 					<div className="txt">{translate(`editorControlIcon${Number(check.withIcon)}`)}</div>
 				</div>
 			) : ''}
 
 			{allowedCover ? (
 				<div id="button-cover" className="btn white withIcon" onClick={onCoverHandler}>
-					<Icon className="addCover" />
+					<Icon name="control/editor/cover" />
 					<div className="txt">{translate(`editorControlCover${Number(check.withCover)}`)}</div>
 				</div>
 			) : ''}
 
 			{allowedDescription ? (
 				<div id="button-description" className="btn white withIcon" onClick={onDescriptionHandler}>
-					<Icon className="description" />
+					<Icon name="control/editor/description" />
 					<div className="txt">{translate(`editorControlDescription${Number(hasDescription)}`)}</div>
+				</div>
+			) : ''}
+
+			{allowedPrefillName ? (
+				<div id="button-prefill-name" className="btn white withIcon" onClick={onPrefillNameHandler}>
+					<Icon name="control/editor/preFillName" />
+					<div className="txt">{translate(`editorControlPrefillName${prefillType}`)}</div>
 				</div>
 			) : ''}
 
 			{allowedLayout ? (
 				<div id="button-layout" className="btn white withIcon small" onClick={onLayoutHandler}>
-					<Icon className="layout" />
+					<Icon name="control/editor/layout" />
 					{hasConflict ? <div className="dot" /> : ''}
 				</div>
 			) : ''}
 		</div>
 	) : null;
 
-}));
+});
 
 export default ControlButtons;

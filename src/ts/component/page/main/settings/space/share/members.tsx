@@ -1,48 +1,103 @@
-import React, { forwardRef, useRef, useEffect } from 'react';
-import { observer } from 'mobx-react';
-import { Title, Label, Icon, Button, IconObject, ObjectName } from 'Component';
-import { I, C, S, U, translate, Action, analytics, } from 'Lib';
-import { AutoSizer, WindowScroller, CellMeasurer, CellMeasurerCache, List } from 'react-virtualized';
+import React, { forwardRef, useState, useRef, useEffect } from 'react';
+import { Label, Icon, Button, IconObject, ObjectName } from 'Component';
+import * as I from 'Interface';
 
-const HEIGHT = 64;
+const SUB_ID = 'settingsPendingMembers';
 
-const Members = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, ref) => {
+interface Props extends I.PageSettingsComponent {
+	search?: string;
+};
 
-	const { isPopup } = props;
+const Members = forwardRef<I.PageRef, Props>((props, ref) => {
+
+	const { search = '' } = props;
+	const [ tab, setTab ] = useState(I.MemberTab.All);
 	const { space } = S.Common;
 	const spaceview = U.Space.getSpaceview();
 	const participant = U.Space.getParticipant();
 	const nodeRef = useRef(null);
-	const listRef = useRef(null);
-	const topRef = useRef(0);
 	const isOwner = U.Space.isMyOwner();
-	const cache = useRef(new CellMeasurerCache({ fixedWidth: true, defaultHeight: HEIGHT }));
+	const canModerate = U.Space.canMyParticipantModerate();
+	const pendingIdentities = Action.getPendingMembers(space);
+	const { isOnline } = S.Common;
+	const showOfflinePill = !isOnline && (pendingIdentities.length > 0);
 
-	const onScroll = ({ scrollTop }) => {
-		if (scrollTop) {
-			topRef.current = scrollTop;
+	useEffect(() => {
+		if (!pendingIdentities.length) {
+			return;
 		};
-	};
+
+		U.Subscription.subscribe({
+			subId: SUB_ID,
+			keys: U.Subscription.participantRelationKeys(),
+			filters: [
+				{ relationKey: 'resolvedLayout', condition: I.FilterCondition.Equal, value: I.ObjectLayout.Participant },
+				{ relationKey: 'identity', condition: I.FilterCondition.In, value: pendingIdentities },
+			],
+			ignoreHidden: false,
+			noDeps: true,
+			crossSpace: true,
+		});
+
+		return () => {
+			U.Subscription.destroyList([ SUB_ID ]);
+		};
+	}, [ pendingIdentities.join(',') ]);
 
 	const onUpgrade = (type: string) => {
 		Action.membershipUpgrade({ type, route: analytics.route.settingsSpaceShare });
 	};
 
+	/**
+	 * Members matching the active tab and the search, in the order the list renders them:
+	 * owner first, then admins, then join requests oldest first, then everyone else.
+	 */
 	const getParticipantList = () => {
 		const statuses = [ I.ParticipantStatus.Active ];
 
-		if (isOwner) {
+		if (canModerate) {
 			statuses.push(I.ParticipantStatus.Joining);
 		};
 
-		return U.Space.getParticipantsList(statuses).sort((c1, c2) => {
+		let list = U.Space.getParticipantsList(statuses);
+
+		switch (tab) {
+			case I.MemberTab.Request: {
+				list = list.filter(it => it.isJoining);
+				break;
+			};
+
+			case I.MemberTab.Editor: {
+				list = list.filter(it => it.isActive && (it.isWriter || it.isAdmin || it.isOwner));
+				break;
+			};
+
+			case I.MemberTab.Viewer: {
+				list = list.filter(it => it.isActive && it.isReader);
+				break;
+			};
+		};
+
+		if (search) {
+			const s = search.toLowerCase();
+
+			list = list.filter(it => {
+				return it.name?.toLowerCase().includes(s) || it.globalName?.toLowerCase().includes(s);
+			});
+		};
+
+		return list.sort((c1, c2) => {
 			const isOwner1 = c1.permissions == I.ParticipantPermissions.Owner;
 			const isOwner2 = c2.permissions == I.ParticipantPermissions.Owner;
+			const isAdmin1 = c1.permissions == I.ParticipantPermissions.Admin;
+			const isAdmin2 = c2.permissions == I.ParticipantPermissions.Admin;
 			const isRequest1 = c1.isJoining;
 			const isRequest2 = c2.isJoining;
 
 			if (isOwner1 && !isOwner2) return -1;
 			if (!isOwner1 && isOwner2) return 1;
+			if (isAdmin1 && !isAdmin2) return -1;
+			if (!isAdmin1 && isAdmin2) return 1;
 			if (isRequest1 && !isRequest2) return -1;
 			if (!isRequest1 && isRequest2) return 1;
 			if (isRequest1 && isRequest2) return c1.createdDate < c2.createdDate ? -1 : 1;
@@ -55,29 +110,34 @@ const Members = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, 
 		const removeLabel = isNew ? translate('popupSettingsSpaceShareRejectRequest') : translate('popupSettingsSpaceShareRemoveMember');
 		const isReaderLimit = U.Space.getReaderLimit() <= 0;
 		const isWriterLimit = U.Space.getWriterLimit() <= 0;
+		const items: any[] = [];
 
-		let items: any[] = [
-			{ id: I.ParticipantPermissions.Reader, disabled: isReaderLimit },
-			{ id: I.ParticipantPermissions.Writer, disabled: isWriterLimit },
-		] as any[];
+		// Moderators (owners/admins) can assign roles. Only Owners can assign the Admin role.
+		if (canModerate) {
+			const roles: any[] = [];
 
-		items = items.map(it => {
-			it.name = translate(`participantPermissions${it.id}`);
-			return it;
-		});
+			if (isOwner) {
+				roles.push({ id: I.ParticipantPermissions.Admin, disabled: isWriterLimit });
+			};
 
-		if (items.length) {
+			roles.push({ id: I.ParticipantPermissions.Writer, disabled: isWriterLimit });
+			roles.push({ id: I.ParticipantPermissions.Reader, disabled: isReaderLimit });
+
+			roles.forEach(it => {
+				items.push({ ...it, name: translate(`participantPermissions${it.id}`) });
+			});
+
 			items.push({ isDiv: true });
 		};
 
-		items.push({ id: 'remove', name: removeLabel, color: 'red' });
+		items.push({ id: 'remove', name: removeLabel, color: 'destructive' });
 
 		return items;
 	};
 
 	const onPermissionsSelect = (item: any, isNew?: boolean) => {
 		S.Menu.open('select', {
-			element: `#item-${item.id}-select`,
+			element: `#item-${U.Common.esc(item.id)}-select`,
 			horizontal: I.MenuDirection.Right,
 			data: {
 				value: item.permissions,
@@ -88,64 +148,94 @@ const Members = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, 
 	};
 
 	const onChangePermissions = (item: any, v: any, isNew?: boolean) => {
-		let title = '';
-		let text = '';
-		let button = '';
-		let onConfirm = null;
 
-		switch (v) {
-			case 'remove': {
-				title = translate('popupConfirmMemberRemoveTitle');
-				text = U.String.sprintf(translate('popupConfirmMemberRemoveText'), item.name);
-				button = translate('commonRemove');
-				onConfirm = () => {
-					if (isNew) {
-						C.SpaceRequestDecline(space, item.identity);
-					} else {
-						C.SpaceParticipantRemove(space, [ item.identity ]);
-					};
-
-					analytics.event(isNew ? 'RejectInviteRequest' : 'RemoveSpaceMember');
-				};
-				break;
+		// Remove member / reject join request
+		if (v == 'remove') {
+			if (isNew) {
+				S.Popup.open('confirm', {
+					data: {
+						iconParam: { name: 'popup/header/error', color: 'red' },
+						title: translate('popupConfirmMemberRejectTitle'),
+						text: U.String.sprintf(translate('popupConfirmMemberRejectText'), item.name),
+						textConfirm: translate('commonReject'),
+						colorConfirm: 'red',
+						onConfirm: () => {
+							C.SpaceRequestDecline(space, item.identity);
+							analytics.event('RejectInviteRequest');
+						},
+					},
+				});
+			} else {
+				Action.memberRemove(space, item);
 			};
-
-			default: {
-				v = Number(v) || I.ParticipantPermissions.Reader;
-
-				title = translate('commonAreYouSure');
-				text = U.String.sprintf(translate('popupConfirmMemberChangeText'), item.name, translate(`participantPermissions${v}`));
-
-				onConfirm = () => {
-					if (isNew) {
-						C.SpaceRequestApprove(space, item.identity, v);
-					} else {
-						C.SpaceParticipantPermissionsChange(space, [ { identity: item.identity, permissions: Number(v) } ]);
-					};
-
-					analytics.event(isNew ? 'ApproveInviteRequest' : 'ChangeSpaceMemberPermissions', { type: v });
-				};
-				break;
-			};
+			return;
 		};
 
+		v = Number(v) || I.ParticipantPermissions.Reader;
+
+		const onConfirm = () => {
+			if (isNew) {
+				C.SpaceRequestApprove(space, item.identity, v);
+			} else {
+				C.SpaceParticipantPermissionsChange(space, [ { identity: item.identity, permissions: v } ]);
+			};
+
+			analytics.event(isNew ? 'ApproveInviteRequest' : 'ChangeSpaceMemberPermissions', { type: v });
+		};
+
+		// Promoting an existing member to Admin uses a dedicated confirmation
+		if (!isNew && (v == I.ParticipantPermissions.Admin) && !item.isAdmin) {
+			S.Popup.open('confirm', {
+				data: {
+					iconParam: { name: 'popup/header/confirm', color: 'lime' },
+					title: translate('popupConfirmMemberMakeAdminTitle'),
+					text: translate('popupConfirmMemberMakeAdminText'),
+					textConfirm: translate('popupConfirmMemberMakeAdminButton'),
+					colorConfirm: 'accent',
+					onConfirm,
+				},
+			});
+			return;
+		};
+
+		// Existing role change confirmation flow (incl. Admin demotion and join request approval)
 		S.Popup.open('confirm', {
 			data: {
-				title,
-				text,
-				textConfirm: button,
+				title: translate('commonAreYouSure'),
+				text: U.String.sprintf(translate('popupConfirmMemberChangeText'), item.name, translate(`participantPermissions${v}`)),
 				colorConfirm: 'red',
 				onConfirm,
 			},
 		});
 	};
 
-	const resize = () => {
-		listRef.current?.recomputeRowHeights(0);
+	const members = getParticipantList();
+	const activeIdentities = new Set(members.map(it => it.identity).filter(it => it));
+	const seen = new Set<string>();
+	const pendingRecords = S.Record.getRecords(SUB_ID).filter(it => {
+		if (!it.identity || activeIdentities.has(it.identity) || seen.has(it.identity)) {
+			return false;
+		};
+
+		seen.add(it.identity);
+		return true;
+	});
+
+	// Counts come from the whole space, not from the list the active tab has filtered down to.
+	const allStatuses = canModerate ? [ I.ParticipantStatus.Active, I.ParticipantStatus.Joining ] : [ I.ParticipantStatus.Active ];
+	const allMembers = U.Space.getParticipantsList(allStatuses);
+	const requestCnt = allMembers.filter(it => it.isJoining).length;
+
+	const tabs: any[] = [
+		{ id: I.MemberTab.All, name: translate('commonAll'), cnt: allMembers.length },
+	];
+
+	if (canModerate) {
+		tabs.push({ id: I.MemberTab.Request, name: translate('popupSettingsSpaceShareTabRequests'), cnt: requestCnt, withDot: !!requestCnt });
 	};
 
-	const members = getParticipantList();
-	const length = members.length;
+	tabs.push({ id: I.MemberTab.Editor, name: translate('popupSettingsSpaceShareTabEditors') });
+	tabs.push({ id: I.MemberTab.Viewer, name: translate('popupSettingsSpaceShareTabViewers') });
 
 	let limitLabel = '';
 	let limitButton = '';
@@ -160,26 +250,31 @@ const Members = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, 
 	};
 
 	const Member = (item: any) => {
-		const { style, id, permissions, status, isActive, isDeclined, isRemoved, isJoining, globalName } = item;
+		const { id, permissions, status, isActive, isDeclined, isRemoved, isJoining, globalName } = item;
 		const isCurrent = id == participant?.id;
 
 		let button = null;
 
-		if (isOwner) {
-			if (isCurrent) {
-				button = <Label text={translate(`participantPermissions${permissions}`)} />;
-			} else {
-				const placeholder = isJoining ? translate('popupSettingsSpaceShareSelectPermissions') : translate(`participantPermissions${item.permissions}`);
+		// Owner approves join requests; moderators (owner/admin) can manage members they have authority over.
+		const canManage = !isCurrent && (
+			(isJoining && canModerate) ||
+			(isActive && U.Space.canManageParticipant(item))
+		);
 
-				button = (
-					<div id={`item-${id}-select`} className="select" onClick={() => onPermissionsSelect(item, isJoining)}>
-						<div className="item">
-							<div className="name">{placeholder}</div>
-						</div>
-						<Icon className={[ 'arrow', isJoining ? 'light' : 'dark' ].join(' ')} />
+		if (canModerate && canManage) {
+			const placeholder = isJoining ? translate('popupSettingsSpaceShareSelectPermissions') : translate(`participantPermissions${permissions}`);
+
+			button = (
+				<div id={`item-${id}-select`} className="select" onClick={() => onPermissionsSelect(item, isJoining)}>
+					<div className="item">
+						<div className="name">{placeholder}</div>
 					</div>
-				);
-			};
+					<Icon name="arrow/small" className={[ 'arrow', isJoining ? 'light' : 'dark' ].join(' ')} width={6} height={10} />
+				</div>
+			);
+		} else
+		if (canModerate && isActive) {
+			button = <Label text={translate(`participantPermissions${permissions}`)} />;
 		} else
 		if (isActive) {
 			button = <Label color="grey" text={translate(`participantPermissions${permissions}`)} />;
@@ -189,8 +284,8 @@ const Members = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, 
 		};
 
 		return (
-			<div id={`item-${id}`} className={[ 'row', isJoining ? 'isNew' : '' ].join(' ')} style={style} >
-				<div className="side left" onClick={e => U.Object.openEvent(e, item)}>
+			<div id={`item-${id}`} className={[ 'row', isJoining ? 'isNew' : '' ].join(' ')}>
+				<div className="side left" onClick={e => U.Object.openEvent(e, item)} onAuxClick={e => U.Object.openEvent(e, item)}>
 					<IconObject size={48} object={item} />
 					<div className="text">
 						<ObjectName object={item} withPronoun={item.id == participant?.id} withBadge={true} />
@@ -204,25 +299,27 @@ const Members = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, 
 		);
 	};
 
-	const rowRenderer = (param: any) => {
-		const item: any = members[param.index];
+	const PendingMember = (item: any) => {
+		const object = {
+			...item,
+			layout: I.ObjectLayout.Participant,
+		};
+
 		return (
-			<CellMeasurer
-				key={param.key}
-				parent={param.parent}
-				cache={cache.current}
-				columnIndex={0}
-				rowIndex={param.index}
-				hasFixedWidth={() => {}}
-			>
-				<Member key={item.id} {...item} index={param.index} style={param.style} />
-			</CellMeasurer>
+			<div className="row isPending">
+				<div className="side left">
+					<IconObject size={48} object={object} />
+					<div className="text">
+						<ObjectName object={object} />
+						{item.globalName ? <Label className="anyId" text={item.globalName} /> : ''}
+					</div>
+				</div>
+				<div className="side right">
+					<Label color="grey" text={translate('commonPending')} />
+				</div>
+			</div>
 		);
 	};
-
-	useEffect(() => {
-		resize();
-	}, [ length ]);
 
 	return (
 		<div
@@ -230,9 +327,25 @@ const Members = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, 
 			id="sectionMembers"
 			className="section sectionMembers"
 		>
-			<div className="membersTitle">
-				<Title text={translate('commonMembers')} />
-				{length > 1 ? <Label text={String(length)} /> : ''}
+			{showOfflinePill ? (
+				<div className="offlinePill">
+					<Icon name="common/offline" />
+					{translate('popupSettingsSpaceShareOffline')}
+				</div>
+			) : ''}
+
+			<div className="tabs">
+				{tabs.map((item: any) => {
+					const cn = [ 'tab', item.id == tab ? 'active' : '' ];
+
+					return (
+						<div key={item.id} className={cn.join(' ')} onClick={() => setTab(item.id)}>
+							<Label text={item.name} />
+							{item.cnt ? <Label className="cnt" text={String(item.cnt)} /> : ''}
+							{item.withDot ? <div className="dot" /> : ''}
+						</div>
+					);
+				})}
 			</div>
 
 			{showLimit ? (
@@ -243,31 +356,16 @@ const Members = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, 
 			) : ''}
 
 			<div id="list" className="rows">
-				<WindowScroller scrollElement={U.Common.getScrollContainer(isPopup).get(0)}>
-					{({ height, isScrolling, registerChild, scrollTop }) => (
-						<AutoSizer disableHeight={true} className="scrollArea">
-							{({ width }) => (
-								<List
-									ref={listRef}
-									autoHeight={true}
-									height={Number(height) || 0}
-									width={Number(width) || 0}
-									deferredMeasurmentCache={cache.current}
-									rowCount={length}
-									rowHeight={HEIGHT}
-									rowRenderer={rowRenderer}
-									onScroll={onScroll}
-									isScrolling={isScrolling}
-									scrollTop={scrollTop}
-								/>
-							)}
-						</AutoSizer>
-					)}
-				</WindowScroller>
+				{members.map((item: any) => (
+					<Member key={item.id} {...item} />
+				))}
+				{pendingRecords.map((item: any) => (
+					<PendingMember key={item.identity} {...item} />
+				))}
 			</div>
 		</div>
 	);
 
-}));
+});
 
 export default Members;

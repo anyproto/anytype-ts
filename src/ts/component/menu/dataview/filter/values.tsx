@@ -1,16 +1,15 @@
-import React, { forwardRef, useRef, useEffect, useImperativeHandle, useState } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
-import { I, S, U, J, C, translate, analytics, Relation } from 'Lib';
-import { Select, Icon, Input, MenuItemVertical, Label, OptionSelect, CalendarSelect } from 'Component';
+import React, { forwardRef, useRef, useEffect, useImperativeHandle, useState, MouseEvent } from 'react';
+
+import { Select, Icon, Input, MenuItemVertical, Label, OptionSelect, CalendarSelect, TabSwitch } from 'Component';
+import * as I from 'Interface';
 
 const SUB_ID_PREFIX = 'filterOptionList';
 
-const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
+const MenuDataviewFilterValues = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
-	const { param, setHover, close, onKeyDown, setActive, getId, getSize, position } = props;
+	const { param, setHover, close, onKeyDown, setActive, getId, position } = props;
 	const { data, className, classNameWrap } = param;
-	const { rootId, blockId, getView, itemId, readonly, save, isInline, getTarget } = data;
+	const { rootId, blockId, getView, itemId, readonly, save, isInline, getTarget, filter: filterProp, hideHead, onFilterPropChange } = data;
 	const nodeRef = useRef(null);
 	const selectRef = useRef(null);
 	const conditionRef = useRef(null);
@@ -19,10 +18,13 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 	const range = useRef(null);
 	const n = useRef(-1);
 	const timeout = useRef(0);
+	const exactDateValueRef = useRef<number | null>(null);
+	const relativeDateRef = useRef<{ quickOption: I.FilterQuickOption; value: any } | null>(null);
 	const [ dummy, setDummy ] = useState(0);
+	const [ clearActive, setClearActive ] = useState(false);
 
 	const view = getView();
-	const item = view?.getFilter(itemId);
+	const item = filterProp || view?.getFilter(itemId);
 	const relation: any = item ? S.Record.getRelationByKey(item.relationKey) : null;
 	const isInlineRelation = relation && [ I.RelationType.Select, I.RelationType.MultiSelect, I.RelationType.Object, I.RelationType.File ].includes(relation.format);
 
@@ -50,6 +52,21 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 	}, []);
 
 	useEffect(() => {
+		if (!item) {
+			return;
+		};
+
+		const relation = S.Record.getRelationByKey(item.relationKey);
+		if (!relation) {
+			return;
+		};
+
+		const conditionOptions = Relation.filterConditionsByType(relation.format, item.value);
+
+		conditionRef.current?.setOptions(conditionOptions);
+	}, [ item?.relationKey, item?.value ]);
+
+	useEffect(() => {
 		const view = getView();
 		if (!view) {
 			return;
@@ -57,28 +74,28 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 
 		init();
 
-		const item = view.getFilter(itemId);
-		if (!item) {
+		const it = filterProp || view.getFilter(itemId);
+		if (!it) {
 			return;
 		};
 
-		const relation = S.Record.getRelationByKey(item.relationKey);
+		const rel = S.Record.getRelationByKey(it.relationKey);
 
-		if (!relation || !inputRef.current) {
+		if (!rel || !inputRef.current) {
 			return;
 		};
 
-		const isDate = Relation.isDate(relation.format);
-		const withFilter = [ I.RelationType.Select, I.RelationType.MultiSelect ].includes(relation.format);
+		const isDate = Relation.isDate(rel.format);
+		const withFilter = [ I.RelationType.Select, I.RelationType.MultiSelect ].includes(rel.format);
 
-		if (inputRef.current.setValue && !withFilter) {
+		if (inputRef.current.setValue && !withFilter && !timeout.current) {
 			if (isDate) {
 				// NumberOfDaysAgo/NumberOfDaysNow use input, ExactDate uses CalendarSelect
-				if (item.quickOption != I.FilterQuickOption.ExactDate) {
-					inputRef.current.setValue(item.value);
+				if (it.quickOption != I.FilterQuickOption.ExactDate) {
+					inputRef.current.setValue(it.value);
 				};
 			} else {
-				inputRef.current.setValue(item.value);
+				inputRef.current.setValue(it.value);
 			};
 		};
 
@@ -87,14 +104,20 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		};
 	});
 
+	const keydownHandler = useRef(null);
+
 	const rebind = () => {
 		unbind();
-		$(window).on('keydown.menu', e => onKeyDown(e));
+		keydownHandler.current = (e: any) => onKeyDown(e);
+		U.Dom.addEvent(window, 'keydown', keydownHandler.current);
 		window.setTimeout(() => setActive(), 15);
 	};
 
 	const unbind = () => {
-		$(window).off('keydown.menu');
+		if (keydownHandler.current) {
+			U.Dom.removeEvent(window, 'keydown', keydownHandler.current);
+			keydownHandler.current = null;
+		};
 	};
 
 	const init = () => {
@@ -103,13 +126,17 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 			return;
 		};
 
-		const item = view.getFilter(itemId);
-		if (item) {
-			checkClear(item.value);
+		const it = filterProp || view.getFilter(itemId);
+		if (it) {
+			checkClear(it.value);
 		};
 	};
 
 	const getQuickOptions = () => {
+		if (hideHead) {
+			return [];
+		};
+
 		const view = getView();
 		if (!view) {
 			return [];
@@ -121,76 +148,39 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		};
 
 		const relation: any = S.Record.getRelationByKey(item.relationKey) || {};
-		const filterQuickOptions = Relation.filterQuickOptions(relation.format, item.condition);
+		const options = Relation.filterQuickOptions(relation.format, item.condition);
 
-		let filterOption: any = filterQuickOptions.find(it => it.id == item.quickOption);
-
-		if (!filterOption) {
-			filterOption = filterQuickOptions.length ? filterQuickOptions[0] : {};
+		if (relation.format == I.RelationType.Date) {
+			return options.filter(it => it.id != I.FilterQuickOption.ExactDate);
 		};
 
-		const ret: any[] = [];
-
-		if ((relation.format == I.RelationType.Date) && filterQuickOptions.length) {
-			ret.push({ id: 'quickOption', icon: '', name: filterOption.name, format: relation.format, condition: item.condition, arrow: true });
-		};
-
-		return ret;
-	};
-
-	const onQuickOption = (e: any, item: any) => {
-		if (isReadonly || S.Menu.isAnimating('select')) {
-			return;
-		};
-
-		if (S.Menu.isOpen('select')) {
-			S.Menu.closeAll([ 'select' ]);
-			return;
-		};
-
-		const menuParam = {
-			className,
-			classNameWrap,
-			element: `#${getId()} #item-${item.id}`,
-			offsetX: getSize().width,
-			vertical: I.MenuDirection.Center,
-			isSub: true,
-			noFlipY: true,
-		};
-
-		S.Menu.closeAll([ 'select' ], () => {
-			S.Menu.open('select', {
-				...menuParam,
-				rebind,
-				parentId: props.id,
-				data: {
-					noFilter: true,
-					noVirtualisation: true,
-					value: item[item.id],
-					options: Relation.filterQuickOptions(item.format, item.condition),
-					onSelect: (e: any, el: any) => {
-						onChange(item.id, el.id);
-					}
-				}
-			});
-		});
+		return options;
 	};
 
 	const onChange = (k: string, v: any, withTimeout?: boolean) => {
+		if (filterProp && onFilterPropChange) {
+			const formatted = (k == 'value') ? Relation.formatValue(relation, v, false) : v;
+
+			onFilterPropChange(k, formatted);
+			S.Menu.updateData(props.id, { filter: { ...filterProp, value: v } });
+			setDummy(dummy + 1);
+			return;
+		};
+
 		const view = getView();
 		const object = getTarget();
 
 		if (!view) {
 			return;
 		};
-		
+
 		let item = view.getFilter(itemId);
 		if (!item) {
 			return;
 		};
 
-		const relation = S.Record.getRelationByKey(item.relationKey);
-		if (!relation) {
+		const rel = S.Record.getRelationByKey(item.relationKey);
+		if (!rel) {
 			return;
 		};
 
@@ -203,10 +193,10 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 
 			if (k == 'condition') {
 				if ([ I.FilterCondition.None, I.FilterCondition.Empty, I.FilterCondition.NotEmpty ].includes(v)) {
-					item.value = Relation.formatValue(relation, null, false);
+					item.value = Relation.formatValue(rel, null, false);
 				};
 
-				const quickOptions = Relation.filterQuickOptions(relation.format, item.condition);
+				const quickOptions = Relation.filterQuickOptions(rel.format, item.condition);
 				const filterOption = quickOptions.find(it => it.id == item.quickOption);
 
 				if (!filterOption) {
@@ -215,25 +205,75 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 			};
 
 			if (k == 'quickOption') {
-				item.value = Relation.formatValue(relation, null, false);
+				item.value = Relation.formatValue(rel, null, false);
 				item[k] = Number(v);
 			};
 
 			if (k == 'value') {
-				item[k] = Relation.formatValue(relation, item[k], false);
+				item[k] = Relation.formatValue(rel, item[k], false);
 			};
 
 			view.setFilter(item);
 
 			analytics.event('ChangeFilterValue', {
 				condition: item.condition,
+				relationKey: item.relationKey,
+				format: rel.format,
 				objectType: object.type,
 				embedType: analytics.embedType(isInline)
 			});
 
 			save();
 			setDummy(dummy + 1);
-		}, withTimeout ? 1000 : 0);
+		}, withTimeout ? 300 : 0);
+	};
+
+	const onTabSwitch = (toExact: boolean) => {
+		const view = getView();
+		if (!view) return;
+
+		let item = view.getFilter(itemId);
+		if (!item) return;
+
+		const rel = S.Record.getRelationByKey(item.relationKey);
+		if (!rel) return;
+
+		const object = getTarget();
+		item = U.Common.objectCopy(item);
+
+		if (toExact) {
+			// Cache current relative date state before switching away
+			if (item.quickOption !== I.FilterQuickOption.ExactDate) {
+				relativeDateRef.current = { quickOption: item.quickOption, value: item.value };
+			};
+			// Set exact mode with cached value
+			item.quickOption = I.FilterQuickOption.ExactDate;
+			item.value = exactDateValueRef.current !== null ? exactDateValueRef.current : Relation.formatValue(rel, null, false);
+		} else {
+			// Cache current exact date value before switching away
+			if (item.quickOption === I.FilterQuickOption.ExactDate && item.value) {
+				exactDateValueRef.current = item.value;
+			};
+			// Restore cached relative date state or use first option
+			if (relativeDateRef.current) {
+				item.quickOption = relativeDateRef.current.quickOption;
+				item.value = relativeDateRef.current.value ?? Relation.formatValue(rel, null, false);
+			} else {
+				const quickOptions = Relation.filterQuickOptions(rel.format, item.condition)
+					.filter(it => it.id != I.FilterQuickOption.ExactDate);
+				item.quickOption = quickOptions.length ? quickOptions[0].id : I.FilterQuickOption.ExactDate;
+				item.value = Relation.formatValue(rel, null, false);
+			};
+		};
+
+		view.setFilter(item);
+		analytics.event('ChangeFilterValue', {
+			condition: item.condition,
+			objectType: object.type,
+			embedType: analytics.embedType(isInline)
+		});
+		save();
+		setDummy(dummy + 1);
 	};
 
 	const onSubmitHandler = (e: any) => {
@@ -263,7 +303,7 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 	};
 
 	const checkClear = (v: any) => {
-		$(nodeRef.current).find('.icon.clear').toggleClass('active', !!v);
+		setClearActive(!!v);
 	};
 
 	const onClear = (e: any) => {
@@ -273,7 +313,7 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		onChange('value', null);
 	};
 
-	const onValueHover = (e: React.MouseEvent) => {
+	const onValueHover = (e: MouseEvent) => {
 		e.persist();
 
 		S.Menu.closeAll([ 'select' ], () => {
@@ -286,7 +326,7 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		setHover();
 	};
 
-	const onConditionClick = (e: React.MouseEvent) => {
+	const onConditionClick = (e: MouseEvent) => {
 		e.stopPropagation();
 
 		if (S.Menu.isOpen('select')) {
@@ -296,7 +336,7 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		};
 	};
 
-	const onMore = (e: React.MouseEvent) => {
+	const onMore = (e: MouseEvent) => {
 		e.stopPropagation();
 
 		const view = getView();
@@ -327,16 +367,9 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 				onSelect: (e: any, option: any) => {
 					switch (option.id) {
 						case 'clear': {
-							const conditions = Relation.filterConditionsByType(relation.format);
-							const condition = conditions[0]?.id || I.FilterCondition.Equal;
-							const quickOptions = Relation.filterQuickOptions(relation.format, condition);
-							const quickOption = quickOptions[0]?.id || I.FilterQuickOption.ExactDate;
-
 							const filter = {
 								...U.Common.objectCopy(item),
-								condition,
-								quickOption,
-								value: Relation.formatValue(relation, null, false),
+								...Dataview.getDefaultFilterValues(relation),
 							};
 
 							view.setFilter(filter);
@@ -362,33 +395,41 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 
 	const isReadonly = readonly || !S.Block.checkFlags(rootId, blockId, [ I.RestrictionDataview.View ]);
 	const relationOptions = getRelationOptions();
-	const conditionOptions = Relation.filterConditionsByType(relation.format);
+	const conditionOptions = Relation.filterConditionsByType(relation.format, item.value);
 	const checkboxOptions: I.Option[] = [
 		{ id: '1', name: translate('menuDataviewFilterValuesChecked') },
 		{ id: '0', name: translate('menuDataviewFilterValuesUnchecked') },
 	];
 	const relationOption: any = relationOptions.find(it => it.id == item.relationKey) || {};
 	const items = getQuickOptions();
+	const hasExactDate = Relation.isDate(relation.format) && 
+		Relation.filterQuickOptions(relation.format, item.condition)
+			.some(it => it.id == I.FilterQuickOption.ExactDate);
+	const isExactTab = hasExactDate && item.quickOption == I.FilterQuickOption.ExactDate;
+	const onSubmit = e => onSubmitHandler(e);
 	const selectParam = {
 		width: 260,
 		isSub: true,
 		noScroll: true,
 		noVirtualisation: true,
+		passThrough: false,
 		onClose: onSelectClose,
 		className,
 		classNameWrap,
 		rebind,
+		parentId: props.id,
 	};
 
 	let wrapValue = false;
 	let value = null;
-	const onSubmit = e => onSubmitHandler(e);
+
 
 	const textInput = (key?: string, placeholder?: string): any => (
 		<div className="textInputWrapper">
 			<Input
+				size={36}
 				key={key ? key : 'value-text'}
-				ref={ref => inputRef.current = ref}
+				ref={inputRef}
 				value={item.value}
 				placeholder={placeholder || translate(`placeholderCell${relation.format}`)}
 				onFocus={onFocusText}
@@ -396,7 +437,7 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 				onSelect={onSelect}
 				readonly={isReadonly}
 			/>
-			<Icon className="clear" onClick={onClear} />
+			{clearActive ? <Icon name="common/close" onClick={onClear} /> : ''}
 		</div>
 	);
 
@@ -409,6 +450,7 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 			value = (
 				<OptionSelect
 					ref={optionSelectRef}
+					menuClassNameWrap="fromBlock"
 					subId={getSubId()}
 					relationKey={item.relationKey}
 					value={selectedIds}
@@ -419,7 +461,6 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 					canEdit={true}
 					position={position}
 					menuId={getId()}
-					menuClassNameWrap="fromBlock"
 				/>
 			);
 			break;
@@ -457,6 +498,23 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 					addParam={{
 						details: types.length == 1 ? { type: types[0] } : {},
 					}}
+					dataChange={(items: any) => {
+						let templates = Relation.getFilterTemplateOptions().map(it => ({ ...it, isSystem: true }));
+
+						if (!isInline) {
+							templates = templates.filter(it => it.templateType != I.FilterValueTemplate.Object);
+						};
+
+						if (types.length) {
+							const participantType = S.Record.getParticipantType();
+
+							if (!participantType || !types.includes(participantType.id)) {
+								templates = templates.filter(it => it.templateType != I.FilterValueTemplate.Participant);
+							};
+						};
+
+						return templates.concat(items);
+					}}
 					rootId={rootId}
 				/>
 			);
@@ -465,19 +523,24 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 
 		case I.RelationType.Checkbox: {
 			value = (
-				<Select 
-					id={[ 'filter', 'checkbox', item.id ].join('-')} 
-					ref={ref => selectRef.current = ref}
-					className="checkboxValue" 
-					arrowClassName="light"
-					options={checkboxOptions} 
-					value={item.value ? '1' : '0'}
-					onChange={v => onChange('value', Boolean(Number(v)), true)} 
-					menuParam={selectParam}
-					readonly={isReadonly}
-				/>
+				<>
+					{checkboxOptions.map((option, i) => {
+						const isSelected = (item.value ? '1' : '0') == option.id;
+						return (
+							<MenuItemVertical
+								key={i}
+								id={option.id}
+								name={option.name}
+								checkbox={isSelected}
+								onClick={() => {
+									onChange('value', Boolean(Number(option.id)));
+								}}
+								readonly={isReadonly}
+							/>
+						);
+					})}
+				</>
 			);
-			wrapValue = true;
 			break;
 		};
 
@@ -493,8 +556,9 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 						isReadonly={isReadonly}
 						canClear={true}
 						position={position}
-						className="isInline"
+						className="isInline round"
 						menuClassNameWrap="fromBlock"
+						showFooter={false}
 					/>
 				);
 			} else {
@@ -513,12 +577,12 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		value = (
 			<Select 
 				id={[ 'filter', 'dictionary', item.id ].join('-')} 
-				ref={ref => selectRef.current = ref}
+				ref={selectRef}
 				className="checkboxValue" 
 				arrowClassName="light"
 				options={Relation.getDictionaryOptions(item.relationKey)} 
 				value={item.value}
-				onChange={v => onChange('value', Number(v), true)} 
+				onChange={v => onChange('value', Number(v))}
 				menuParam={selectParam}
 				readonly={isReadonly}
 			/>
@@ -542,32 +606,51 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		);
 	};
 
+	const cn = [ 'inner', Relation.className(relation.format) ];
+
 	return (
-		<div ref={nodeRef} className="inner">
-			<div className="head menuHead">
-				<div className="conditionSelect" onClickCapture={onConditionClick}>
-					<Label text={relationOption.name} />
-					<Select
-						ref={conditionRef}
-						id={`filter-condition-${item.id}`}
-						value={String(item.condition)}
-						element={`#${getId()} .conditionSelect`}
-						options={conditionOptions}
-						onChange={v => onChange('condition', Number(v))}
-						menuParam={Object.assign(selectParam, { width: 224, offsetY: 4 })}
-						readonly={isReadonly}
+		<div ref={nodeRef} className={cn.join(' ')}>
+			{!hideHead ? (
+				<div className="head menuHead">
+					<div className="conditionSelect" onClickCapture={onConditionClick}>
+						<Label text={relationOption.name} />
+						<Select
+							ref={conditionRef}
+							id={`filter-condition-${item.id}`}
+							value={String(item.condition)}
+							element={`#${getId()} .conditionSelect`}
+							options={conditionOptions}
+							onChange={v => onChange('condition', Number(v))}
+							menuParam={Object.assign(selectParam, { width: 224, offsetY: 4 })}
+							readonly={isReadonly}
+						/>
+					</div>
+					{!isReadonly ? <Icon name="common/more" className="more" withBackground={true} onClick={onMore} /> : ''}
+				</div>
+			) : ''}
+
+			{hasExactDate ? (
+				<div className="section noBorder">
+					<TabSwitch
+						value={isExactTab ? 'exact' : 'relative'}
+						options={[
+							{ id: 'exact', name: translate('menuDataviewFilterValuesExact') },
+							{ id: 'relative', name: translate('menuDataviewFilterValuesRelative') },
+						]}
+						onChange={v => onTabSwitch(v == 'exact')}
 					/>
 				</div>
-				{!isReadonly ? <Icon className="more withBackground" onClick={onMore} /> : ''}
-			</div>
+			) : ''}
 
-			{items.length ? (
+			{items.length && !isExactTab ? (
 				<div className="section">
-					{items.map((item: any, i: number) => (
+					{items.map((option: any, i: number) => (
 						<MenuItemVertical
 							key={i}
-							{...item}
-							onClick={e => onQuickOption(e, item)}
+							id={String(option.id)}
+							name={option.name}
+							checkbox={item.quickOption == option.id}
+							onClick={() => onChange('quickOption', option.id)}
 							readonly={isReadonly}
 						/>
 					))}
@@ -584,6 +667,6 @@ const MenuDataviewFilterValues = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		</div>
 	);
 	
-}));
+});
 
 export default MenuDataviewFilterValues;

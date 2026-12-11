@@ -28,8 +28,6 @@ $gallerySlidesH: calc(100vh - $galleryHeaderH - $galleryFooterH);
 				.side.right {
 					.icon { width: 20px; height: 20px; opacity: 0.75; }
 					.icon:hover, .icon.hover { opacity: 1; }
-					.icon.expand { background-image: url('~img/icon/expand.svg'); };
-					.icon.more { background-image: url('~img/icon/popup/preview/more.svg'); }
 				}
 			}
 
@@ -38,12 +36,15 @@ $gallerySlidesH: calc(100vh - $galleryHeaderH - $galleryFooterH);
 				.swiper-wrapper { align-items: center; }
 				.swiper-slide { height: $gallerySlidesH; }
 
-				.previewItem { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+				.previewItem { 
+					position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; 
+					padding: 16px;
+				}
 				.mediaContainer { position: relative; z-index: 2; }
 
 				.swiper-button-prev,
-				.swiper-button-next { 
-					position: absolute; z-index: 3; top: 0px; width: 72px; height: 100%; background-image: url('~img/arrow/gallery.svg'); 
+				.swiper-button-next {
+					position: absolute; z-index: 3; top: 0px; width: 72px; height: 100%;
 					background-size: 40px; background-repeat: no-repeat; background-position: center;
 				}
 				.swiper-button-prev { left: 0px; transform: rotateZ(180deg); }
@@ -51,10 +52,9 @@ $gallerySlidesH: calc(100vh - $galleryHeaderH - $galleryFooterH);
 				.swiper-button-disabled { display: none; }
 			}
 
-			.galleryFooter { position: relative; height: $galleryFooterH; flex-shrink: 0; }
+			.galleryFooter { position: relative; height: $galleryFooterH; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
 			.galleryFooter {
-				.thumbnails { position: relative; height: 100%; display: flex; align-items: center; justify-content: center; }
-				.swiper { z-index: 2; }
+				.swiper { z-index: 2; overflow: visible; }
 				.swiper-slide { width: unset; display: flex; align-items: center; }
 				.previewItem { width: 72px; height: 72px; border-radius: 4px; overflow: hidden; }
 				.mediaContainer { position: relative; width: 100%; height: 100%; display: flex; }
@@ -72,12 +72,11 @@ $gallerySlidesH: calc(100vh - $galleryHeaderH - $galleryFooterH);
 
 				.previewItem.isVideo {
 					.mediaContainer {
-						video { position: absolute; width: 150px; height: 150px; left: 50%; top: 50%; margin: -75px 0px 0px -75px; }
+						video { position: absolute; width: 100%; height: 100%; left: 0px; top: 0px; margin: 0px; object-fit: cover; }
 					}
 					.mediaContainer::before { content: ''; position: absolute; z-index: 2; width: 100%; height: 100%; background: #252525; opacity: 0.2; }
 					.mediaContainer::after {
 						content: ''; position: absolute; z-index: 3; width: 44px; height: 44px; left: 50%; top: 50%; margin: -22px 0px 0px -22px;
-						background: url('~img/icon/popup/preview/play.svg');
 					}
 				}
 			}

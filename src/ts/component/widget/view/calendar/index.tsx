@@ -1,13 +1,12 @@
-import React, { forwardRef, useState, useEffect, useRef, useImperativeHandle } from 'react';
-import { observer } from 'mobx-react';
+import React, { forwardRef, useState, useEffect, useRef, useImperativeHandle, MouseEvent } from 'react';
 import { Select, Icon } from 'Component';
-import { I, S, U, J, translate, Dataview, Relation } from 'Lib';
+import * as I from 'Interface';
 
 interface WidgetViewCalendarRefProps {
 	load: (searchIds: string[]) => void;
 };
 
-const WidgetViewCalendar = observer(forwardRef<WidgetViewCalendarRefProps, I.WidgetViewComponent>((props, ref: any) => {
+const WidgetViewCalendar = forwardRef<WidgetViewCalendarRefProps, I.WidgetViewComponent>((props, ref: any) => {
 
 	const [ value, setValue ] = useState(U.Date.now());
 	const { rootId, block, canCreate, subId, getView, reload, onCreate, getObject } = props;
@@ -39,7 +38,7 @@ const WidgetViewCalendar = observer(forwardRef<WidgetViewCalendarRefProps, I.Wid
 			className: 'fixed',
 			classNameWrap: 'fromSidebar',
 			data: {
-				options: [ { id: 'open', icon: 'expand', name: translate('commonOpenObject') } ],
+				options: [ { id: 'open', iconParam: { name: 'common/expand' }, name: translate('commonOpenObject') } ],
 				onSelect: () => {
 					U.Object.openDateByTimestamp(groupRelationKey, U.Date.timestamp(item.y, item.m, item.d), 'auto');
 				},
@@ -66,7 +65,7 @@ const WidgetViewCalendar = observer(forwardRef<WidgetViewCalendarRefProps, I.Wid
 		setValue(U.Date.timestamp(y, m, 1));
 	};
 
-	const onClick = (e: any, d: number, m: number, y: number) => {
+	const onClick = (e: MouseEvent, d: number, m: number, y: number) => {
 		const element = `#${getElementId(d, m, y)}`;
 
 		S.Menu.closeAll([ 'calendarDay' ], () => {
@@ -76,8 +75,8 @@ const WidgetViewCalendar = observer(forwardRef<WidgetViewCalendarRefProps, I.Wid
 				classNameWrap: 'fromSidebar',
 				horizontal: I.MenuDirection.Center,
 				noFlipX: true,
-				onOpen: () => $(element).addClass('active'),
-				onClose: () => $(element).removeClass('active'),
+				onOpen: () => U.Dom.addClass(U.Dom.select(element), 'active'),
+				onClose: () => U.Dom.removeClass(U.Dom.select(element), 'active'),
 				data: {
 					rootId,
 					blockId: J.Constant.blockId.dataview,
@@ -200,32 +199,45 @@ const WidgetViewCalendar = observer(forwardRef<WidgetViewCalendarRefProps, I.Wid
 	const months = U.Date.getMonths();
 	const years = U.Date.getYears(0, 3000);
 	const dotMap = getDotMap();
+	const menuParam = { className: 'fixed', classNameWrap: 'fromSidebar' };
 
 	return (
 		<div className="body">
 			<div id="dateSelect" className="dateSelect">
 				<div className="side left">
-					<Select 
+					<Select
 						ref={monthRef}
-						id={`widget-${block.id}-calendar-month`} 
-						value={m} 
-						options={months} 
-						className="month" 
-						onChange={m => setValue(U.Date.timestamp(y, m, 1))} 
+						id={`widget-${block.id}-calendar-month`}
+						value={m}
+						options={months}
+						className="month"
+						menuParam={menuParam}
+						onChange={m => setValue(U.Date.timestamp(y, m, 1))}
 					/>
-					<Select 
+					<Select
 						ref={yearRef}
-						id={`widget-${block.id}-calendar-year`} 
-						value={y} 
-						options={years} 
-						className="year" 
-						onChange={y => setValue(U.Date.timestamp(y, m, 1))} 
+						id={`widget-${block.id}-calendar-year`}
+						value={y}
+						options={years}
+						className="year"
+						menuParam={menuParam}
+						onChange={y => setValue(U.Date.timestamp(y, m, 1))}
 					/>
 				</div>
 
 				<div className="side right">
-					<Icon className="arrow left" onClick={() => onArrow(-1)} />
-					<Icon className="arrow right" onClick={() => onArrow(1)} />
+					<Icon
+						name="arrow/calendar"
+						className="arrow left"
+						withBackground={true}
+						onClick={() => onArrow(-1)}
+					/>
+					<Icon
+						name="arrow/calendar"
+						className="arrow right"
+						withBackground={true}
+						onClick={() => onArrow(1)}
+					/>
 				</div>
 			</div>
 
@@ -275,6 +287,6 @@ const WidgetViewCalendar = observer(forwardRef<WidgetViewCalendarRefProps, I.Wid
 		</div>
 	);
 
-}));
+});
 
 export default WidgetViewCalendar;

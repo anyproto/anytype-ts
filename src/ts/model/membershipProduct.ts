@@ -1,5 +1,5 @@
-import { makeObservable, observable, intercept } from 'mobx';
-import { I, U } from 'Lib';
+import { makeObservable, observable } from 'mobx';
+import * as I from 'Interface';
 
 const COLORS = [
 	'green',
@@ -16,10 +16,12 @@ class MembershipProduct implements I.MembershipProduct {
 	isTopLevel = false;
 	isIntro = false;
 	isHidden = false;
+	isUpgradeable = false;
 	color = '';
 	offer = '';
 	pricesYearly: I.MembershipAmount[] = [];
 	pricesMonthly: I.MembershipAmount[] = [];
+	pricesLifetime: I.MembershipAmount[] = [];
 	features = {
 		storageBytes: 0,
 		spaceReaders: 0,
@@ -38,6 +40,7 @@ class MembershipProduct implements I.MembershipProduct {
 		this.isTopLevel = Boolean(props.isTopLevel);
 		this.isIntro = Boolean(props.isIntro);
 		this.isHidden = Boolean(props.isHidden);
+		this.isUpgradeable = Boolean(props.isUpgradeable);
 		this.color = String(props.color || '');
 		this.offer = String(props.offer || '');
 
@@ -47,6 +50,11 @@ class MembershipProduct implements I.MembershipProduct {
 		})) : [];
 
 		this.pricesMonthly = Array.isArray(props.pricesMonthly) ? props.pricesMonthly.map(it => ({
+			currency: String(it.currency || ''),
+			amountCents: Number(it.amountCents) || 0,
+		})) : [];
+
+		this.pricesLifetime = Array.isArray(props.pricesLifetime) ? props.pricesLifetime.map(it => ({
 			currency: String(it.currency || ''),
 			amountCents: Number(it.amountCents) || 0,
 		})) : [];
@@ -68,14 +76,16 @@ class MembershipProduct implements I.MembershipProduct {
 			isTopLevel: observable,
 			isIntro: observable,
 			isHidden: observable,
+			isUpgradeable: observable,
 			color: observable,
 			offer: observable,
 			pricesYearly: observable,
 			pricesMonthly: observable,
+			pricesLifetime: observable,
 			features: observable,
 		});
 
-		intercept(this as any, change => U.Common.intercept(this, change));
+		return this;
 	};
 
 	get featuresList (): { key: string; value: number; }[] {
@@ -90,13 +100,24 @@ class MembershipProduct implements I.MembershipProduct {
 		return COLORS.includes(this.color) ? this.color : 'default';
 	};
 
-	getPrice (isYearly: boolean): I.MembershipAmount | null {
-		const prices = isYearly ? this.pricesYearly : this.pricesMonthly;
+	get iconName (): string {
+		return `tier/${this.colorStr == 'default' ? 'purple' : this.colorStr}`;
+	};
+
+	getPrice (period: I.MembershipPeriod): I.MembershipAmount | null {
+		let prices: I.MembershipAmount[] = [];
+
+		switch (period) {
+			case I.MembershipPeriod.Monthly: prices = this.pricesMonthly; break;
+			case I.MembershipPeriod.Yearly: prices = this.pricesYearly; break;
+			case I.MembershipPeriod.Lifetime: prices = this.pricesLifetime; break;
+		};
+
 		return prices.length ? prices[0] : null;
 	};
 
-	getPriceString (isYearly: boolean): string {
-		return U.Common.getMembershipPriceString(this.getPrice(isYearly));
+	getPriceString (period: I.MembershipPeriod): string {
+		return U.Common.getMembershipPriceString(this.getPrice(period));
 	};
 
 };

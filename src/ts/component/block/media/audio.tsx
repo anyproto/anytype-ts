@@ -1,22 +1,22 @@
 import React, { useRef, useEffect, forwardRef, useImperativeHandle } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
-import { InputWithFile, Error, MediaAudio, Icon } from 'Component';
-import { I, S, J, U, translate, focus, keyboard, Action } from 'Lib';
+import raf from 'raf';
+import { MediaPlaceholder, Error, MediaAudio, MediaState } from 'Component';
+import * as I from 'Interface';
+import { focus } from 'Lib/focus';
 
-const BlockAudio = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref) => {
+const BlockAudio = forwardRef<I.BlockRef, I.BlockComponent>((props, ref) => {
 
 	const nodeRef = useRef<any>(null);
-	const refPlayerRef = useRef<any>(null);
+	const playerRef = useRef<any>(null);
 
 	const { rootId, block, readonly, isPopup, onKeyDown, onKeyUp } = props;
 	const { id, content } = block;
 	const { state, targetObjectId } = content;
-	const object = S.Detail.get(rootId, targetObjectId, [ 'name', 'isDeleted', 'fileExt' ], true);
+	const object = S.Detail.get(rootId, targetObjectId, [ 'name', 'isDeleted', 'isArchived', 'fileExt' ], true);
 	const { name } = object;
 
 	const getPlaylist = () => {
-		const object = S.Detail.get(rootId, targetObjectId, [ 'name', 'isDeleted', 'fileExt' ], true);
+		const object = S.Detail.get(rootId, targetObjectId, [ 'name', 'isDeleted', 'isArchived', 'fileExt' ], true);
 
 		return [ 
 			{ name: U.File.name(object), src: S.Common.fileUrl(object.id) },
@@ -24,11 +24,11 @@ const BlockAudio = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref
 	};
 
 	const onPlay = () => {
-		$(nodeRef.current).addClass('isPlaying');
+		U.Dom.addClass(nodeRef.current, 'isPlaying');
 	};
 
 	const onPause = () => {
-		$(nodeRef.current).removeClass('isPlaying');
+		U.Dom.removeClass(nodeRef.current, 'isPlaying');
 	};
 
 	const onKeyDownHandler = (e: any) => {
@@ -38,7 +38,7 @@ const BlockAudio = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref
 			e.preventDefault();
 			e.stopPropagation();
 
-			refPlayerRef.current?.onPlay();
+			playerRef.current?.onPlay();
 			ret = true;
 		});
 
@@ -57,48 +57,52 @@ const BlockAudio = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref
 		focus.set(block.id, { from: 0, to: 0 });
 	};
 
-	const onChangeUrl = (e: any, url: string) => {
-		Action.upload(I.FileType.Audio, rootId, block.id, url, '');
-	};
-	
-	const onChangeFile = (e: any, path: string) => {
-		Action.upload(I.FileType.Audio, rootId, block.id, '', path);
-	};
+	const onPlaceholderClick = (e: any) => {
+		e.stopPropagation();
 
-	const rebind = () => {
-		$(nodeRef.current).on('resize', () => {
-			refPlayerRef.current?.resize();
+		S.Menu.open('blockMedia', {
+			element: `#block-${block.id}`,
+			data: {
+				rootId,
+				blockId: block.id,
+				type: I.FileType.Audio,
+			},
 		});
 	};
 
-	const unbind = () => {
-		$(nodeRef.current).off('resize');
+	const resize = () => {
+		playerRef.current?.resize?.();
 	};
 
 	useEffect(() => {
-		rebind();
+		resize();
+
+		resize();
+
+		const resizeObserver = new ResizeObserver(() => {
+			raf(() => resize());
+		});
+
+		if (nodeRef.current) {
+			resizeObserver.observe(nodeRef.current);
+		};
 
 		return () => {
-			unbind();
+			resizeObserver.disconnect();
 		};
-	}, [ rebind, unbind ]);
+	}, []);
 
 	useEffect(() => {
-		rebind();
-		refPlayerRef.current?.updatePlaylist(getPlaylist());
+		playerRef.current?.updatePlaylist(getPlaylist());
 	});
 
 	useImperativeHandle(ref, () => ({}));
 	
 	let element = null;
+	const typeName = translate('blockNameAudio');
 
-	if (object.isDeleted) {
-		element = (
-			<div className="deleted">
-				<Icon className="ghost" />
-				<div className="name">{translate('commonDeletedObject')}</div>
-			</div>
-		);
+	if (object.isDeleted || object.isArchived) {
+		element = <MediaState object={object} rootId={rootId} typeName={typeName} />;
 	} else {
 		switch (state) {
 			default:
@@ -107,28 +111,25 @@ const BlockAudio = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref
 				element = (
 					<>
 						{state == I.FileState.Error ? <Error text={translate('blockFileError')} /> : ''}
-						<InputWithFile 
-							block={block} 
-							icon="audio" 
-							textFile={translate('blockAudioUpload')} 
-							accept={J.Constant.fileExtension.audio} 
-							onChangeUrl={onChangeUrl} 
-							onChangeFile={onChangeFile} 
-							readonly={readonly} 
+						<MediaPlaceholder
+							iconParam={{ name: 'menu/block/media/audio' }}
+							text={translate('blockAudioAdd')}
+							onClick={onPlaceholderClick}
+							readonly={readonly}
 						/>
 					</>
 				);
 				break;
 			};
-				
+
 			case I.FileState.Done: {
 				element = (
 					<MediaAudio
-						ref={refPlayerRef}
+						ref={playerRef}
 						playlist={getPlaylist()}
 						onPlay={onPlay}
 						onPause={onPause}
-						getScrollContainer={() => U.Common.getScrollContainer(isPopup)}
+						getScrollContainer={() => U.Dom.getScrollContainer(isPopup)}
 					/>
 				);
 				break;
@@ -149,6 +150,6 @@ const BlockAudio = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref
 		</div>
 	);
 
-}));
+});
 
 export default BlockAudio;

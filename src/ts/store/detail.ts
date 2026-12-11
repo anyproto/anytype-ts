@@ -1,12 +1,6 @@
-import { observable, action, makeObservable, set } from 'mobx';
-import { I, S, U, J, Relation, translate } from 'Lib';
+import { observable, action, computed, makeObservable, onBecomeUnobserved, _isComputingDerivation, IComputedValue } from 'mobx';
 import { memoize } from 'lodash';
-
-interface Detail {
-	relationKey: string;
-	value: unknown;
-	isDeleted: boolean;
-};
+import * as I from 'Interface';
 
 interface Item {
 	id: string;
@@ -25,7 +19,6 @@ const keyMap = {
 	},
 	[I.ObjectLayout.SpaceView]: {
 		notificationMode: 'spacePushNotificationMode',
-		uxType: 'spaceUxType',
 		orderId: 'spaceOrder',
 		allIds: 'spacePushNotificationForceAllIds',
 		muteIds: 'spacePushNotificationForceMuteIds',
@@ -51,14 +44,24 @@ keyMap[I.ObjectLayout.Space] = keyMap[I.ObjectLayout.SpaceView];
  * relations, etc. The store provides layout-aware mappers that add convenience
  * properties (e.g., isOwner, isWriter for Participants).
  *
- * Structure: Map<rootId, Map<objectId, Map<relationKey, Detail>>>
+ * Structure: Map<rootId, Map<objectId, ObservableMap<relationKey, value>>>
+ * The per-object detail map is a shallow observable map: values are stored raw
+ * (per-key reactivity comes from the map entries), so a write allocates one map
+ * entry per relation instead of a makeObservable-instrumented wrapper object.
  */
 class DetailStore {
 
-	private map: Map<string, Map<string, Map<string, Detail>>> = new Map();
+	private map: Map<string, Map<string, Map<string, any>>> = new Map();
+
+	/**
+	 * Per-(rootId, id, args) computed cache for get(): inside reactive contexts the
+	 * built + mapped object is cached between renders and recomputed only when the
+	 * underlying observables change. Entries evict themselves when unobserved.
+	 */
+	private getCache: Map<string, IComputedValue<any>> = new Map();
 
 	constructor() {
-		makeObservable(this as any, {
+		makeObservable<DetailStore, 'map'>(this, {
 			map: observable.shallow,
 			set: action,
 			update: action,
@@ -67,22 +70,35 @@ class DetailStore {
 	};
 
 	/**
-	 * Creates a detail list item with observables and intercepts.
+	 * Creates a detail list item with observables.
 	 * @private
 	 * @param {string} k - The relation key.
 	 * @param {any} v - The value.
 	 * @returns {Detail} The created detail item.
 	 */
-	private createListItem (k: string, v: any): Detail {
-		const el = { relationKey: k, value: v, isDeleted: false };
+	private sanitizeValue (v: any): any {
+		const mid = J.Constant.missingObjectId;
 
-		makeObservable(el, { 
-			value: observable, 
-			isDeleted: observable,
-		});
+		if (typeof v === 'string') {
+			return v == mid ? '' : v;
+		};
 
-		return el;
-	}; 
+		if (Array.isArray(v)) {
+			return v.filter(it => it != mid);
+		};
+
+		return v;
+	};
+
+	private createDetailMap (details: any): Map<string, any> {
+		const detailMap = observable.map(new Map(), { deep: false });
+
+		for (const k in details) {
+			detailMap.set(k, this.sanitizeValue(details[k]));
+		};
+
+		return detailMap;
+	};
 
 	/**
 	 * Adds details to the detail store.
@@ -98,13 +114,7 @@ class DetailStore {
 		const map = observable.map(new Map());
 
 		for (const item of items) {
-			const detailMap = new Map<string, Detail>();
-
-			for (const k in item.details) {
-				detailMap.set(k, this.createListItem(k, item.details[k]));
-			};
-
-			map.set(item.id, detailMap);
+			map.set(item.id, this.createDetailMap(item.details));
 		};
 
 		this.map.set(rootId, map);
@@ -142,22 +152,12 @@ class DetailStore {
 
 		let detailMap = map.get(item.id);
 		if (!detailMap) {
-			detailMap = new Map<string, Detail>();
+			detailMap = observable.map(new Map(), { deep: false });
 			createList = true;
 		};
 
 		for (const k in item.details) {
-			if (clear) {
-				detailMap.set(k, this.createListItem(k, item.details[k]));
-				continue;
-			};
-
-			const el = detailMap.get(k);
-			if (el) {
-				set(el, { value: item.details[k], isDeleted: false });
-			} else {
-				detailMap.set(k, this.createListItem(k, item.details[k]));
-			};
+			detailMap.set(k, this.sanitizeValue(item.details[k]));
 		};
 
 		if (createList) {
@@ -173,6 +173,9 @@ class DetailStore {
 		};
 		if (U.Object.isSpaceViewLayout(item.details.layout)) {
 			S.Record.spaceMap.set(item.details.targetSpaceId, item.details.id);
+		};
+		if (item.details.discussionId) {
+			S.Chat.discussionParentMapSet(item.details.spaceId, item.details.id, item.details.discussionId);
 		};
 
 		if (createMap) {
@@ -222,7 +225,7 @@ class DetailStore {
 				detailMap.delete(k);
 			};
 		} else {
-			map.set(id, new Map());
+			map.delete(id);
 		};
 	};
 
@@ -256,24 +259,87 @@ class DetailStore {
 	 * @returns {any} The object.
 	 */
 	public get (rootId: string, id: string, withKeys?: string[], forceKeys?: boolean, skipLayoutFormat?: I.ObjectLayout[]): any {
-		const detailMap = this.map.get(rootId)?.get(id);
-
-		if (!detailMap || detailMap.size == 0) {
-			return { id, _empty_: true };
+		// Outside a reactive context a computed would not cache between calls anyway,
+		// so build directly (also avoids cache entries nothing would ever evict).
+		if (!_isComputingDerivation()) {
+			return this.build(rootId, id, withKeys, forceKeys, skipLayoutFormat);
 		};
-		
-		const object = { id };
-		const keys = withKeys ? this.computeKeySet(withKeys, forceKeys) : null;
 
-		for (const [ relationKey, item ] of detailMap.entries()) {
-			if (item.isDeleted || (withKeys && !keys.has(item.relationKey))) {
-				continue;
+		const cacheKey = [ rootId, id, (withKeys ? withKeys.join(',') : '*'), (forceKeys ? 1 : 0), (skipLayoutFormat || []).join(',') ].join('\n');
+
+		let entry = this.getCache.get(cacheKey);
+		if (!entry) {
+			// Safety bound: entries created inside a suspended computed (evaluated in a
+			// batch with no observers) never fire onBecomeUnobserved and would accumulate.
+			// Clearing is safe — live observers keep their computed instances working,
+			// and the next get() simply creates a fresh entry.
+			if (this.getCache.size >= 10000) {
+				this.getCache.clear();
 			};
 
-			object[item.relationKey] = item.value;
+			entry = computed(() => this.build(rootId, id, withKeys, forceKeys, skipLayoutFormat));
+			onBecomeUnobserved(entry, () => this.getCache.delete(cacheKey));
+			this.getCache.set(cacheKey, entry);
+		};
+
+		// Shallow copy: callers can safely overwrite top-level properties of the
+		// result, same as with the previously returned per-call fresh object.
+		return Object.assign({}, entry.get());
+	};
+
+	/**
+	 * Builds the mapped object from stored details. Reads only the requested keys,
+	 * so reactive callers subscribe to exactly the relation entries they use.
+	 * @private
+	 */
+	private build (rootId: string, id: string, withKeys?: string[], forceKeys?: boolean, skipLayoutFormat?: I.ObjectLayout[]): any {
+		const detailMap = this.map.get(rootId)?.get(id);
+
+		if (!detailMap || (detailMap.size == 0)) {
+			return { id, _empty_: true };
+		};
+
+		const object = { id };
+
+		if (withKeys) {
+			const keys = this.computeKeySet(withKeys, forceKeys);
+
+			for (const key of keys) {
+				if (detailMap.has(key)) {
+					object[key] = detailMap.get(key);
+				};
+			};
+		} else {
+			for (const [ key, value ] of detailMap.entries()) {
+				object[key] = value;
+			};
 		};
 
 		return this.mapper(object, skipLayoutFormat);
+	};
+
+	/**
+	 * Reads stored values as they are, without mapping or the per-object computed cache of get().
+	 * Meant for bulk reads of thousands of objects inside one computed, where a cached computed
+	 * per object would only add overhead and could overflow the cache.
+	 * @param {string} rootId - The root ID.
+	 * @param {string} id - The item ID.
+	 * @param {string[]} keys - Relation keys to read.
+	 * @returns {any} The raw values found, with the id.
+	 */
+	public getRaw (rootId: string, id: string, keys: string[]): any {
+		const detailMap = this.map.get(rootId)?.get(id);
+		const object = { id };
+
+		if (detailMap) {
+			for (const key of keys) {
+				if (detailMap.has(key)) {
+					object[key] = detailMap.get(key);
+				};
+			};
+		};
+
+		return object;
 	};
 
 	/**
@@ -310,7 +376,9 @@ class DetailStore {
 
 			if (mappedKeys) {
 				for (const k in mappedKeys) {
-					object[k] = object[mappedKeys[k]];
+					if ((object[k] === undefined) && (object[mappedKeys[k]] !== undefined)) {
+						object[k] = object[mappedKeys[k]];
+					};
 				};
 			};
 		};
@@ -480,14 +548,15 @@ class DetailStore {
 	 * @returns {any} The mapped object.
 	 */
 	private mapSpaceView (object: any) {
-		object.spaceAccessType = Number(object.spaceAccessType) || I.SpaceType.Private;
+		object.spaceAccessType = Number(object.spaceAccessType) || I.SpaceAccessType.Private;
 		object.spaceAccountStatus = Number(object.spaceAccountStatus) || I.SpaceStatus.Unknown;
 		object.spaceLocalStatus = Number(object.spaceLocalStatus) || I.SpaceStatus.Unknown;
 		object.readersLimit = Number(object.readersLimit) || 0;
 		object.writersLimit = Number(object.writersLimit) || 0;
 		object.spaceId = Relation.getStringValue(object.spaceId);
-		object.spaceDashboardId = Relation.getStringValue(object.spaceDashboardId);
+		object.homepage = Relation.getStringValue(object.homepage);
 		object.chatId = Relation.getStringValue(object.chatId);
+		object.discussionId = Relation.getStringValue(object.discussionId);
 		object.targetSpaceId = Relation.getStringValue(object.targetSpaceId);
 		object.iconOption = Number(object.iconOption) || 1;
 		object.spacePushNotificationMode = Number(object.spacePushNotificationMode) || I.NotificationMode.All;
@@ -502,9 +571,9 @@ class DetailStore {
 		};
 
 		// Access type
-		object.isPersonal = object.spaceAccessType == I.SpaceType.Personal;
-		object.isPrivate = object.spaceAccessType == I.SpaceType.Private;
-		object.isShared = object.spaceAccessType == I.SpaceType.Shared;
+		object.isPersonal = object.spaceAccessType == I.SpaceAccessType.Personal;
+		object.isPrivate = object.spaceAccessType == I.SpaceAccessType.Private;
+		object.isShared = object.spaceAccessType == I.SpaceAccessType.Shared;
 
 		// Account status
 		object.isAccountActive = [ I.SpaceStatus.Unknown, I.SpaceStatus.Active ].includes(object.spaceAccountStatus);
@@ -516,12 +585,10 @@ class DetailStore {
 		object.isLocalOk = [ I.SpaceStatus.Unknown, I.SpaceStatus.Ok ].includes(object.spaceLocalStatus);
 		object.isLocalLoading = object.spaceLocalStatus == I.SpaceStatus.Loading;
 
-		// UX type
-		object.spaceUxType = Number(object.spaceUxType) || I.SpaceUxType.Data;
-		object.isChat = object.spaceUxType == I.SpaceUxType.Chat;
-		object.isData = object.spaceUxType == I.SpaceUxType.Data;
-		object.isStream = object.spaceUxType == I.SpaceUxType.Stream;
-		object.isOneToOne = object.spaceUxType == I.SpaceUxType.OneToOne;
+		// Space type
+		object.spaceType = Number(object.spaceType) || I.SpaceType.Data;
+		object.isData = object.spaceType == I.SpaceType.Data;
+		object.isOneToOne = object.spaceType == I.SpaceType.OneToOne;
 
 		// Chat
 		object.isMuted = [ I.NotificationMode.Nothing, I.NotificationMode.Mentions ].includes(object.spacePushNotificationMode);
@@ -553,6 +620,12 @@ class DetailStore {
 			object.name = U.String.shortUrl(object.source);
 		};
 
+		const picture = Relation.getStringValue(object.picture);
+		if (picture && !object.coverId) {
+			object.coverId = picture;
+			object.coverType = I.CoverType.Upload;
+		};
+
 		return object;
 	};
 
@@ -564,13 +637,15 @@ class DetailStore {
 	 */
 	private mapParticipant (object) {
 		object.participantPermissions = Number(object.participantPermissions) || I.ParticipantPermissions.Reader;
-		object.participantStatus = Number(object.participantStatus) || I.ParticipantStatus.Joining;
+		// A participant that never went through the space ACL has no status and is not a join request
+		object.participantStatus = (undefined === object.participantStatus) ? null : Number(object.participantStatus) || I.ParticipantStatus.Joining;
 		object.identity = Relation.getStringValue(object.identity);
 		object.globalName = Relation.getStringValue(object.globalName);
 		object.resolvedName = object.globalName || object.identity;
 
 			// Permission flags
 		object.isOwner = object.participantPermissions == I.ParticipantPermissions.Owner;
+		object.isAdmin = object.participantPermissions == I.ParticipantPermissions.Admin;
 		object.isWriter = object.participantPermissions == I.ParticipantPermissions.Writer;
 		object.isReader = object.participantPermissions == I.ParticipantPermissions.Reader;
 

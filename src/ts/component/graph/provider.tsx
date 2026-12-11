@@ -1,11 +1,9 @@
 import React, { forwardRef, useImperativeHandle, useRef, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import $ from 'jquery';
 import * as d3 from 'd3';
-import { observer } from 'mobx-react';
 import { PreviewDefault } from 'Component';
-import { I, S, U, J, translate, analytics, keyboard, Action, Storage } from 'Lib';
-import { sub } from 'date-fns';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
 
 interface Props {
 	id?: string;
@@ -21,9 +19,13 @@ interface GraphRefProps {
 	resize: () => void;
 	addNewNode: (id: string, sourceId?: string, param?: any, callBack?: (object: any) => void) => void;
 	forceUpdate: () => void;
+	timelineStart: (speed: number) => void;
+	timelinePause: () => void;
+	timelineSeek: (position: number) => void;
+	timelineReset: () => void;
 };
 
-const Graph = observer(forwardRef<GraphRefProps, Props>(({
+const Graph = forwardRef<GraphRefProps, Props>(({
 	id = '',
 	isPopup = false,
 	rootId = '',
@@ -35,7 +37,7 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 	const nodeRef = useRef(null);
 	const worker = useRef(null);
 	const theme = S.Common.getThemeClass();
-	const elementId = [ 'graph', id ].join('-') + U.Common.getEventNamespace(isPopup);
+	const elementId = [ 'graph', id ].join('-') + U.Dom.getEventNamespace(isPopup);
 	const previewId = useRef('');
 	const canvas = useRef(null);
 	const edges = useRef([]);
@@ -43,11 +45,13 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 	const images = useRef({});
 	const subject = useRef(null);
 	const isDragging = useRef(false);
+	const wasDragging = useRef(false);
 	const isPreviewDisabled = useRef(false);
 	const ids = useRef([]);
 	const zoom = useRef(null);
 	const isDraggingToSelect = useRef(false);
 	const nodesSelectedByDragToSelect = useRef([]);
+	const lastClickEvent = useRef<any>(null);
 	const [ dummy, setDummy ] = useState(0);
 
 	const send = (id: string, param: any, transfer?: any[]) => {
@@ -58,22 +62,38 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 		} catch (e) { /**/ };
 	};
 
-	const rebind = () => {
-		const win = $(window);
+	const windowHandlers = useRef<{ [key: string]: (e: any) => void }>({});
 
+	const rebind = () => {
 		unbind();
-		win.on(`updateGraphSettings.${id}`, () => updateSettings());
-		win.on(`updateGraphRoot.${id}`, (e: any, data: any) => setRootId(data.id));
-		win.on(`updateGraphData.${id}`, () => load());
-		win.on(`archiveObject.${id}`, (e: any, data: any) => send('onRemoveNode', { ids: U.Common.objectCopy(data.ids) }));
-		win.on(`keydown.${id}`, e => onKeyDown(e));
+
+		windowHandlers.current = {
+			updateGraphSettings: () => updateSettings(),
+			updateGraphRoot: (e: any) => {
+				const d = e.detail;
+				setRootId(d?.id);
+			},
+			updateGraphData: () => load(),
+			archiveObject: (e: any) => {
+				const d = e.detail;
+				send('onRemoveNode', { ids: U.Common.objectCopy(d?.ids) });
+			},
+			keydown: (e: any) => onKeyDown(e),
+		};
+
+		U.Dom.addEvents(window, Object.entries(windowHandlers.current));
 	};
 
 	const unbind = () => {
-		const events = [ 'updateGraphSettings', 'updateGraphRoot', 'updateGraphData', 'archiveObject', 'keydown' ];
+		U.Dom.removeEvents(window, Object.entries(windowHandlers.current));
+		windowHandlers.current = {};
 
-		$(window).off(events.map(it => `${it}.${id}`).join(' '));
-		$(canvas.current).off('touchstart touchmove');
+		if (canvas.current) {
+			U.Dom.removeEvent(canvas.current, 'touchstart', (canvas.current as any)._touchStartHandler);
+			U.Dom.removeEvent(canvas.current, 'touchmove', (canvas.current as any)._touchMoveHandler);
+			delete (canvas.current as any)._touchStartHandler;
+			delete (canvas.current as any)._touchMoveHandler;
+		};
 	};
 
 	const getTouchDistance = (touches: TouchList): number => {
@@ -84,12 +104,15 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 	};
 
 	const init = () => {
-		const node = $(nodeRef.current);
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
+
 		const density = window.devicePixelRatio;
-		const width = node.width();
-		const height = node.height();
+		const width = U.Dom.contentWidth(node);
+		const height = U.Dom.contentHeight(node);
 		const settings = S.Common.getGraph(storageKey);
-		const cnv = $(canvas.current);
 		const graphData = Storage.getGraphData();
 
 		images.current = {};
@@ -100,19 +123,23 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 		edges.current = (data.edges || []).map(edgeMapper);
 		nodes.current = (data.nodes || []).map(nodeMapper);
 
-		node.find('canvas').remove();
+		// Start loading images in batches after initial setup
+		loadNodeImages(nodes.current);
 
-		canvas.current = d3.select(`#${elementId}`).append('canvas')
-		.attr('width', (width * density) + 'px')
-		.attr('height', (height * density) + 'px')
-		.node();
+		const existingCanvas = U.Dom.selectAll('canvas', node);
+		existingCanvas.forEach(c => c.remove());
 
 		let touchStartDist = null;
 		let touchStartZoom = null;
 
-		cnv.off('touchstart touchmove');
-		cnv.on('touchstart', e => {
-			const t = e.originalEvent.touches;
+		const cnv = canvas.current;
+		if (cnv) {
+			U.Dom.removeEvent(cnv, 'touchstart', (cnv as any)._touchStartHandler);
+			U.Dom.removeEvent(cnv, 'touchmove', (cnv as any)._touchMoveHandler);
+		};
+
+		const touchStartHandler = (e: TouchEvent) => {
+			const t = e.touches;
 
 			if (t.length != 2) {
 				return;
@@ -121,12 +148,12 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 			e.preventDefault();
 			touchStartDist = getTouchDistance(t);
 			touchStartZoom = d3.zoomTransform(canvas.current).k;
-		});
+		};
 
-		cnv.on('touchmove', e => {
+		const touchMoveHandler = (e: TouchEvent) => {
 			e.preventDefault();
 
-			const t = e.originalEvent.touches;
+			const t = e.touches;
 
 			if (!touchStartDist || (t.length != 2)) {
 				return;
@@ -137,16 +164,30 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 			const newZoom = touchStartZoom * scaleChange;
 
 			d3.select(canvas.current).call(zoom.current.scaleTo, newZoom);
-		});
+		};
+
+		canvas.current = d3.select(`#${elementId}`).append('canvas')
+		.attr('width', (width * density) + 'px')
+		.attr('height', (height * density) + 'px')
+		.node();
+
+		if (canvas.current) {
+			U.Dom.addEvents(canvas.current, [
+				['touchstart', touchStartHandler],
+				['touchmove', touchMoveHandler],
+			]);
+			(canvas.current as any)._touchStartHandler = touchStartHandler;
+			(canvas.current as any)._touchMoveHandler = touchMoveHandler;
+		};
 
 		const transfer = canvas.current.transferControlToOffscreen();
 
 		worker.current = new Worker('workers/graph.js');
 		worker.current.onerror = (e: any) => console.log(e);
-		worker.current.addEventListener('message', onMessage);
+		U.Dom.addEvent(worker.current, 'message', onMessage);
 
-		send('init', { 
-			canvas: transfer, 
+		send('init', {
+			canvas: transfer,
 			width,
 			height,
 			density,
@@ -172,20 +213,29 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 		.call(zoom.current)
 		.call(zoom.current.transform, d3.zoomIdentity.translate(graphData.zoom.x, graphData.zoom.y).scale(graphData.zoom.k))
 		.on('click', (e: any) => {
+			if (wasDragging.current) {
+				wasDragging.current = false;
+				return;
+			};
+
 			const { local } = S.Common.getGraph(storageKey);
 			const [ x, y ] = d3.pointer(e);
 
 			let event = '';
 			if (local) {
 				event = 'onSetRootId';
+			} else
+			if (e.shiftKey && !(e.metaKey || e.ctrlKey)) {
+				event = 'onSelect';
 			} else {
-				event = e.shiftKey ? 'onSelect' : 'onClick';
+				event = 'onClick';
+				lastClickEvent.current = e;
 			};
 
 			send(event, { x, y });
 		})
 		.on('dblclick', (e: any) => {
-			if (e.shiftKey) {
+			if (e.shiftKey && !(e.metaKey || e.ctrlKey)) {
 				const [ x, y ] = d3.pointer(e);
 				send('onSelect', { x, y, selectRelated: true });
 			};
@@ -227,36 +277,97 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 			d.iconEmoji = '';
 		};
 
-		if (!images.current[d.src]) {
-			const img = new Image();
+		if (U.Object.isChatLayout(d.layout)) {
+			const spaceview = U.Space.getSpaceview();
+			const chatMode = U.Object.getChatNotificationMode(spaceview, d.id);
 
-			img.onload = () => {
-				if (images.current[d.src]) {
-					return;
-				};
-
-				const ratio = img.naturalHeight / img.naturalWidth || 1; 
-
-				try {
-					createImageBitmap(img, { 
-						resizeWidth: I.ImageSize.Small, 
-						resizeHeight: I.ImageSize.Small * ratio, 
-						resizeQuality: 'high',
-					}).then((res: any) => {
-						if (images.current[d.src]) {
-							return;
-						};
-
-						images.current[d.src] = true;
-						send('image', { src: d.src, bitmap: res });
-					}).catch(() => { /**/ });
-				} catch (e) { /**/ };
-			};
-			img.crossOrigin = 'anonymous';
-			img.src = d.src;
+			d.isMuted = chatMode == I.NotificationMode.Nothing;
 		};
 
 		return d;
+	};
+
+	const loadNodeImages = (mappedNodes: any[]) => {
+		// Collect unique image sources that haven't been loaded yet
+		const sourcesToLoad = new Map<string, any[]>();
+
+		for (const d of mappedNodes) {
+			if (d.src && !images.current[d.src]) {
+				if (!sourcesToLoad.has(d.src)) {
+					sourcesToLoad.set(d.src, []);
+				};
+				sourcesToLoad.get(d.src).push(d);
+			};
+		};
+
+		// Load images in batches to avoid overwhelming the browser
+		const BATCH_SIZE = 10;
+		const sources = Array.from(sourcesToLoad.keys());
+		let batchIndex = 0;
+
+		const loadBatch = () => {
+			const batch = sources.slice(batchIndex * BATCH_SIZE, (batchIndex + 1) * BATCH_SIZE);
+			if (batch.length === 0) {
+				return;
+			};
+
+			batch.forEach(src => {
+				if (images.current[src]) {
+					return;
+				};
+
+				const img = new Image();
+				img.onload = () => {
+					if (images.current[src]) {
+						return;
+					};
+
+					const w = I.ImageSize.Small;
+					const ratio = img.naturalHeight / img.naturalWidth || 1;
+					const h = Math.round(w * ratio);
+
+					try {
+						if (src.startsWith('data:')) {
+							const canvas = new OffscreenCanvas(w, h);
+							const ctx = canvas.getContext('2d');
+							ctx.drawImage(img, 0, 0, w, h);
+							createImageBitmap(canvas).then((res: any) => {
+								if (images.current[src]) {
+									return;
+								};
+
+								images.current[src] = true;
+								send('image', { src, bitmap: res });
+							}).catch(() => { /**/ });
+						} else {
+							createImageBitmap(img, {
+								resizeWidth: w,
+								resizeHeight: h,
+								resizeQuality: 'high',
+							}).then((res: any) => {
+								if (images.current[src]) {
+									return;
+								};
+
+								images.current[src] = true;
+								send('image', { src, bitmap: res });
+							}).catch(() => { /**/ });
+						};
+					} catch (e) { /**/ };
+				};
+				img.crossOrigin = 'anonymous';
+				img.src = src;
+			});
+
+			batchIndex++;
+			if (batchIndex * BATCH_SIZE < sources.length) {
+				// Schedule next batch with a small delay to not block rendering
+				setTimeout(loadBatch, 16);
+			};
+		};
+
+		// Start loading after a microtask to let the graph render first
+		queueMicrotask(loadBatch);
 	};
 
 	const edgeMapper = (d: any) => {
@@ -271,18 +382,20 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 
 	const onDragStart = (e: any) => {
 		isDragging.current = true;
-		send('onDragStart', { active: e.active });
+		send('onDragStart', { active: e.active, subjectId: subject.current?.id });
 	};
 
 	const onDragMove = (e: any) => {
 		const p = d3.pointer(e, d3.select(canvas.current));
-		const node = $(nodeRef.current);
+		const node = nodeRef.current;
 
-		if (!node || !node.length) {
+		if (!node) {
 			return;
 		};
 
-		const { left, top } = node.offset();
+		const nodeRect = node.getBoundingClientRect();
+		const left = nodeRect.left + window.scrollX;
+		const top = nodeRect.top + window.scrollY;
 
 		send('onDragMove', { 
 			subjectId: subject.current?.id, 
@@ -294,15 +407,18 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 
 	const onDragEnd = (e: any) => {
 		isDragging.current = false;
+		wasDragging.current = true;
+		send('onDragEnd', { active: e.active, subjectId: subject.current?.id });
 		subject.current = null;
-		send('onDragEnd', { active: e.active });
 	};
 
 	const onZoomStart = ({ sourceEvent }) => {
 		if (sourceEvent && (sourceEvent.type == 'mousedown') && sourceEvent.shiftKey) {
 			const p = d3.pointer(sourceEvent, d3.select(canvas.current));
-			const node = $(nodeRef.current);
-			const { left, top } = node.offset();
+			const node = nodeRef.current;
+			const nodeRect = node.getBoundingClientRect();
+			const left = nodeRect.left + window.scrollX;
+			const top = nodeRect.top + window.scrollY;
 
 			isDraggingToSelect.current = true;
 			send('onDragToSelectStart', { x: p[0] - left, y: p[1] - top });
@@ -316,8 +432,10 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 
 		if (isDraggingToSelect.current) {
 			const p = d3.pointer(sourceEvent, d3.select(canvas.current));
-			const node = $(nodeRef.current);
-			const { left, top } = node.offset();
+			const node = nodeRef.current;
+			const nodeRect = node.getBoundingClientRect();
+			const left = nodeRect.left + window.scrollX;
+			const top = nodeRect.top + window.scrollY;
 
 			send('onDragToSelectMove', { x: p[0] - left, y: p[1] - top });
 		} else {
@@ -340,8 +458,7 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 			return;
 		};
 
-		const container = $('#graphPreview');
-		const el = container.get(0) as any;
+		const el = U.Dom.get('graphPreview') as any;
 		if (!el) {
 			return;
 		};
@@ -353,10 +470,10 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 			el._reactRoot = root;
 		};
 
-		const item = $('#graphPreviewItem');
+		const item = U.Dom.get('graphPreviewItem');
 		const isSameSubject = previewId.current == subject.current.id;
 
-		if (!item.length || !isSameSubject) {
+		if (!item || !isSameSubject) {
 			previewId.current = subject.current.id;
 
 			root.render(
@@ -373,37 +490,38 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 				layout: subject.current.layout,
 			});
 		} else {
-			item.show();
+			U.Dom.css(item, { display: 'block' });
 		};
 
 		previewPosition(data);
 	};
 
 	const previewPosition = (data: any) => {
-		const item = $('#graphPreviewItem');
-		if (!item.length) {
+		const item = U.Dom.get('graphPreviewItem');
+		if (!item) {
 			return;
-		}
+		};
 
-		const node = $(nodeRef.current);
-		const offset = node.offset();
-		if (!offset) {
+		const node = nodeRef.current;
+		if (!node) {
 			return;
-		}
+		};
 
-		const { left, top } = offset;
-		const st = $(window).scrollTop();
+		const nodeRect = node.getBoundingClientRect();
+		const left = nodeRect.left + window.scrollX;
+		const top = nodeRect.top + window.scrollY;
+		const st = window.scrollY;
 
-		item.css({
-			left: data.x + left - item.outerWidth() / 2,
-			top: data.y + top + 20 - st,
+		U.Dom.css(item, {
+			left: `${data.x + left - item.offsetWidth / 2}px`,
+			top: `${data.y + top + 20 - st}px`,
 		});
 	};
 
 	const onPreviewHide = () => {
-		const item = $('#graphPreviewItem');
-		if (item.length) {
-			item.hide();
+		const item = U.Dom.get('graphPreviewItem');
+		if (item) {
+			U.Dom.css(item, { display: 'none' });
 		};
 
 		previewId.current = null;
@@ -411,14 +529,16 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 
 	const onMessage = (e) => {
 		const settings = S.Common.getGraph(storageKey);
-		const { id, data } = e.data;
-		const node = $(nodeRef.current);
+		const { id: msgId, data } = e.data;
+		const node = nodeRef.current;
 
-		if (!node || !node.length) {
+		if (!node) {
 			return;
 		};
 
-		const { left, top } = node.offset();
+		const nodeRect = node.getBoundingClientRect();
+		const left = nodeRect.left + window.scrollX;
+		const top = nodeRect.top + window.scrollY;
 		const menuParam = {
 			classNameWrap: 'fromGraph',
 			onOpen: () => isPreviewDisabled.current = true,
@@ -431,7 +551,7 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 			}),
 		};
 
-		switch (id) {
+		switch (msgId) {
 			case 'onClick': {
 				if (data.node){
 					onClickObject(data.node);
@@ -488,7 +608,7 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 			};
 
 			case 'setRootId': {
-				$(window).trigger('updateGraphRoot', { id: data.node });
+				U.Dom.eventDispatch(window, 'updateGraphRoot', { id: data.node });
 				break;
 			};
 
@@ -512,12 +632,27 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 					setSelected(ids.current.concat([id]));
 					nodesSelectedByDragToSelect.current = nodesSelectedByDragToSelect.current.concat([id]);
 				});
+				break;
+			};
+
+			case 'onTimelineUpdate': {
+				U.Dom.eventDispatch(window, `timelineUpdate.${id}`, {
+					position: data.position,
+					cutoffDate: data.cutoffDate,
+					isPlaying: data.isPlaying,
+				});
+				break;
+			};
+
+			case 'onTimelineComplete': {
+				U.Dom.eventDispatch(window, `timelineComplete.${id}`);
+				break;
 			};
 		};
 	};
 
 	const onKeyDown = (e: any) => {
-		keyboard.shortcut('searchText', e, () => $('#button-header-search').trigger('click'));
+		keyboard.shortcut('searchText', e, () => U.Dom.get('button-header-search')?.click());
 
 		if (!ids.current.length) {
 			return;
@@ -625,7 +760,8 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 	const onClickObject = (id: string) => {
 		setSelected([]);
 		onPreviewHide();
-		U.Object.openConfig(null, getNode(id));
+		U.Object.openConfig(lastClickEvent.current, getNode(id));
+		lastClickEvent.current = null;
 	};
 
 	const addNewNode = (id: string, sourceId?: string, param?: any, callBack?: (object: any) => void) => {
@@ -657,11 +793,14 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 	};
 
 	const resize = () => {
-		const node = $(nodeRef.current);
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
 
-		send('resize', { 
-			width: node.width(), 
-			height: node.height(),
+		send('resize', {
+			width: U.Dom.contentWidth(node),
+			height: U.Dom.contentHeight(node),
 			density: window.devicePixelRatio,
 		});
 	};
@@ -674,6 +813,7 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 			onPreviewHide();
 
 			if (worker.current) {
+				U.Dom.removeEvent(worker.current, 'message', onMessage);
 				worker.current.terminate();
 			};
 		};
@@ -688,6 +828,10 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 		resize,
 		addNewNode,
 		forceUpdate: () => setDummy(dummy + 1),
+		timelineStart: (speed: number) => send('timelineStart', { speed }),
+		timelinePause: () => send('timelinePause', {}),
+		timelineSeek: (position: number) => send('timelineSeek', { position }),
+		timelineReset: () => send('timelineReset', {}),
 	}));
 
 	return (
@@ -699,6 +843,6 @@ const Graph = observer(forwardRef<GraphRefProps, Props>(({
 			<div id="graphPreview" />
 		</div>
 	);
-}));
+});
 
 export default Graph;

@@ -1,14 +1,15 @@
 import React, { forwardRef, useRef, useState, useImperativeHandle, useEffect, DragEvent, MouseEvent, memo } from 'react';
-import $ from 'jquery';
 import sha1 from 'sha1';
 import raf from 'raf';
-import { observer } from 'mobx-react';
 import { Editable, Icon, IconObject, Label, Loader } from 'Component';
-import { I, C, S, U, J, M, keyboard, Mark, translate, Storage, Preview, analytics } from 'Lib';
 import { Swiper, SwiperSlide } from 'swiper/react';
 import { Navigation, Mousewheel } from 'swiper/modules';
 
 import Attachment from './attachment';
+import * as I from 'Interface';
+import * as M from 'Model';
+import Storage from 'Lib/storage';
+import { presence } from 'Lib/presence';
 
 interface Props extends I.BlockComponent {
 	blockId: string;
@@ -22,7 +23,8 @@ interface Props extends I.BlockComponent {
 	getMessages: () => I.ChatMessage[];
 	getReplyContent: (message: any) => any;
 	highlightMessage: (id: string, orderId?: string) => void;
-	loadDepsAndReplies: (list: I.ChatMessage[], callBack?: () => void) => void;
+	reloadAndScrollToBottom: () => void;
+	isBottom: React.RefObject<boolean>;
 };
 
 interface RefProps {
@@ -39,21 +41,20 @@ interface RefProps {
 	onAttachment: () => void;
 };
 
-const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
+const ChatForm = forwardRef<RefProps, Props>((props, ref) => {
 
 	const { account } = S.Auth;
 	const { space } = S.Common;
 	const { 
-		rootId, block, subId, readonly, isEmpty, isPopup, getReplyContent, loadDepsAndReplies, getMessages, 
-		scrollToBottom, scrollToMessage, renderMentions, renderObjects, renderLinks, renderEmoji, onScrollToBottomClick, loadMessagesByOrderId, 
-		highlightMessage, analyticsChatId,
+		rootId, block, subId, readonly, isPopup, getReplyContent, getMessages,
+		scrollToBottom, scrollToMessage, renderMentions, renderObjects, renderLinks, renderEmoji, onScrollToBottomClick, loadMessagesByOrderId,
+		analyticsChatId, reloadAndScrollToBottom, isBottom,
 	} = props;
 	const [ replyingId, setReplyingId ] = useState<string>('');
 	const nodeRef = useRef(null);
 	const editableRef = useRef(null);
 	const counterRef = useRef(null);
 	const sendRef = useRef(null);
-	const loaderRef = useRef(null);
 	const fileInputRef = useRef(null);
 	const timeoutFilter = useRef(0);
 	const timeoutDrag = useRef(0);
@@ -65,25 +66,25 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 	const editingId = useRef<string>('');
 	const speedLimit = useRef({ last: 0, counter: 0 });
 	const counters = S.Chat.getState(subId);
-	const mentionCounter = counters.mentionCounter;
+	const { mentionCounter, reactionCounter } = counters;
 	const messageCounter = S.Chat.counterString(counters.messageCounter);
 	const history = useRef({ position: -1, states: [] });
 	const menuContext = useRef(null);
-	const namespace = U.Common.getEventNamespace(isPopup);
+	const namespace = U.Dom.getEventNamespace(isPopup);
 	const attachmentsSubId = subId + namespace;
 	const spaceview = U.Space.getSpaceview();
 	const electron = U.Common.getElectron();
 	
-	let attachments = S.Chat.getAttachments(attachmentsSubId);
+	const attachments = S.Chat.getAttachments(attachmentsSubId);
 
 	const setAttachments = (list: any[]) => {
 		S.Chat.setAttachments(attachmentsSubId, list);
 	};
 
 	const checkSendButton = () => {
-		const button = $(sendRef.current);
-
-		canSend() || isSending.current ? button.show() : button.hide();
+		if (sendRef.current) {
+			U.Dom.css(sendRef.current, { display: (canSend() || isSending.current) ? '' : 'none' });
+		};
 	};
 
 	const onSelect = () => {
@@ -99,15 +100,18 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 			return;
 		};
 
-		const win = $(window);
-
 		S.Common.setTimeout('chatText', 150, () => {
+			// Don't open text menu if context is disabled (e.g., during spellcheck)
+			if (keyboard.isContextOpenDisabled) {
+				return;
+			};
+
 			S.Menu.open('chatText', {
 				classNameWrap: 'fromBlock',
 				element: '#messageBox',
 				recalcRect: () => {
-					const rect = U.Common.getSelectionRect();
-					return rect ? { ...rect, y: rect.y + win.scrollTop() } : null;
+					const rect = U.Dom.getSelectionRect();
+					return rect ? { ...rect, y: rect.y + window.scrollY } : null;
 				},
 				offsetY: 4,
 				offsetX: -8,
@@ -133,11 +137,19 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		};
 	};
 
-	const onMouseDown = () => {
+	const onMouseDown = (e: any) => {
+		// Allow native context menu (spellcheck) on right-click
+		if (e.button === 2) {
+			return;
+		};
 		onSelect();
 	};
 
-	const onMouseUp = () => {
+	const onMouseUp = (e: any) => {
+		// Allow native context menu (spellcheck) on right-click
+		if (e.button === 2) {
+			return;
+		};
 		onSelect();
 	};
 
@@ -149,6 +161,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 	const onBlurInput = () => {
 		keyboard.disableSelection(false);
 		editableRef.current?.placeholderCheck();
+		presence.stop(rootId);
 
 		saveState(attachments);
 	};
@@ -162,33 +175,49 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		updateMarkup(value, { from: range.current.from + length, to: range.current.from + length });
 	};
 
+	const insertNewLine = () => {
+		let value = getTextValue();
+		const atEnd = range.current.from >= value.length;
+
+		// The trailing-newline append only makes a newline visible at the very end of the
+		// contentEditable; appending it when the caret is mid-text leaves a stray blank line.
+		if (atEnd && !value.match(/\r?\n$/)) {
+			value += '\n';
+		};
+
+		insert('\n', value);
+		scrollToBottom();
+	};
+
 	const onKeyDownInput = (e: any) => {
 		const { chatCmdSend } = S.Common;
 		const cmd = keyboard.cmdKey();
+		const hasMenu = S.Menu.isOpen('blockEmoji') || S.Menu.isOpen('blockMention');
 
 		let value = getTextValue();
 
-		if (chatCmdSend) {
-			keyboard.shortcut(`${cmd}+enter`, e, () => {
-				e.preventDefault();
-				onSend();
-			});
-		} else {
-			keyboard.shortcut(`enter`, e, () => {
-				e.preventDefault();
-				onSend();
-			});
+		if (!hasMenu) {
+			if (chatCmdSend) {
+				keyboard.shortcut(`${cmd}+enter`, e, () => {
+					e.preventDefault();
+					onSend();
+				});
+			} else {
+				keyboard.shortcut(`enter`, e, () => {
+					e.preventDefault();
 
-			keyboard.shortcut(`${cmd}+enter`, e, () => {
-				e.preventDefault();
+					if (U.Chat.isInOpenCodeFence(value, range.current.from)) {
+						insertNewLine();
+					} else {
+						onSend();
+					};
+				});
 
-				if (!value.match(/\r?\n$/)) {
-					value += '\n';
-				};
-
-				insert('\n', value);
-				scrollToBottom();
-			});
+				keyboard.shortcut(`${cmd}+enter`, e, () => {
+					e.preventDefault();
+					insertNewLine();
+				});
+			};
 		};
 
 		keyboard.shortcut('arrowup', e, () => {
@@ -220,7 +249,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 			const l = value.length;
 			updateMarkup(value, { from: l, to: l });
 
-			$(window).trigger('resize');
+			U.Dom.eventDispatch(window, 'resize');
 		});
 
 		keyboard.shortcut('menuSmile', e, () => {
@@ -264,9 +293,47 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 			if (type !== null) {
 				e.preventDefault();
-				onTextButtonToggle(type, '');
+
+				if (type == I.MarkType.Link) {
+					openLinkMenu();
+				} else {
+					onTextButtonToggle(type, '');
+				};
 			};
 		};
+
+		// Paste without formatting
+		keyboard.shortcut(`${cmd}+shift+v`, e, () => {
+			e.preventDefault();
+
+			(async () => {
+				const text = await navigator.clipboard.readText();
+				if (!text) {
+					return;
+				};
+
+				const { from, to } = range.current;
+				const limit = J.Constant.limit.chat.text;
+				const current = getTextValue();
+
+				let newText = U.String.normalizeLineEndings(text);
+				if (newText.length >= limit) {
+					newText = newText.substring(0, limit);
+				};
+
+				const res = U.String.insert(current, newText, from, to);
+
+				marks.current = Mark.adjustForReplace(marks.current, from, to, newText.length);
+				marks.current = Mark.checkRanges(res, marks.current);
+				setMarks(marks.current);
+
+				const rt = from + newText.length;
+				range.current = { from: rt, to: rt };
+				updateMarkup(res, range.current);
+				checkUrls();
+				updateCounter();
+			})();
+		});
 
 		// UnDo, ReDo
 		keyboard.shortcut('undo', e, () => onHistory(e, -1));
@@ -274,6 +341,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 	};
 
 	const onKeyUpInput = (e: any) => {
+		const prevRange = { ...range.current };
 		range.current = getRange();
 
 		const { to } = range.current;
@@ -283,12 +351,33 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		const oneSymbolBefore = range.current ? value[range.current.from - 1] : '';
 		const twoSymbolBefore = range.current ? value[range.current.from - 2] : '';
 		const menuOpenMention = S.Menu.isOpen('blockMention');
+		const menuOpenEmoji = S.Menu.isOpen('blockEmoji');
 		const canOpenMenuMention = !spaceview.isOneToOne && !menuOpenMention && (oneSymbolBefore == '@') && (!twoSymbolBefore || [ ' ', '\n', '(', '[', '"', '\'' ].includes(twoSymbolBefore));
+		const canOpenMenuEmoji = !menuOpenEmoji && (oneSymbolBefore == ':') && (!twoSymbolBefore || [ ' ', '\n', '(', '[', '"', '\'' ].includes(twoSymbolBefore));
 
-		setMarks(parsed.marks);
+		let cleanedMarks = Mark.checkRanges(parsed.text, parsed.marks);
+
+		// If user typed a character over a selection, remove link/object marks inherited from the replaced text
+		const hadSelection = (prevRange.from !== prevRange.to);
+		const isCharInput = e.key && (e.key.length === 1) && !e.ctrlKey && !e.metaKey && !e.altKey;
+
+		if (hadSelection && isCharInput) {
+			cleanedMarks = cleanedMarks.filter(it => {
+				if (!Mark.needsBreak(it.type)) {
+					return true;
+				};
+
+				return (it.range.to <= prevRange.from) || (it.range.from >= range.current.from);
+			});
+		};
+
+		setMarks(cleanedMarks);
 
 		let adjustMarks = false;
 
+		if (cleanedMarks.length < parsed.marks.length) {
+			updateMarkup(parsed.text, range.current);
+		} else
 		if (value !== parsed.text) {
 			const diff = value.length - parsed.text.length;
 			updateMarkup(parsed.text, { from: to - diff, to: to - diff });
@@ -296,6 +385,10 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 		if (canOpenMenuMention) {
 			onMention(true);
+		};
+
+		if (canOpenMenuEmoji) {
+			onEmojiSearch();
 		};
 
 		if (menuOpenMention) {
@@ -316,6 +409,35 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 			keyboard.shortcut('backspace', e, () => {
 				if (!value.match('@')) {
 					S.Menu.close('blockMention');
+				};
+			});
+
+			return;
+		};
+
+		if (menuOpenEmoji) {
+			window.clearTimeout(timeoutFilter.current);
+			timeoutFilter.current = window.setTimeout(() => {
+				if (!range.current) {
+					return;
+				};
+
+				const d = range.current.from - filter.from;
+
+				if (d >= 0) {
+					const part = value.substring(filter.from, filter.from + d).replace(/^:/, '');
+
+					if (part.includes(' ')) {
+						S.Menu.close('blockEmoji');
+					} else {
+						S.Common.filterSetText(part);
+					};
+				};
+			}, 30);
+
+			keyboard.shortcut('backspace', e, () => {
+				if (!value.match(':')) {
+					S.Menu.close('blockEmoji');
 				};
 			});
 
@@ -347,10 +469,6 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 			updateMarkup(value, { from: to, to });
 		};
 
-		/*
-		keyboard.shortcut('space', e, () => checkUrls());
-		*/
-
 		checkSendButton();
 		removeBookmarks();
 		updateCounter();
@@ -362,8 +480,15 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 	const onInput = () => {
 		const value = getTextValue();
 		const checkRtl = U.String.checkRtl(value);
+		const editNode = editableRef.current?.getNode();
 
-		$(editableRef.current?.getNode()).toggleClass('isRtl', checkRtl);
+		if (editNode) {
+			U.Dom.toggleClass(editNode, 'isRtl', checkRtl);
+		};
+
+		if (value) {
+			presence.typing(rootId, '');
+		};
 	};
 
 	const onCopy = () => {
@@ -376,8 +501,9 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 			content: res,
 		});
 
-		U.Common.clipboardCopy({ 
-			text: str, 
+		U.Common.clipboardCopy({
+			text: str,
+			html: Mark.toHtml(res.text, res.marks),
 			anytype: {
 				range,
 				blocks: [ block ],
@@ -391,18 +517,19 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		const { from, to } = range.current;
 		const limit = J.Constant.limit.chat.text;
 		const current = getTextValue();
-		const clipboard = e.clipboardData || e.originalEvent.clipboardData;
-		const list = U.Common.getDataTransferFiles((e.clipboardData || e.originalEvent.clipboardData).items).map((it: File) => getObjectFromFile(it)).filter(it => {
+		const clipboard = e.clipboardData;
+		const list = U.Common.getDataTransferFiles(clipboard.items).map((it: File) => getObjectFromFile(it)).filter(it => {
 			return !electron.isDirectory(it.path);
 		});
 
 		const json = JSON.parse(String(clipboard.getData('application/json') || '{}'));
-		const html = String(clipboard.getData('text/html') || '');
+		const html = String(clipboard.getData('text/html') || '').replace(/<meta[^>]*>/gi, '');
 		const text = U.String.normalizeLineEndings(String(clipboard.getData('text/plain') || ''));
 
-		// If pasted content is a pure URL and there's a selection, create a link mark
+		// If pasted content is a pure URL and there's a selection (outside any code), create a link mark
 		const urls = U.String.getUrlsFromText(text);
-		if (urls.length && (urls[0].value == text) && (from != to)) {
+		const inCode = U.Chat.isInCode(current, from, to) || U.Chat.isInInlineCode(current, from) || Mark.getInRange(marks.current, I.MarkType.Code, { from, to });
+		if (urls.length && (urls[0].value == text) && (from != to) && !inCode) {
 			const url = urls[0].value;
 			const currentMark = Mark.getInRange(marks.current, I.MarkType.Link, { from, to });
 
@@ -464,15 +591,16 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 			const res = U.String.insert(current, newText, from, to);
 			const skipMarks = [ I.MarkType.Color, I.MarkType.BgColor ];
 
-			newMarks = Mark.adjust(newMarks, 0, to);
+			newMarks = Mark.adjust(newMarks, 0, from);
 
-			marks.current = Mark.adjust(marks.current, from, newText.length);
+			marks.current = Mark.adjustForReplace(marks.current, from, to, newText.length);
 			marks.current = marks.current.concat(newMarks);
 			marks.current = marks.current.filter(it => !skipMarks.includes(it.type));
+			marks.current = Mark.checkRanges(res, marks.current);
 
 			setMarks(marks.current);
 
-			const rt = to + newText.length;
+			const rt = from + newText.length;
 			range.current = { from: rt, to: rt };
 			updateMarkup(res, range.current);
 			checkUrls();
@@ -498,21 +626,23 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		};
 
 		if (list.length) {
-			U.Common.saveClipboardFiles(list, {}, data => addAttachments(data.files));
+			saveFiles(list);
 		};
 
 		updateCounter();
 	};
 
 	const checkUrls = () => {
-		const text = getTextValue();
-		const urls = U.String.getUrlsFromText(text);
+		let text = getTextValue();
 
+		const urls = U.String.getUrlsFromText(text);
 		if (!urls.length) {
 			return;
 		};
 
 		removeBookmarks();
+
+		const toRemove = [];
 
 		for (const url of urls) {
 			const { from, to, isLocal, isUrl } = url;
@@ -521,12 +651,22 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 				continue;
 			};
 
+			// Skip URLs inside a code block or inline code — don't auto-link or create a bookmark.
+			if (U.Chat.isInCode(text, from, to) || U.Chat.isInInlineCode(text, from) || Mark.getInRange(marks.current, I.MarkType.Code, { from, to })) {
+				continue;
+			};
+
 			let value = U.String.urlFix(url.value || '');
 			let type = I.MarkType.Link;
+			let fromAnotherSpace = false;
 
 			const route = U.Common.getRouteFromUrl(value);
 			if (route) {
 				const routeParam = U.Router.getParam(route);
+
+				if (routeParam.spaceId != space) {
+					fromAnotherSpace = true;
+				};
 
 				if ((routeParam.action == 'object') && (routeParam.spaceId == space)) {
 					value = `${J.Constant.protocol}://${route}`;
@@ -534,24 +674,55 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 				};
 			};
 
+			// Internal object link: resolve as attachment and remove URL from text
+			if (type == I.MarkType.Object) {
+				addBookmark(value);
+				toRemove.push({ from, to });
+				continue;
+			};
+
 			if (Mark.getInRange(marks.current, I.MarkType.Link, { from, to })) {
 				continue;
 			};
 
-			marks.current.push({ 
-				type, 
-				range: { from, to }, 
+			marks.current.push({
+				type,
+				range: { from, to },
 				param: value,
 			});
 
 			setMarks(marks.current);
-			
-			if (isUrl) {
+
+			if (isUrl && !fromAnotherSpace) {
 				addBookmark(value, true);
 			};
 		};
 
-		updateMarkup(text, { from: range.current.to + 1, to: range.current.to + 1 });
+		// Remove internal object URLs from text in reverse order to preserve positions
+		let removed = 0;
+		if (toRemove.length) {
+			for (let i = toRemove.length - 1; i >= 0; i--) {
+				let { from, to } = toRemove[i];
+
+				// Remove one adjacent whitespace to prevent double spaces
+				if ((to < text.length) && /\s/.test(text[to])) {
+					to++;
+				} else
+				if ((from > 0) && /\s/.test(text[from - 1])) {
+					from--;
+				};
+
+				const length = to - from;
+				text = text.substring(0, from) + text.substring(to);
+				marks.current = Mark.adjust(marks.current, from, -length);
+				removed += length;
+			};
+
+			setMarks(marks.current);
+		};
+
+		const r = Math.min(text.length, Math.max(0, range.current.to + 1 - removed));
+		updateMarkup(text, { from: r, to: r });
 	};
 
 	const canDrop = (e: any): boolean => {
@@ -567,7 +738,10 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		e.stopPropagation();
 
 		window.clearTimeout(timeoutDrag.current);
-		$(nodeRef.current).addClass('isDraggingOver').css({ height: U.Common.getScrollContainer(isPopup).height() });
+		if (nodeRef.current) {
+			U.Dom.addClass(nodeRef.current, 'isDraggingOver');
+			U.Dom.css(nodeRef.current, { height: (U.Dom.getScrollContainer(isPopup)?.clientHeight ?? 0) + 'px' });
+		};
 	};
 	
 	const onDragLeave = (e: any) => {
@@ -593,21 +767,25 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 		keyboard.disableCommonDrop(true);
 
-		addAttachments(list);
+		saveFiles(list);
 
 		keyboard.disableCommonDrop(false);
 		clearDragState();
 	};
 
 	const clearDragState = () => {
-		$(nodeRef.current).removeClass('isDraggingOver').css({ height: '' });
+		if (nodeRef.current) {
+			U.Dom.removeClass(nodeRef.current, 'isDraggingOver');
+			U.Dom.css(nodeRef.current, { height: '' });
+		};
 	};
 
 	const onEmoji = () => {
 		S.Menu.open('smile', {
-			element: `#button-${block.id}-emoji`,
-			horizontal: I.MenuDirection.Right,
+			element: `#button-${U.Common.esc(block.id)}-emoji`,
 			...caretMenuParam(),
+			horizontal: I.MenuDirection.Right,
+			recalcRect: undefined,
 			data: {
 				noHead: true,
 				noUpload: true,
@@ -632,7 +810,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		switch (item.id) {
 			case 'create': {
 				U.Menu.typeSuggest({
-					element: `#${context.getId()} #item-${item.id}`,
+					element: `#${context.getId()} #item-${U.Common.esc(item.id)}`,
 					className: 'fixed',
 					classNameWrap: 'fromSidebar',
 					offsetX: context.getSize().width,
@@ -671,15 +849,15 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 	const onAttachment = () => {
 		const options: any[] = [
-			{ id: 'create', icon: 'createObject', name: translate('commonNewObject'), arrow: true },
-			{ id: 'search', icon: 'plus', name: translate('spaceExisting') },
-			{ id: 'upload', icon: 'uploadComputer', name: translate('commonUploadComputer') },
+			{ id: 'create', iconParam: { name: 'menu/action/createObject' }, name: translate('commonNewObject'), arrow: true },
+			{ id: 'search', iconParam: { name: 'menu/block/common/linkto' }, name: translate('spaceExisting') },
+			{ id: 'upload', iconParam: { name: 'menu/action/uploadComputer' }, name: translate('commonUploadComputer') },
 		];
 
 		S.Menu.closeAll(null, () => {
 			S.Menu.open('chatFormOptions', {
 				component: 'select',
-				element: `#block-${block.id} #button-${block.id}-attachment`,
+				element: `#block-${U.Common.esc(block.id)} #button-${U.Common.esc(block.id)}-attachment`,
 				className: 'chatAttachment fixed',
 				classNameWrap: 'fromBlock',
 				offsetY: -8,
@@ -728,53 +906,21 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		list = list.map(it => ({ ...it, timestamp: U.Date.now() }));
 
 		if (list.length + attachments.length > limit) {
+			list = list.slice(0, limit);
 			Preview.toastShow({
 				icon: 'notice',
 				text: U.String.sprintf(translate('toastChatAttachmentsLimitReached'), limit, U.Common.plural(limit, translate('pluralFile')).toLowerCase())
 			});
-			return;
 		};
 
-		saveState([ ...list, ...attachments ]);
+		saveState([ ...attachments, ...list ]);
 		historySaveState();
-
-		/*
-		let cnt = 0;
-
-		const preloadIds = new Map<string, string>();
-		const cb = () => {
-			cnt++;
-			if (cnt == list.length) {
-				preloadIds.forEach((preloadId, itemId) => {
-					const item = list.find(it => it.id == itemId);
-
-					if (item) {
-						item.preloadId = preloadId;
-					};
-				});
-
-				saveState([ ...list, ...attachments ]);
-				historySaveState();
-			};
-		};
-
-		list.forEach(item => {
-			if (item.isTmp && U.Object.isFileLayout(item.layout) && item.path) {
-				preloadFile(item, (preloadId: string) => {
-					if (preloadId) {
-						preloadIds.set(item.id, preloadId);
-					};
-					cb();
-				});
-			} else {
-				cb()
-			};
-		});
-		*/
 	};
 
-	const preloadFile = (item: any, callBack: (preloadId: string) => void) => {
-		C.FileUpload(S.Common.space, '', item.path, I.FileType.None, {}, true, '', 0, (message: any) => callBack(message.preloadFileId));
+	// Files without a disk path (pasted, dragged from a browser) are written to temp first, since upload needs a path.
+	// Their id is taken again from that unique path, so different files of the same size pasted together stay apart
+	const saveFiles = (list: any[]) => {
+		U.Common.saveClipboardFiles(list, {}, data => addAttachments(data.files.map(it => ({ ...it, id: getAttachmentId(it.path, it.file) }))));
 	};
 
 	const addBookmark = (url: string, fromText?: boolean) => {
@@ -834,34 +980,80 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		onAttachmentRemove(sha1(url));
 	};
 
+	const getAttachmentType = (layout: I.ObjectLayout) => {
+		let ret = I.AttachmentType.File;
+		switch (layout) {
+			case I.ObjectLayout.Bookmark: {
+				ret = I.AttachmentType.Link;
+				break;
+			};
+			
+			case I.ObjectLayout.Image: {
+				ret = I.AttachmentType.Image;
+				break;
+			};
+		};
+		return ret;
+	};
+
 	const onSend = () => {
 		if (isSending.current || !canSend() || S.Menu.isOpen('blockMention')) {
 			return;
 		};
 
-		const send = $(sendRef.current);
-		const loader = $(loaderRef.current);
+		// the message itself supersedes the typing signal
+		presence.stop(rootId);
+
+		const send = sendRef.current;
 		const files = attachments.filter(it => it.isTmp && (U.Object.isFileLayout(it.layout) || U.Object.isImageLayout(it.layout)));
 		const bookmarks = attachments.filter(it => it.isTmp && U.Object.isBookmarkLayout(it.layout));
 		const fl = files.length;
 		const bl = bookmarks.length;
 		const bookmark = S.Record.getBookmarkType();
 
-		send.addClass('isLoading');
-		loader.addClass('active');
+		// tmp attachment id → created object id. Results are collected here instead of
+		// mutating the attachments array in place: the user can remove attachments while
+		// uploads are in flight, so the final list is resolved from the CURRENT store
+		// state in callBack, not from a stale send-time snapshot.
+		const created = new Map<string, string>();
+
+		let failed = false;
+
+		U.Dom.addClass(send, 'isLoading');
 		isSending.current = true;
 
 		raf(() => {
-			send.addClass('anim');
+			U.Dom.addClass(send, 'anim');
 		});
-		
+
+		// Abort without clear(): the composer keeps its text and attachments so the user can retry.
+		const abort = (text: string) => {
+			isSending.current = false;
+			U.Dom.removeClass(send, 'isLoading');
+			U.Dom.removeClass(send, 'anim');
+
+			Preview.toastShow({ icon: 'notice', text });
+		};
+
 		const callBack = () => {
-			const newAttachments = attachments.filter(it => !it.isTmp).map(it => ({ target: it.id, type: I.AttachmentType.Link }));
+			if (failed) {
+				abort(translate('toastChatUploadFailed'));
+				return;
+			};
+
+			// Resolve against the current store list so attachments removed during the
+			// upload don't come back into the message.
+			const newAttachments = S.Chat.getAttachments(attachmentsSubId)
+				.map(it => ({ target: (it.isTmp ? created.get(it.id) : it.id), type: getAttachmentType(it.layout) }))
+				.filter(it => it.target);
 			const parsed = getMarksFromHtml();
 			const text = trim(parsed.text);
 			const match = parsed.text.match(/^\r?\n+/);
 			const diff = match ? match[0].length : 0;
 			const marks = Mark.checkRanges(text, Mark.adjust(parsed.marks, 0, -diff));
+			// Code: store the body as a Code mark over the (fence-less) text in content.text — no blocks.
+			// Keeps it in content.text + marks so every client renders monospace (mobile ignores blocks).
+			const coded = U.Chat.fenceToCodeMarks(text, marks);
 
 			if (editingId.current) {
 				const message = S.Chat.getMessageById(subId, editingId.current);
@@ -869,10 +1061,16 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 					const update = U.Common.objectCopy(message);
 
 					update.attachments = newAttachments;
-					update.content.text = text;
-					update.content.marks = marks;
+					update.content.text = coded.text;
+					update.content.marks = coded.marks;
+					update.blocks = [];
 
-					C.ChatEditMessageContent(rootId, editingId.current, update, () => {
+					C.ChatEditMessageContent(rootId, editingId.current, update, (response: any) => {
+						if (response.error.code) {
+							abort(translate('toastChatSendFailed'));
+							return;
+						};
+
 						scrollToMessage(editingId.current, true);
 						clear();
 					});
@@ -888,12 +1086,13 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 				const message = {
 					replyToMessageId: replyingId,
 					content: {
-						marks,
-						text,
+						marks: coded.marks,
+						text: coded.text,
 						style: I.TextStyle.Paragraph,
 					},
 					attachments: newAttachments,
 					reactions: [],
+					blocks: [],
 				};
 
 				let messageType = 'Text';
@@ -901,8 +1100,13 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 					messageType = message.content?.text.length ? 'Mixed' : 'Attachment';
 				};
 
-				C.ChatAddMessage(rootId, message, () => {
-					scrollToBottom();
+				C.ChatAddMessage(rootId, message, (response: any) => {
+					if (response.error.code) {
+						abort(translate('toastChatSendFailed'));
+						return;
+					};
+
+					reloadAndScrollToBottom();
 					clear();
 
 					analytics.event('SentMessage', { type: messageType, chatId: analyticsChatId});
@@ -918,12 +1122,13 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 			let n = 0;
 			for (const item of files) {
-				C.FileUpload(S.Common.space, '', item.path, I.FileType.None, {}, false, '', 0, (message: any) => {
+				C.FileUpload(S.Common.space, '', item.path, I.FileType.None, {}, false, '', 0, rootId, '', (message: any) => {
 					n++;
 
-					if (message.objectId) {
-						attachments = attachments.filter(it => it.id != item.id);
-						attachments.push({ id: message.objectId, type: I.AttachmentType.File });
+					if (message.error.code || !message.objectId) {
+						failed = true;
+					} else {
+						created.set(item.id, message.objectId);
 					};
 
 					if (n == fl) {
@@ -941,12 +1146,13 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 			let n = 0;
 			for (const item of bookmarks) {
-				C.ObjectCreateBookmark({ source: item.source }, S.Common.space, bookmark.defaultTemplateId, (message: any) => {
+				C.ObjectCreateBookmark({ source: item.source, createdInContext: rootId, createdInContextRef: '' }, S.Common.space, bookmark.defaultTemplateId, (message: any) => {
 					n++;
 
-					if (message.objectId) {
-						attachments = attachments.filter(it => it.id != item.id);
-						attachments.push({ id: message.objectId, type: I.AttachmentType.Link });
+					if (message.error.code || !message.objectId) {
+						failed = true;
+					} else {
+						created.set(item.id, message.objectId);
 					};
 
 					if (n == bl) {
@@ -960,13 +1166,15 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 	};
 
 	const onEdit = (message: I.ChatMessage) => {
-		const { text } = message.content;
+		// A multiline Code mark is shown back in the composer as raw ``` fences (no live parse);
+		// inline code and other marks pass through unchanged.
+		const { text, marks } = U.Chat.codeMarksToFence(message.content.text, message.content.marks);
 		const l = text.length;
 		const attachments = (message.attachments || []).map(it => it.target).map(id => S.Detail.get(subId, id));
 
 		editingId.current = message.id;
 
-		setMarks(message.content.marks);
+		setMarks(marks);
 		setReplyingId('');
 		updateMarkup(text, { from: l, to: l });
 		updateCounter();
@@ -977,19 +1185,15 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 	};
 
 	const clear = () => {
-		const send = $(sendRef.current);
-		const loader = $(loaderRef.current);
-
 		isSending.current = false;
-		send.removeClass('isLoading anim');
-		loader.removeClass('active');
+		U.Dom.removeClass(sendRef.current, 'isLoading');
 
 		onEditClear();
 		onReplyClear();
 		checkSpeedLimit();
 		historyClearState();
 
-		$(window).trigger('resize');
+		U.Dom.eventDispatch(window, 'resize');
 	};
 
 	const onEditClear = () => {
@@ -1032,7 +1236,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 		S.Popup.open('confirm', {
 			data: {
-				icon: 'confirm',
+				iconParam: { name: 'popup/header/confirm', color: 'orange' },
 				title: translate('popupConfirmChatDeleteMessageTitle'),
 				text: translate('popupConfirmChatDeleteMessageText'),
 				textConfirm: translate('commonDelete'),
@@ -1153,7 +1357,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 			analytics.event('DetachItemChat', { chatId: analyticsChatId });
 		};
 
-		$(window).trigger('resize');
+		U.Dom.eventDispatch(window, 'resize');
 	};
 
 	const onNavigationClick = (type: I.ChatReadType) => {
@@ -1173,11 +1377,33 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 					scrollToMessage(target.id, true, true);
 				} else {
 					loadMessagesByOrderId(mentionOrderId, () => {
-						highlightMessage('', mentionOrderId);
+						const loaded = S.Chat.getMessageByOrderId(subId, mentionOrderId);
+						if (loaded) {
+							scrollToMessage(loaded.id, true, true);
+						};
 					});
 				};
 
 				analytics.event('ClickScrollToMention', { chatId: analyticsChatId });
+				break;
+			};
+
+			case I.ChatReadType.Reaction: {
+				const { reactionOrderId } = S.Chat.getState(subId);
+				const target = S.Chat.getMessageByOrderId(subId, reactionOrderId);
+
+				if (target) {
+					scrollToMessage(target.id, true, true);
+				} else {
+					loadMessagesByOrderId(reactionOrderId, () => {
+						const loaded = S.Chat.getMessageByOrderId(subId, reactionOrderId);
+						if (loaded) {
+							scrollToMessage(loaded.id, true, true);
+						};
+					});
+				};
+
+				analytics.event('ClickScrollToReaction', { chatId: analyticsChatId });
 				break;
 			};
 		};
@@ -1210,9 +1436,38 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		};
 	};
 
-	const onTextButtonToggle = (type: I.MarkType, param: string) => {
+	const openLinkMenu = () => {
 		const { from, to } = range.current;
+		const mark = Mark.getInRange(marks.current, I.MarkType.Link, { from, to });
+		const rect = U.Dom.getSelectionRect();
+
+		S.Menu.close('chatText', () => {
+			S.Menu.open('blockLink', {
+				classNameWrap: 'fromBlock',
+				rect: rect ? { ...rect, y: rect.y + window.scrollY } : null,
+				horizontal: I.MenuDirection.Center,
+				vertical: I.MenuDirection.Top,
+				offsetY: -4,
+				noAnimation: true,
+				data: {
+					value: mark?.param,
+					filter: mark?.param,
+					type: mark?.type,
+					skipIds: [ rootId ],
+					onChange: onTextButtonToggle,
+					onClear: (before) => {
+						if (before) {
+							removeBookmark(before);
+						};
+					},
+				},
+			});
+		});
+	};
+
+	const onTextButtonToggle = (type: I.MarkType, param: string) => {
 		const value = getTextValue();
+		const { from, to } = Mark.trimRange(value, range.current);
 
 		setMarks(Mark.toggle(marks.current, { type, param, range: { from, to } }));
 		updateMarkup(value, { from, to });
@@ -1231,7 +1486,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 					object.isTmp = true;
 					object.timestamp = U.Date.now();
 
-					saveState([ object ]);
+					saveState([ ...attachments, object ]);
 				});
 				break;
 			};
@@ -1247,6 +1502,8 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 	const setRange = (newRange: I.TextRange) => {
 		editableRef.current?.setRange(newRange);
 	};
+
+	const getAttachmentId = (path: string, file: File) => sha1(path + file.lastModified + file.size);
 
 	const getObjectFromFile = (file: File) => {
 		const path = electron.webFilePath(file);
@@ -1264,7 +1521,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		};
 
 		return {
-			id: sha1(path + file.lastModified + file.size),
+			id: getAttachmentId(path, file),
 			name: file.name,
 			layout,
 			type: type?.id,
@@ -1296,7 +1553,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 		raf(() => {
 			S.Menu.open('blockMention', {
-				element: `#button-${block.id}-${I.ChatButton.Mention}`,
+				element: `#button-${U.Common.esc(block.id)}-${I.ChatButton.Mention}`,
 				...param,
 				className: [ 'single', param.className ].join(' '),
 				data: {
@@ -1326,6 +1583,43 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 		});
 	};
 
+	const onEmojiSearch = () => {
+		if (!range) {
+			return;
+		};
+
+		let value = editableRef.current?.getTextValue();
+		let from = range.current.from;
+
+		value = U.String.cut(value, from - 1, from);
+		from--;
+
+		S.Common.filterSet(from, '');
+
+		const param = caretMenuParam();
+
+		S.Menu.open('blockEmoji', {
+			element: `#button-${U.Common.esc(block.id)}-${I.ChatButton.Emoji}`,
+			...param,
+			className: [ 'single', param.className ].join(' '),
+			data: {
+				rootId,
+				blockId: block.id,
+				marks: marks.current,
+				onChange: (native: string, newMarks: I.Mark[], from: number, to: number) => {
+					if (S.Menu.isAnimating('blockEmoji')) {
+						return;
+					};
+
+					setMarks(newMarks);
+					value = U.String.insert(value, ' ', from, from);
+
+					updateMarkup(value, { from: to, to });
+				},
+			},
+		});
+	};
+
 	const updateAttachments = (attachments: any[]) => {
 		const list = U.Common.objectCopy(attachments);
 		const ids = list.filter(it => !it.isTmp).map(it => it.id).filter(it => it);
@@ -1344,14 +1638,13 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 	};
 
 	const caretMenuParam = () => {
-		const win = $(window);
-		const rect = U.Common.getSelectionRect();
+		const rect = U.Dom.getSelectionRect();
 		const param: any = {
 			classNameWrap: 'fromChat',
 			className: 'fixed',
 			recalcRect: () => {
-				const rect = U.Common.getSelectionRect();
-				return rect ? { ...rect, y: rect.y + win.scrollTop() } : null;
+				const rect = U.Dom.getSelectionRect();
+				return rect ? { ...rect, y: rect.y + window.scrollY } : null;
 			},
 			vertical: I.MenuDirection.Top,
 			onClose: () => setRange(range.current),
@@ -1373,9 +1666,8 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 		return !isLoading.current.length && !isLimit &&
 		!!(
-			editingId.current ||
 			v.trim().length ||
-			attachments.length || 
+			attachments.length ||
 			marks.current.length
 		);
 	};
@@ -1414,7 +1706,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 			updateMarkup(newText, range.current);
 		};
 		const getValue = () => value;
-		const param = { onChange, subId };
+		const param = { onChange, subId, withPreview: false };
 
 		renderMentions(rootId, node, marks.current, getValue, param);
 		renderObjects(rootId, node, marks.current, getValue, props, param);
@@ -1434,9 +1726,9 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 		const getValue = () => String(message.content.text || '');
 		const marks = message.content.marks || [];
-		const node = $(nodeRef.current);
-		const head = node.find('.head');
-		const param = { subId, iconSize: 16 };
+		const node = nodeRef.current;
+		const head = node ? U.Dom.select('.head', node) : null;
+		const param = { subId, iconSize: 16, withPreview: false };
 
 		renderMentions(rootId, head, marks, getValue, param);
 		renderObjects(rootId, head, marks, getValue, props, param);
@@ -1447,21 +1739,28 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 	const updateCounter = (v?: string) => {
 		v = v || getTextValue();
 
-		const el = $(counterRef.current);
+		const el = counterRef.current;
 		const l = v.length;
 		const limit = J.Constant.limit.chat.text;
 
-		el.toggleClass('red', l > limit);
+		if (el) {
+			U.Dom.toggleClass(el, 'red', l > limit);
 
-		if (l > limit - 50) {
-			el.addClass('show').text(limit - l);
-		} else {
-			el.removeClass('show');
+			if (l > limit - 50) {
+				U.Dom.addClass(el, 'show');
+				el.textContent = String(limit - l);
+			} else {
+				U.Dom.removeClass(el, 'show');
+			};
 		};
 	};
 
 	const clearCounter = () => {
-		$(counterRef.current).text('').removeClass('show').removeClass('red');
+		if (counterRef.current) {
+			counterRef.current.textContent = '';
+			U.Dom.removeClass(counterRef.current, 'show');
+			U.Dom.removeClass(counterRef.current, 'red');
+		};
 	};
 
 	const checkSpeedLimit = () => {
@@ -1483,7 +1782,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 					setRange(range.current);
 				},
 				data: {
-					icon: 'warning',
+					iconParam: { name: 'popup/header/warning', color: 'orange' },
 					title: translate('popupConfirmSpeedLimitTitle'),
 					text: translate('popupConfirmSpeedLimitText'),
 					textConfirm: translate('commonOkay'),
@@ -1559,7 +1858,7 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 				icon = <IconObject className={iconSize ? 'noBg' : ''} object={object} size={32} iconSize={iconSize} />;
 			};
 			if (reply.isMultiple && !reply.attachment) {
-				icon = <Icon className="isMultiple" />;
+				icon = <Icon name="chat/attachment/multiple" className="isMultiple" />;
 			};
 
 			onClear = onReplyClear;
@@ -1567,13 +1866,13 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 	};
 
 	const Button = (item: any) => (
-		<div 
-			id={`navigation-${item.type}`} 
-			className={`btn ${item.className || ''}`} 
-			onClick={() => onNavigationClick(item.type)}
+		<div
+			id={`navigation-${item.type}`}
+			className={`btn ${item.className || ''}`}
+			onMouseDown={() => onNavigationClick(item.type)}
 		>
 			<div className="bg" />
-			<Icon className={item.icon} />
+			<Icon name={item.name} className={item.icon} />
 
 			{item.cnt ? (
 				<div className="counter">
@@ -1590,25 +1889,24 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 			<>
 				<Icon
 					id={`button-${block.id}-attachment`}
+					name="plus/menu"
 					className="plus"
 					onClick={onAttachment}
 					tooltipParam={{ text: translate('blockChatAddAttachment'), caption: keyboard.getCaption('chatObject') }}
 				/>
 
 				<div className="form customScrollbar">
-					<Loader id="form-loader" ref={loaderRef} />
-
 					{title ? (
 						<div className="head">
 							<div className="side left">
 								{icon}
 								<div className="textWrapper">
 									<div className="name">{title}</div>
-									<div className="descr" dangerouslySetInnerHTML={{ __html: text }} />
+									<div className="descr" dangerouslySetInnerHTML={{ __html: U.String.sanitize(text) }} />
 								</div>
 							</div>
 							<div className="side right">
-								<Icon className="clear" onClick={onClear} />
+								<Icon name="common/clear" onClick={onClear} />
 							</div>
 						</div>
 					) : ''}
@@ -1622,16 +1920,20 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 								mousewheel={true}
 								modules={[ Navigation, Mousewheel ]}
 							>
-								{attachments.map(item => (
-									<SwiperSlide key={item.id}>
-										<Attachment
-											object={item}
-											onRemove={onAttachmentRemove}
-											bookmarkAsDefault={true}
-											updateAttachments={() => updateAttachments(S.Chat.getAttachments(attachmentsSubId))}
-										/>
-									</SwiperSlide>
-								))}
+								{attachments.map(item => {
+									const object = item.isTmp ? { syncStatus: I.SyncStatusObject.Synced, ...item } : item;
+									return (
+										<SwiperSlide key={item.id}>
+											<Attachment
+												object={object}
+												withInlineSize={false}
+												onRemove={onAttachmentRemove}
+												bookmarkAsDefault={true}
+												updateAttachments={() => updateAttachments(S.Chat.getAttachments(attachmentsSubId))}
+											/>
+										</SwiperSlide>
+									);
+								})}
 							</Swiper>
 						</div>
 					) : ''}
@@ -1650,14 +1952,16 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 						onPaste={onPaste}
 						onMouseDown={onMouseDown}
 						onMouseUp={onMouseUp}
+						spellcheck={true}
 					/>
 
 					<div ref={counterRef} className="charCounter" />
-					<Icon ref={sendRef} className="send" onClick={onSend} />
+					<Icon ref={sendRef} name="chat/buttons/send" className="send" onClick={onSend} />
 				</div>
 
 				<Icon
 					id={`button-${block.id}-emoji`}
+					name="chat/buttons/emoji"
 					className="emoji"
 					onClick={onEmoji}
 					tooltipParam={{ text: translate('menuSmileGallery') }}
@@ -1678,14 +1982,14 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 	}, []);
 
 	useEffect(() => {
+		editingId.current = '';
+		setReplyingId('');
 		init();
 	}, [ rootId ]);
 
 	useEffect(() => {
-		loadDepsAndReplies([], () => {
-			renderMarkup();
-			renderReply();
-		});
+		renderMarkup();
+		renderReply();
 
 		checkSendButton();
 		scrollToBottom();
@@ -1725,24 +2029,23 @@ const ChatForm = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 			<div className="dragOverlay">
 				<div className="inner">
-					<Icon />
+					<Icon name="state/drag" size={56} />
 					<Label text={translate('commonDropFiles')} />
 				</div>
 			</div>
 
 			<div className="inner">
-				{!isEmpty ? (
-					<div className="navigation">
-						{mentionCounter && !spaceview.isOneToOne ? <Button type={I.ChatReadType.Mention} icon="mention" className="active" cnt={mentionCounter} /> : ''}
-						<Button type={I.ChatReadType.Message} icon="arrow" className={messageCounter ? 'active' : ''} cnt={messageCounter} />
-					</div>
-				) : ''}
+				<div className="navigation">
+					{reactionCounter ? <Button type={I.ChatReadType.Reaction} name="chat/navigation/reaction" icon="reaction" className="active" cnt={reactionCounter} /> : ''}
+					{mentionCounter && !spaceview.isOneToOne ? <Button type={I.ChatReadType.Mention} name="chat/navigation/mention" icon="mention" className="active" cnt={mentionCounter} /> : ''}
+					<Button type={I.ChatReadType.Message} name="chat/navigation/arrow" icon="arrow" className={((!isBottom.current) || messageCounter || (!S.Chat.isAtChatEnd(subId))) ? 'active' : ''} cnt={messageCounter} />
+				</div>
 
 				{form}
 			</div>
 		</div>
 	);
 
-}));
+});
 
 export default memo(ChatForm);

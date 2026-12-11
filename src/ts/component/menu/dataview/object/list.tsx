@@ -1,9 +1,7 @@
 import React, { forwardRef, useRef, useState, useEffect, useImperativeHandle } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
 import { AutoSizer, CellMeasurer, InfiniteLoader, List, CellMeasurerCache } from 'react-virtualized';
-import { Filter, MenuItemVertical, Icon, Loader, ObjectName, ObjectType } from 'Component';
-import { I, S, U, J, keyboard, Relation, translate, analytics } from 'Lib';
+import { Filter, MenuItemVertical, Loader, ObjectName, ObjectType } from 'Component';
+import * as I from 'Interface';
 
 const LIMIT_HEIGHT = 20;
 const LIMIT_TYPE = 2;
@@ -13,7 +11,7 @@ const HEIGHT_ITEM_BIG = 56;
 const HEIGHT_EMPTY = 96;
 const HEIGHT_DIV = 16;
 
-const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
+const MenuDataviewObjectList = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 	const { param, setActive, onKeyDown, close, position, getId } = props;
 	const [ isLoading, setIsLoading ] = useState(false);
@@ -21,7 +19,7 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 	const { data } = param;
 	const {
 		filter, noFilter, cellRef, canEdit, onChange, maxCount, canAdd, nameCreate, dataChange,
-		placeholderFocus = translate('commonFilterObjects'),
+		placeholder = translate('commonFilterObjects'),
 	} = data;
 	const cache = useRef(new CellMeasurerCache({ fixedHeight: true, defaultHeight: HEIGHT_ITEM }));
 	const filterRef = useRef(null);
@@ -33,9 +31,9 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 
 	useEffect(() => {
 		rebind();
-		resize();
 		focus();
 		load(true);
+		return () => unbind();
 	}, []);
 
 	useEffect(() => {
@@ -52,7 +50,6 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 			listRef.current.scrollToPosition(topRef.current);
 		};
 
-		resize();
 		focus();
 		setActive(items[n.current], false);
 	});
@@ -63,12 +60,12 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 
 	const rebind = () => {
 		unbind();
-		$(window).on('keydown.menu', e => onKeyDownHandler(e));
+		U.Dom.addEvent(window, 'keydown', onKeyDownHandler);
 		window.setTimeout(() => setActive(), 15);
 	};
 	
 	const unbind = () => {
-		$(window).off('keydown.menu');
+		U.Dom.removeEvent(window, 'keydown', onKeyDownHandler);
 	};
 
 	const onKeyDownHandler = (e: any) => {
@@ -143,12 +140,13 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 
 			itemsRef.current = itemsRef.current.concat(message.records || []);
 			setDummy(dummy + 1);
+			position();
 		});
 	};
 
 	const getItems = () => {
 		const value = Relation.getArrayValue(data.value);
-		const typeNames = getTypeNames();
+		const typeNames = U.Data.getTypeNames(data.types || [], LIMIT_TYPE);
 
 		let ret = U.Common.objectCopy(itemsRef.current);
 
@@ -177,26 +175,6 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 		return (data.types || []).map(id => S.Record.getTypeById(id)).filter(it => it);
 	};
 
-	const getTypeNames = (): string => {
-		const types = getTypes();
-
-		if (!types || !types.length) {
-			return '';
-		};
-
-		const names = types.map(it => it.name);
-		const l = names.length;
-
-		if (l > LIMIT_TYPE) {
-			const more = l - LIMIT_TYPE;
-
-			names.splice(LIMIT_TYPE, more);
-			names.push(`+${more}`);
-		};
-
-		return `${U.Common.plural(l, translate('pluralObjectType'))}: ${names.join(', ')}`;
-	};
-
 	const loadMoreRows = ({ startIndex, stopIndex }) => {
 		return new Promise((resolve, reject) => {
 			offsetRef.current += J.Constant.limit.menuRecords;
@@ -217,6 +195,15 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 	const onClick = (e: any, item: any) => {
 		const relation = data.relation.get();
 		const addParam = data.addParam || {};
+
+		// Read the live filter before the cell clears it: this handler can be
+		// invoked through the imperative menu ref (Enter key), whose closure may
+		// have captured the mount-time empty filter — the typed name would be
+		// lost and the object created as Unknown. Prefer the cell's live entry
+		// text: data.filter lags behind it by the cell's keyup debounce, so a
+		// fast type → arrow → Enter sequence would otherwise create the object
+		// with a truncated or stale name (JS-9762)
+		const name = String(cellRef?.getEntryValue?.() || data.filter || filter || '');
 
 		e.preventDefault();
 		e.stopPropagation();
@@ -252,7 +239,7 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 		};
 
 		if (item.id == 'add') {
-			const param = Relation.getParamForNewObject(filter, relation);
+			const param = Relation.getParamForNewObject(name, relation);
 			const details = Object.assign(param.details, addParam.details || {});
 
 			U.Object.create('', '', details, I.BlockPosition.Bottom, '', param.flags, analytics.route.relation, (message: any) => {
@@ -264,6 +251,24 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 		};
 	};
 
+	const onContext = (e: any, item: any) => {
+		e.preventDefault();
+		e.stopPropagation();
+
+		S.Menu.open('objectContext', {
+			classNameWrap: param.classNameWrap || 'fromBlock',
+			recalcRect: () => {
+				const { x, y } = keyboard.mouse.page;
+				return { width: 0, height: 0, x: x + 4, y };
+			},
+			data: {
+				objectIds: [ item.id ],
+				subId: data.subId,
+				allowedNewTab: true,
+			},
+		});
+	};
+
 	const getRowHeight = (item: any) => {
 		let h = HEIGHT_ITEM;
 		if (item.isBig) h = HEIGHT_ITEM_BIG;
@@ -272,9 +277,9 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 		return h;
 	};
 
-	const resize = () => {
+	const beforePosition = () => {
 		const items = getItems();
-		const obj = $(`#${getId()} .content`);
+		const obj = U.Dom.select('.content', U.Dom.get(getId()));
 
 		let offset = 16;
 
@@ -288,8 +293,7 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 		const itemsHeight = items.reduce((res: number, current: any) => res + getRowHeight(current), offset);
 		const height = Math.max(HEIGHT_ITEM + offset, Math.min(300, itemsHeight));
 
-		obj.css({ height });
-		position();
+		U.Dom.css(obj, { height: `${height}px` });
 	};
 
 	const items = getItems();
@@ -314,13 +318,14 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 			content = (<div className="sectionName" style={param.style}>{item.name}</div>);
 		} else {
 			content = (
-				<MenuItemVertical 
+				<MenuItemVertical
 					id={item.id}
 					object={item.isSystem ? null : item}
-					icon={item.icon}
+					iconParam={item.icon ? { name: item.icon } : undefined}
 					name={<ObjectName object={item} />}
-					onMouseEnter={e => onOver(e, item)} 
+					onMouseEnter={e => onOver(e, item)}
 					onClick={e => onClick(e, item)}
+					onContextMenu={e => onContext(e, item)}
 					caption={type ? <ObjectType object={type} /> : ''}
 					style={param.style}
 				/>
@@ -340,9 +345,12 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 		);
 	};
 
+	// NOTE: the empty deps freeze these closures at mount time — onClick reads
+	// the live filter via data.filter for this reason (JS-9762)
 	useImperativeHandle(ref, () => ({
 		rebind,
 		unbind,
+		beforePosition,
 		getItems,
 		getIndex: () => n.current,
 		setIndex: (i: number) => n.current = i,
@@ -355,10 +363,9 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 		<div className={[ 'wrap', (!noFilter ? 'withFilter' : '') ].join(' ')}>
 			{!noFilter ? (
 				<Filter
-					className="outlined"
-					icon="search"
+					iconParam={{ name: 'common/search' }}
 					ref={filterRef} 
-					placeholderFocus={placeholderFocus}
+					placeholder={placeholder}
 					value={filter}
 					onChange={onFilterChange} 
 				/>
@@ -399,6 +406,6 @@ const MenuDataviewObjectList = observer(forwardRef<I.MenuRef, I.Menu>((props, re
 		</div>
 	);
 	
-}));
+});
 
 export default MenuDataviewObjectList;

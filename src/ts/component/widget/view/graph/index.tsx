@@ -1,9 +1,8 @@
 import React, { forwardRef, useEffect, useRef, useState, useImperativeHandle } from 'react';
-import { observer } from 'mobx-react';
-import { I, C, S, U, J, Dataview } from 'Lib';
 import { GraphProvider } from 'Component';
+import * as I from 'Interface';
 
-const WidgetViewGraph = observer(forwardRef<{}, I.WidgetViewComponent>((props, ref) => {
+const WidgetViewGraph = forwardRef<{}, I.WidgetViewComponent>((props, ref) => {
 	
 	const { block, getView, getObject } = props;
 	const graphRef = useRef(null);
@@ -16,15 +15,14 @@ const WidgetViewGraph = observer(forwardRef<{}, I.WidgetViewComponent>((props, r
 		};
 
 		const object = getObject();
-		const filters = [].concat(view.filters).concat(U.Data.getGraphFilters()).map(it => Dataview.filterMapper(it, { rootId: object.id }));
+		const filters = Dataview.getActiveFilters(view).concat(U.Data.getGraphFilters()).map(it => Dataview.filterMapper(it, { rootId: object.id }));
 		const isCollection = U.Object.isCollectionLayout(object.layout);
 		const settings = S.Common.getGraph(J.Constant.graphId.dataview);
 
 		C.ObjectGraph(S.Common.space, filters, 0, [], J.Relation.graph, (isCollection ? object.id : ''), object.setOf, settings.typeEdges, (message: any) => {
-			setData({
-				edges: message.edges,
-				nodes: message.nodes.map(it => S.Detail.mapper(it))
-			});
+			if (!message.error.code) {
+				setData(U.Data.getGraphData(message));
+			};
 		});
 	};
 
@@ -56,6 +54,6 @@ const WidgetViewGraph = observer(forwardRef<{}, I.WidgetViewComponent>((props, r
 		</div>
 	);
 
-}));
+});
 
 export default WidgetViewGraph;

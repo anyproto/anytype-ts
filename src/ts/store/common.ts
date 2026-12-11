@@ -1,6 +1,9 @@
-import $ from 'jquery';
-import { action, computed, intercept, makeObservable, observable, set } from 'mobx';
-import { I, S, U, J, Storage, Renderer, keyboard } from 'Lib';
+import { action, computed, makeObservable, observable, set } from 'mobx';
+import { setReactionsPaused } from 'Lib/reactionScheduler';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
+import { isAiParam } from 'Lib/aiConnect/deeplink';
+import { takeAiLink } from 'Lib/aiConnect/link';
 
 interface Filter {
 	from: number;
@@ -23,7 +26,7 @@ class CommonStore {
 	public filterObj: Filter = { from: 0, text: '' };
 	public gatewayUrl = '';
 	public toastObj: I.Toast = null;
-	public configObj: any = {};
+	public configObj: I.AppConfig = {};
 	public cellId = '';
 	public themeId = '';
 	public nativeThemeIsDark = false;
@@ -34,6 +37,9 @@ class CommonStore {
 	public redirect = '';
 	public languages: string[] = [];
 	public spaceId = '';
+	// Space chosen on the Import screen. Lives here rather than in page state because the
+	// format sub-pages are separate routes; read it through U.Space.getImportTargetId().
+	public importSpaceId = '';
 	public notionToken = '';
 	public showRelativeDatesValue = null;
 	public fullscreenObjectValue = null;
@@ -42,15 +48,30 @@ class CommonStore {
 	public dateFormatValue = null;
 	public timeFormatValue = null;
 	public isOnlineValue = false;
+	public globalShortcutStatusValue: { registered: boolean; unavailable: boolean } | null = null;
+
+	// Set once when this renderer boots as the Spotlight-style quick search panel;
+	// U.Object open calls then redirect to the main window instead of navigating here
+	public isQuickSearchWindow = false;
+	public hasCleanupSuggestionsValue = false;
+	public hasTreeSectionValue = false;
 	public chatCmdSendValue = null;
+	public commentCmdSendValue = null;
 	public updateVersionValue = '';
-	public vaultMessagesValue = null;
 	public vaultIsMinimalValue = null;
+	public gridTitleClickValue = null;
+	public unicodeReplaceValue = null;
+	public sendTypingValue = null;
 	public leftSidebarStateValue = { page: '', subPage: '' };
 
 	public recentEditModeValue: I.RecentEditMode = null;
+	public treeSortModeValue: I.TreeSortMode = null;
+	public treeShowBookmarksValue: boolean = null;
+	public sidebarViewValue: I.SidebarView = null;
 	public hideSidebarValue = null;
+	public hideFileObjectsInTreeValue = null;
 	public autoDownloadValue = null;
+	public notificationSoundValue = null;
 	public pinValue = null;
 	public firstDayValue = null;
 	public gallery = {
@@ -58,13 +79,16 @@ class CommonStore {
 		list: [],
 	};
 	public diffValue: I.Diff[] = [];
+	public inviteMap: Map<string, I.Invite> = new Map();
 	public refs: Map<string, any> = new Map();
 	public windowId = '';
 	public tabId = '';
+	public isActiveTab = true;
 	public windowIsFocused = true;
 	public routeParam: any = {};
-	public openObjectIds: Map<string, Set<string>> = new Map();
+	public isPinnedValue = false;
 	public widgetSectionsValue: I.WidgetSectionParam[] = null;
+	public downloadingIdsValue: Set<string> = new Set();
 
 	public rightSidebarStateValue: { full: I.SidebarRightState, popup: I.SidebarRightState } = { 
 		full: {
@@ -112,6 +136,7 @@ class CommonStore {
 		depth: 1,
 		filterTypes: [],
 		typeEdges: true,
+		timeline: false,
 	};
 
 	private timeoutMap = new Map<string, number>();
@@ -140,9 +165,14 @@ class CommonStore {
 			linkStyleValue: observable,
 			fileStyleValue: observable,
 			isOnlineValue: observable,
+			globalShortcutStatusValue: observable,
+			hasCleanupSuggestionsValue: observable,
+			hasTreeSectionValue: observable,
 			hideSidebarValue: observable,
+			hideFileObjectsInTreeValue: observable,
 			autoDownloadValue: observable,
 			spaceId: observable,
+			importSpaceId: observable,
 			leftSidebarStateValue: observable,
 			rightSidebarStateValue: observable,
 			showRelativeDatesValue: observable,
@@ -151,10 +181,20 @@ class CommonStore {
 			pinValue: observable,
 			firstDayValue: observable,
 			updateVersionValue: observable,
-			vaultMessagesValue: observable,
 			vaultIsMinimalValue: observable,
+			gridTitleClickValue: observable,
+			unicodeReplaceValue: observable,
+			sendTypingValue: observable,
+			notificationSoundValue: observable,
+			isActiveTab: observable,
+			isPinnedValue: observable,
 			widgetSectionsValue: observable,
+			downloadingIdsValue: observable,
 			recentEditModeValue: observable,
+			treeSortModeValue: observable,
+			treeShowBookmarksValue: observable,
+			sidebarViewValue: observable,
+			inviteMap: observable,
 			config: computed,
 			preview: computed,
 			toast: computed,
@@ -169,10 +209,17 @@ class CommonStore {
 			timeFormat: computed,
 			pin: computed,
 			firstDay: computed,
-			vaultMessages: computed,
 			vaultIsMinimal: computed,
+			gridTitleClick: computed,
+			unicodeReplace: computed,
+			sendTyping: computed,
+			notificationSound: computed,
 			widgetSections: computed,
 			recentEditMode: computed,
+			treeSortMode: computed,
+			treeShowBookmarks: computed,
+			sidebarView: computed,
+			isPinned: computed,
 			singleTab: computed,
 			autoDownload: computed,
 			gatewaySet: action,
@@ -185,38 +232,53 @@ class CommonStore {
 			themeSet: action,
 			nativeThemeSet: action,
 			spaceSet: action,
+			importSpaceIdSet: action,
 			spaceStorageSet: action,
+			inviteSet: action,
+			inviteClear: action,
 			linkStyleSet: action,
 			fileStyleSet: action,
 			dateFormatSet: action,
 			timeFormatSet: action,
 			isOnlineSet: action,
+			globalShortcutStatusSet: action,
+			hasCleanupSuggestionsSet: action,
+			hasTreeSectionSet: action,
 			setLeftSidebarState: action,
 			setRightSidebarState: action,
 			clearRightSidebarState: action,
 			showRelativeDatesSet: action,
 			pinSet: action,
 			firstDaySet: action,
-			vaultMessagesSet: action,
 			vaultIsMinimalSet: action,
+			gridTitleClickSet: action,
+			unicodeReplaceSet: action,
+			sendTypingSet: action,
+			notificationSoundSet: action,
 			widgetSectionsInit: action,
 			widgetSectionsSet: action,
 			recentEditModeSet: action,
+			treeSortModeSet: action,
+			treeShowBookmarksSet: action,
+			sidebarViewSet: action,
+			isActiveTabSet: action,
+			isPinnedSet: action,
 			singleTabSet: action,
 			autoDownloadSet: action,
+			downloadStart: action,
+			downloadDone: action,
 		});
-
-		intercept(this.configObj as any, change => U.Common.intercept(this.configObj, change));
 	};
 
-	get config (): any {
+	get config (): I.AppConfig {
 		const config = window.AnytypeGlobalConfig || this.configObj || {};
 
-		config.languages = config.languages || [];
-		config.debug = config.debug || {};
-		config.flagsMw = config.flagsMw || {};
-
-		return config;
+		return {
+			...config,
+			languages: config.languages || [],
+			debug: config.debug || {},
+			flagsMw: config.flagsMw || {},
+		};
 	};
 
 	get preview (): I.Preview {
@@ -260,6 +322,10 @@ class CommonStore {
 		return this.isFullScreen;
 	};
 
+	get isPinned (): boolean {
+		return this.isPinnedValue;
+	};
+
 	get singleTab (): boolean {
 		return this.singleTabValue;
 	};
@@ -284,6 +350,30 @@ class CommonStore {
 		return Number(ret) || I.RecentEditMode.All;
 	};
 
+	get treeSortMode (): I.TreeSortMode {
+		let ret = this.treeSortModeValue;
+		if (ret === null) {
+			ret = Storage.get('treeSortMode');
+		};
+		return Number(ret) || I.TreeSortMode.Custom;
+	};
+
+	get treeShowBookmarks (): boolean {
+		let ret = this.treeShowBookmarksValue;
+		if (ret === null) {
+			ret = Storage.get('treeShowBookmarks');
+		};
+		return Boolean(ret);
+	};
+
+	get sidebarView (): I.SidebarView {
+		let ret = this.sidebarViewValue;
+		if (ret === null) {
+			ret = Storage.getSpaceKey('sidebarView', false);
+		};
+		return ret || I.SidebarView.Widgets;
+	};
+
 	get fullscreenObject (): boolean {
 		let ret = this.fullscreenObjectValue;
 		if (ret === null) {
@@ -299,12 +389,43 @@ class CommonStore {
 		return this.boolGet('hideSidebar');
 	};
 
-	get autoDownload (): boolean {
-		return this.boolGet('autoDownload');
+	get hideFileObjectsInTree (): boolean {
+		return this.boolGet('hideFileObjectsInTree');
+	};
+
+	get autoDownload (): number {
+		let ret = this.autoDownloadValue;
+
+		if (ret === null) {
+			ret = Storage.get('autoDownload');
+
+			// Migration: old boolean → new number
+			if (ret === true) {
+				ret = 20;
+			} else
+			if (ret === false) {
+				ret = -1;
+			} else
+			if (ret === undefined) {
+				// Not configured yet: default ON (250 MiB) for local-only network, OFF otherwise
+				ret = !S.Auth.account?.info?.networkId ? 250 : -1;
+			};
+		};
+
+		const n = Number(ret);
+		return isNaN(n) ? -1 : n;
 	};
 
 	get chatCmdSend (): boolean {
 		return this.boolGet('chatCmdSend');
+	};
+
+	get commentCmdSend (): boolean {
+		if (this.commentCmdSendValue === null) {
+			const v = Storage.get('commentCmdSend');
+			this.commentCmdSendValue = v === null ? true : v;
+		};
+		return !!this.commentCmdSendValue;
 	};
 
 	get theme (): string {
@@ -332,15 +453,15 @@ class CommonStore {
 		return this.boolGet('showRelativeDates');
 	};
 
-	get linkStyle (): I.LinkCardStyle {
+	get linkStyle (): I.LinkDefaultStyle {
 		let ret = this.linkStyleValue;
 		if (ret === null) {
 			ret = Storage.get('linkStyle');
 		};
 		if (undefined === ret) {
-			ret = I.LinkCardStyle.Card;
+			ret = I.LinkDefaultStyle.Card;
 		};
-		return Number(ret) || I.LinkCardStyle.Text;
+		return Number(ret) || I.LinkDefaultStyle.Text;
 	};
 
 	get fileStyle (): I.FileStyle {
@@ -384,6 +505,19 @@ class CommonStore {
 		return Boolean(this.isOnlineValue);
 	};
 
+	/**
+	 * Whether the current space has orphans worth cleaning up. Kept in memory only —
+	 * seeded by a delayed probe on space open, raised by CleanupSuggestion events, and
+	 * cleared when the Bin's suggestions list comes back empty.
+	 */
+	get hasCleanupSuggestions (): boolean {
+		return Boolean(this.hasCleanupSuggestionsValue);
+	};
+
+	get hasTreeSection (): boolean {
+		return Boolean(this.config.experimental && this.hasTreeSectionValue);
+	};
+
 	get diff (): I.Diff[] {
 		return this.diffValue || [];
 	};
@@ -404,12 +538,50 @@ class CommonStore {
 		return this.widgetSectionsValue || [];
 	};
 
-	get vaultMessages (): any {
-		return this.boolGet('vaultMessages');
-	};
-
 	get vaultIsMinimal (): any {
 		return this.boolGet('vaultIsMinimal');
+	};
+
+	get gridTitleClick (): boolean {
+		let ret = this.gridTitleClickValue;
+		if (ret === null) {
+			ret = Storage.get('gridTitleClick');
+		};
+		if (ret === undefined) {
+			ret = true;
+		};
+		return ret;
+	};
+
+	get unicodeReplace (): boolean {
+		let ret = this.unicodeReplaceValue;
+		if (ret === null) {
+			ret = Storage.get('unicodeReplace');
+		};
+		if (ret === undefined) {
+			ret = true;
+		};
+		return ret;
+	};
+
+	/** Whether typing in chats and comments is published to others; on unless turned off. */
+	get sendTyping (): boolean {
+		let ret = this.sendTypingValue;
+		if (ret === null) {
+			ret = Storage.get('sendTyping');
+		};
+		return (ret !== false);
+	};
+
+	get notificationSound (): string {
+		let ret = this.notificationSoundValue;
+		if (ret === null) {
+			ret = Storage.get('notificationSound');
+		};
+		if (ret === undefined) {
+			ret = '';
+		};
+		return ret;
 	};
 
 	/**
@@ -495,7 +667,7 @@ class CommonStore {
 	 */
 	graphSet (key: string, param: Partial<I.GraphSettings>) {
 		Storage.set(key, Object.assign(this.getGraph(key), param));
-		$(window).trigger('updateGraphSettings');
+		U.Dom.eventDispatch(window, 'updateGraphSettings');
 	};
 
 	/**
@@ -535,6 +707,17 @@ class CommonStore {
 	 */
 	spaceSet (id: string) {
 		this.spaceId = String(id || '');
+
+		// The import target is only meaningful next to the space it was chosen from.
+		this.importSpaceId = '';
+	};
+
+	/**
+	 * Sets the space chosen as the import target.
+	 * @param {string} id - The space ID, empty to fall back to the current space.
+	 */
+	importSpaceIdSet (id: string) {
+		this.importSpaceId = String(id || '');
 	};
 
 	/**
@@ -611,6 +794,22 @@ class CommonStore {
 	};
 
 	/**
+	 * Drops the pin along with the session it locks, on logout.
+	 * Unlike pinRemove it leaves the checked state alone: the session is going away, so there is
+	 * nothing left to unlock, and marking it checked would broadcast pin-unlocked to every tab.
+	 */
+	pinClear () {
+		const id = this.pinId();
+
+		if (id) {
+			Renderer.send('keytarDelete', id);
+		};
+
+		Renderer.send('setHasPinSet', false);
+		this.pinValue = null;
+	};
+
+	/**
 	 * Initializes the pin value, optionally calling a callback.
 	 * @param {() => void} callBack - The callback function to call after initialization.
 	 */
@@ -660,8 +859,27 @@ class CommonStore {
 		this.boolSet('hideSidebar', v);
 	};
 
-	autoDownloadSet (v: boolean) {
-		this.boolSet('autoDownload', v);
+	hideFileObjectsInTreeSet (v: boolean) {
+		this.boolSet('hideFileObjectsInTree', v);
+	};
+
+	autoDownloadSet (v: number) {
+		const n = Number(v);
+		v = isNaN(n) ? -1 : n;
+		this.autoDownloadValue = v;
+		Storage.set('autoDownload', v);
+	};
+
+	downloadStart (id: string) {
+		this.downloadingIdsValue.add(id);
+	};
+
+	downloadDone (id: string) {
+		this.downloadingIdsValue.delete(id);
+	};
+
+	isDownloading (id: string): boolean {
+		return this.downloadingIdsValue.has(id);
 	};
 
 	/**
@@ -670,6 +888,14 @@ class CommonStore {
 	 */
 	chatCmdSendSet (v: boolean) {
 		this.boolSet('chatCmdSend', v);
+	};
+
+	/**
+	 * Sets the comment send shortcut option value.
+	 * @param {boolean} v - Value.
+	 */
+	commentCmdSendSet (v: boolean) {
+		this.boolSet('commentCmdSend', v);
 	};
 
 	/**
@@ -720,6 +946,10 @@ class CommonStore {
 	 * Sets the single tab mode.
 	 * @param {boolean} v - The single tab mode value.
 	 */
+	isPinnedSet (v: boolean) {
+		this.isPinnedValue = v;
+	};
+
 	singleTabSet (v: boolean) {
 		this.singleTabValue = v;
 	};
@@ -746,9 +976,19 @@ class CommonStore {
 	 * @param {string} v - The redirect value.
 	 */
 	redirectSet (v: string) {
+		// An AI link waits as its catalog id (Lib/aiConnect/link), never as a redirect; an AI route keeps only its allowed fields
+		if (takeAiLink(v)) {
+			return;
+		};
+
 		const param = U.Router.getParam(v);
 
-		if ((param.page == 'auth') && (param.action == 'pin-check')) {
+		// The router's final params for an AI page are already filtered: stored as rebuilt from them (B1)
+		if (isAiParam(param)) {
+			v = U.Router.build(param);
+		};
+
+		if (param.page == 'auth') {
 			return;
 		};
 
@@ -772,6 +1012,14 @@ class CommonStore {
 		if (id && ref) {
 			this.refs.set(id, ref);
 		};
+	};
+
+	/**
+	 * Removes a reference by ID.
+	 * @param {string} id - The reference ID.
+	 */
+	refDelete (id: string) {
+		this.refs.delete(id);
 	};
 
 	/**
@@ -821,8 +1069,8 @@ class CommonStore {
 	setThemeClass () {
 		const c = this.getThemeClass();
 
-		U.Common.addBodyClass('theme', c);
-		Renderer.send('setBackground', c);
+		U.Dom.addBodyClass('theme', c);
+		Renderer.send('setBackground');
 	};
 
 	/**
@@ -854,7 +1102,7 @@ class CommonStore {
 	 * Sets the link style value.
 	 * @param {I.LinkCardStyle} v - The link style value.
 	 */
-	linkStyleSet (v: I.LinkCardStyle) {
+	linkStyleSet (v: I.LinkDefaultStyle) {
 		v = Number(v);
 		this.linkStyleValue = v;
 		Storage.set('linkStyle', v);
@@ -899,6 +1147,26 @@ class CommonStore {
 		console.log('[Online status]:', v);
 	};
 
+	get globalShortcutStatus (): { registered: boolean; unavailable: boolean } | null {
+		return this.globalShortcutStatusValue;
+	};
+
+	globalShortcutStatusSet (v: { registered: boolean; unavailable: boolean } | null) {
+		this.globalShortcutStatusValue = v || null;
+	};
+
+	/**
+	 * Sets whether the current space has cleanup suggestions.
+	 * @param {boolean} v - The value.
+	 */
+	hasCleanupSuggestionsSet (v: boolean) {
+		this.hasCleanupSuggestionsValue = Boolean(v);
+	};
+
+	hasTreeSectionSet (v: boolean) {
+		this.hasTreeSectionValue = Boolean(v);
+	};
+
 	/**
 	 * Sets the first day value.
 	 * @param {number} v - The first day value.
@@ -909,14 +1177,6 @@ class CommonStore {
 	};
 
 	/**
-	 * Sets the vault messages value.
-	 * @param {boolean} v - The vault messages value.
-	 */
-	vaultMessagesSet (v: boolean) {
-		this.boolSet('vaultMessages', v);
-	};
-
-	/**
 	 * Sets the vault isMinimal value.
 	 * @param {boolean} v - The vault isMinimal value.
 	 */
@@ -924,13 +1184,30 @@ class CommonStore {
 		this.boolSet('vaultIsMinimal', v);
 	};
 
+	gridTitleClickSet (v: boolean) {
+		this.boolSet('gridTitleClick', v);
+	};
+
+	unicodeReplaceSet (v: boolean) {
+		this.boolSet('unicodeReplace', v);
+	};
+
+	sendTypingSet (v: boolean) {
+		this.boolSet('sendTyping', v);
+	};
+
+	notificationSoundSet (v: string) {
+		this.notificationSoundValue = v;
+		Storage.set('notificationSound', v);
+	};
+
 	/**
 	 * Sets the config object, optionally forcing all values.
-	 * @param {any} config - The config object.
+	 * @param {I.AppConfig} config - The config object.
 	 * @param {boolean} force - Whether to force all values.
 	 */
-	configSet (config: any, force: boolean) {
-		let newConfig: any = {};
+	configSet (config: I.AppConfig, force: boolean) {
+		let newConfig: I.AppConfig = {};
 		if (force) {
 			newConfig = Object.assign(newConfig, config);
 		} else {
@@ -955,6 +1232,32 @@ class CommonStore {
 	 */
 	spaceStorageSet (value: Partial<SpaceStorage>) {
 		set(this.spaceStorageObj, Object.assign(this.spaceStorageObj, value));
+	};
+
+	/**
+	 * Stores the current invite of a space.
+	 * @param {string} spaceId - The space ID.
+	 * @param {I.Invite} invite - The invite.
+	 */
+	inviteSet (spaceId: string, invite: I.Invite) {
+		this.inviteMap.set(spaceId, invite);
+	};
+
+	/**
+	 * Gets the current invite of a space, or null when it has not been fetched or does not exist.
+	 * @param {string} spaceId - The space ID.
+	 * @returns {I.Invite} The invite.
+	 */
+	inviteGet (spaceId: string): I.Invite {
+		return this.inviteMap.get(spaceId) || null;
+	};
+
+	/**
+	 * Removes the stored invite of a space.
+	 * @param {string} spaceId - The space ID.
+	 */
+	inviteClear (spaceId: string) {
+		this.inviteMap.delete(spaceId);
 	};
 
 	/**
@@ -990,12 +1293,27 @@ class CommonStore {
 	};
 
 	/**
+	 * Sets whether this tab is the active tab in the window.
+	 * @param {boolean} v - Whether this tab is active.
+	 */
+	isActiveTabSet (v: boolean) {
+		this.isActiveTab = v;
+
+		if (v) {
+			S.Block.flushDeferredUpdates();
+			setReactionsPaused(false);
+		} else {
+			setReactionsPaused(true);
+		};
+	};
+
+	/**
 	 * Gets the graph settings for a key.
 	 * @param {string} key - The key.
 	 * @returns {I.GraphSettings} The graph settings.
 	 */
 	getGraph (key: string): I.GraphSettings {
-		const stored = Storage.get(key);
+		const stored = U.Common.objectCopy(Storage.get(key));
 		const def = U.Common.objectCopy(this.graphObj);
 		const result = Object.assign(def, stored);
 
@@ -1090,26 +1408,74 @@ class CommonStore {
 		Storage.set('recentEditMode', this.recentEditModeValue);
 	};
 
+	treeSortModeSet (v: I.TreeSortMode) {
+		this.treeSortModeValue = Number(v) || I.TreeSortMode.Custom;
+		Storage.set('treeSortMode', this.treeSortModeValue);
+	};
+
+	treeShowBookmarksSet (v: boolean) {
+		this.treeShowBookmarksValue = Boolean(v);
+		Storage.set('treeShowBookmarks', this.treeShowBookmarksValue);
+	};
+
+	sidebarViewSet (v: I.SidebarView) {
+		this.sidebarViewValue = v || I.SidebarView.Widgets;
+		Storage.setSpaceKey('sidebarView', this.sidebarViewValue, false);
+	};
+
 	nullifySpaceKeys () {
 		this.defaultType = null;
+		this.sidebarViewValue = null;
+		this.recentEditModeValue = null;
+		this.treeSortModeValue = null;
+		this.treeShowBookmarksValue = null;
 		this.widgetSectionsInit();
 	};
 
 	widgetSectionsInit () {
-		const saved = Storage.get('widgetSections') || [];
-		const full = [ ...saved ];
-		const order = [ 
-			I.WidgetSection.Unread, 
-			I.WidgetSection.Pin, 
-			I.WidgetSection.RecentEdit, 
-			I.WidgetSection.Type, 
+		const allIds = [
+			I.WidgetSection.Pin,
+			I.WidgetSection.Unread,
+			I.WidgetSection.MyFavorites,
+			I.WidgetSection.RecentEdit,
+			I.WidgetSection.Tree,
+			I.WidgetSection.Type,
 			I.WidgetSection.Bin,
 		];
+		const saved: I.WidgetSectionParam[] = Storage.get('widgetSections') || [];
+		const savedMap = new Map(saved.map(it => [ it.id, it ]));
 
-		for (const id of order) {
-			if (!full.find(it => it.id == id)) {
-				full.push({ id, isClosed: false, isHidden: false });
+		const makeParam = (id: I.WidgetSection): I.WidgetSectionParam => {
+			const prev = savedMap.get(id);
+			// Tree starts collapsed: it subscribes to the whole space hierarchy only once opened
+			const isClosed = (id == I.WidgetSection.Pin) ? false : (prev?.isClosed ?? (id == I.WidgetSection.Tree));
+			return { id, isClosed, isHidden: prev?.isHidden ?? false, view: prev?.view ?? 'list' };
+		};
+
+		const seen = new Set<I.WidgetSection>();
+		const full: I.WidgetSectionParam[] = [];
+
+		for (const item of saved) {
+			if (allIds.includes(item.id) && !seen.has(item.id)) {
+				full.push(makeParam(item.id));
+				seen.add(item.id);
 			};
+		};
+		// Sections missing from the saved order are appended, except Tree which goes after Recently edited
+		for (const id of allIds) {
+			if (seen.has(id)) {
+				continue;
+			};
+
+			const anchorIdx = (id == I.WidgetSection.Tree) ? full.findIndex(it => it.id == I.WidgetSection.RecentEdit) : -1;
+
+			if (anchorIdx >= 0) {
+				full.splice(anchorIdx + 1, 0, makeParam(id));
+			} else {
+				full.push(makeParam(id));
+			};
+
+			seen.add(id);
 		};
 
 		if (!U.Common.compareJSON(full, this.widgetSectionsValue)) {
@@ -1132,8 +1498,13 @@ class CommonStore {
 	};
 
 	updateWidgetSection (param: Partial<I.WidgetSectionParam>) {
-		set(this.getWidgetSection(param.id), param);
-		this.widgetSectionsSet(this.widgetSections);
+		const section = this.getWidgetSection(param.id);
+		if (!section) {
+			return;
+		};
+
+		set(section, param);
+		this.widgetSectionsSet([ ...this.widgetSections ]);
 	};
 
 };

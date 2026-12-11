@@ -1,10 +1,11 @@
-import { I } from 'Lib';
+import * as I from 'Interface';
 
 export enum PreviewType {
 	None	 = 0,
 	Default	 = 1,
 	Link	 = 2,
 	Object	 = 3,
+	Tab 	 = 4,
 };
 
 export enum PreviewSize {
@@ -24,9 +25,10 @@ export interface PreviewLink {
 export interface Preview {
 	type?: PreviewType,
 	markType?: I.MarkType;
+	classNameWrap?: string;
 	target?: string; /** object ID or URL */
 	object?: any;
-	element?: JQuery<HTMLElement>;
+	element?: HTMLElement | string;
 	rect?: any;
 	range?: I.TextRange;
 	marks?: I.Mark[];
@@ -35,6 +37,9 @@ export interface Preview {
 	passThrough?: boolean;
 	noAnimation?: boolean;
 	withPlural?: boolean;
+	typeX?: I.MenuDirection.Left | I.MenuDirection.Center | I.MenuDirection.Right;
+	noOffset?: boolean;
+	relatedData?: any;
 	delay?: number;
 	x?: number;
 	y?: number;

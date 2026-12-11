@@ -1,11 +1,9 @@
 import React, { forwardRef, useRef, useEffect, useImperativeHandle, useLayoutEffect } from 'react';
-import $ from 'jquery';
 import raf from 'raf';
-import { I, S, U, J, Renderer, keyboard, sidebar, Preview, translate } from 'Lib';
 import { Icon } from 'Component';
-import { observer } from 'mobx-react';
 
 import HeaderAuthIndex from './auth';
+import HeaderAuthLogout from './auth/logout';
 import HeaderMainObject from './main/object';
 import HeaderMainChat from './main/chat';
 import HeaderMainHistory from './main/history';
@@ -13,6 +11,8 @@ import HeaderMainGraph from './main/graph';
 import HeaderMainNavigation from './main/navigation';
 import HeaderMainSettings from './main/settings';
 import HeaderMainEmpty from './main/empty';
+import HeaderMainArchive from './main/archive';
+import * as I from 'Interface';
 
 interface Props extends I.HeaderComponent {
 	component: string;
@@ -22,24 +22,26 @@ interface Props extends I.HeaderComponent {
 
 const Components = {
 	authIndex:			 HeaderAuthIndex,
+	authLogout:			 HeaderAuthLogout,
 	mainObject:			 HeaderMainObject,
 	mainChat:			 HeaderMainChat,
 	mainHistory:		 HeaderMainHistory,
 	mainGraph:			 HeaderMainGraph,
 	mainNavigation:		 HeaderMainNavigation,
 	mainEmpty:			 HeaderMainEmpty,
+	mainArchive:		 HeaderMainArchive,
 	mainSettings: 		 HeaderMainSettings,
 };
 
-const Header = observer(forwardRef<{}, Props>((props, ref) => {
+const Header = forwardRef<{}, Props>((props, ref) => {
 
-	const { 
-		component, 
-		className = '', 
-		withBanner = false, 
-		rootId = '', 
-		tab = '', 
-		tabs = [], 
+	const {
+		component,
+		className = '',
+		withBanner = false,
+		rootId = '',
+		tab = '',
+		tabs = [],
 		layout = I.ObjectLayout.Page,
 		isPopup = false,
 		onTab,
@@ -50,9 +52,6 @@ const Header = observer(forwardRef<{}, Props>((props, ref) => {
 	const Component = Components[component] || null;
 	const cn = [ 'header', component, className ];
 	const object = S.Detail.get(rootId, rootId, []);
-	const resizeObserver = new ResizeObserver(() => {
-		raf(() => resize());
-	});
 
 	if (![ 'authIndex' ].includes(component)) {
 		cn.push('isCommon');
@@ -67,6 +66,35 @@ const Header = observer(forwardRef<{}, Props>((props, ref) => {
 		U.Object.openAuto({ id: keyboard.getRootId(), layout: I.ObjectLayout.Graph });
 	};
 
+	const onRecentlyOpen = () => {
+		S.Menu.open('searchObject', {
+			className: 'single fixed widthValue',
+			classNameWrap: 'fromHeader',
+			element: '#button-recently-open',
+			offsetY: 4,
+			data: {
+				limit: 15,
+				noFilter: true,
+				noInfiniteLoading: true,
+				label: translate('widgetRecentOpen'),
+				withPlural: true,
+				filters: [
+					{ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: U.Object.getSystemLayouts().filter(it => !U.Object.isTypeLayout(it)).concat(I.ObjectLayout.Participant) },
+					{ relationKey: 'type.uniqueKey', condition: I.FilterCondition.NotIn, value: [ J.Constant.typeKey.template ] },
+					{ relationKey: 'lastOpenedDate', condition: I.FilterCondition.Greater, value: 0 },
+				],
+				sorts: [
+					{ relationKey: 'lastOpenedDate', type: I.SortType.Desc },
+				],
+				onSelect: (el: any) => {
+					U.Object.openConfig(null, el);
+				},
+			}
+		});
+
+		analytics.event('ClickRecentlyOpen');
+	};
+
 	const renderLeftIcons = (withNavigation?: boolean, withGraph?: boolean, onOpen?: () => void) => {
 		const { status } = S.Auth.getSyncStatus(S.Common.space);
 		const { isClosed } = sidebar.getData(I.SidebarPanel.SubLeft);
@@ -76,68 +104,75 @@ const Header = observer(forwardRef<{}, Props>((props, ref) => {
 			bullet = <div className="bullet" />;
 		};
 
-		const cnb = [ 'back', 'withBackground', (!keyboard.checkBack(isPopup) ? 'disabled' : '') ];
-		const cnf = [ 'forward', 'withBackground', (!keyboard.checkForward(isPopup) ? 'disabled' : '') ];
-
 		return (
 			<>
 				<Icon
-					className="vaultToggle withBackground"
-					onClick={() => sidebar.leftPanelToggle()}
+					name="widget/vaultToggle" className="vaultToggle" withBackground={true}
+					onClick={() => sidebar.leftPanelToggle(true, true)}
 					tooltipParam={{
 						text: translate('commonVault'),
 						typeY: I.MenuDirection.Bottom,
 					}}
 				/>
-				<Icon 
-					className="widgetPanel withBackground" 
-					onClick={() => sidebar.leftPanelSubPageToggle('widget')}
+				<Icon
+					name="header/widget" withBackground={true}
+					onClick={() => sidebar.leftPanelSubPageToggle('widget', true, true)}
 					inner={bullet}
-					tooltipParam={{ 
-						text: translate('commonWidgets'), 
-						caption: keyboard.getCaption('widget'), 
+					tooltipParam={{
+						text: translate('commonWidgets'),
+						caption: keyboard.getCaption('widget'),
 						typeY: I.MenuDirection.Bottom,
 					}}
 				/>
-				<Icon 
-					className="expand withBackground" 
+				<Icon
+					name="common/expand" withBackground={true}
 					onClick={onOpen || onExpand}
-					tooltipParam={{ 
-						text: translate('commonOpenObject'), 
+					tooltipParam={{
+						text: translate('commonOpenObject'),
 						typeY: I.MenuDirection.Bottom,
 					}}
 				/>
 
 				{withNavigation ? (
 					<div className="arrowWrapper">
-						<Icon 
-							className={cnb.join(' ')} 
+						<Icon
+							name="common/back" className={!keyboard.checkBack(isPopup) ? 'disabled' : ''} withBackground={true}
 							onClick={() => keyboard.onBack(isPopup)}
-							tooltipParam={{ 
-								text: translate('commonBack'), 
-								caption: keyboard.getCaption('back'), 
+							tooltipParam={{
+								text: translate('commonBack'),
+								caption: keyboard.getCaption('back'),
 								typeY: I.MenuDirection.Bottom,
 							}}
 						/>
-						<Icon 
-							className={cnf.join(' ')} 
+						<Icon
+							name="common/back" className={[ 'forward', (!keyboard.checkForward(isPopup) ? 'disabled' : '') ].join(' ')} withBackground={true}
 							onClick={() => keyboard.onForward(isPopup)}
-							tooltipParam={{ 
-								text: translate('commonForward'), 
-								caption: keyboard.getCaption('forward'), 
+							tooltipParam={{
+								text: translate('commonForward'),
+								caption: keyboard.getCaption('forward'),
 								typeY: I.MenuDirection.Bottom,
 							}}
 						/>
 					</div>
 				) : ''}
 
+				<Icon
+					id="button-recently-open"
+					name="common/clock" withBackground={true}
+					onClick={onRecentlyOpen}
+					tooltipParam={{
+						text: translate('widgetRecentOpen'),
+						typeY: I.MenuDirection.Bottom,
+					}}
+				/>
+
 				{withGraph ? (
-					<Icon 
-						className="graph withBackground" 
+					<Icon
+						name="header/graph" withBackground={true}
 						onClick={onGraph}
-						tooltipParam={{ 
-							text: translate('commonGraph'), 
-							caption: keyboard.getCaption('graph'), 
+						tooltipParam={{
+							text: translate('commonGraph'),
+							caption: keyboard.getCaption('graph'),
 							typeY: I.MenuDirection.Bottom,
 						}}
 					/>
@@ -150,12 +185,12 @@ const Header = observer(forwardRef<{}, Props>((props, ref) => {
 		return (
 			<div id="tabs" className="tabs">
 				{tabs.map((item: any, i: number) => (
-					<div 
+					<div
 						key={i}
-						className={[ 'tab', (item.id == tab ? 'active' : '') ].join(' ')} 
+						className={[ 'tab', (item.id == tab ? 'active' : '') ].join(' ')}
 						onClick={() => onTab(item.id)}
-						onMouseOver={e => onTooltipShow(e, item.tooltip, item.tooltipCaption)} 
-						onMouseOut={onTooltipHide}
+						onMouseEnter={e => onTooltipShow(e, item.tooltip, item.tooltipCaption)}
+						onMouseLeave={onTooltipHide}
 					>
 						{item.name}
 					</div>
@@ -175,7 +210,7 @@ const Header = observer(forwardRef<{}, Props>((props, ref) => {
 	const onTooltipShow = (e: any, text: string, caption?: string) => {
 		const t = Preview.tooltipCaption(text, caption);
 		if (t) {
-			Preview.tooltipShow({ text: t, element: $(e.currentTarget), typeY: I.MenuDirection.Bottom });
+			Preview.tooltipShow({ text: t, element: e.currentTarget as HTMLElement, typeY: I.MenuDirection.Bottom });
 		};
 	};
 
@@ -190,7 +225,8 @@ const Header = observer(forwardRef<{}, Props>((props, ref) => {
 	};
 
 	const menuOpen = (id: string, elementId: string, param: Partial<I.MenuParam>) => {
-		const element = U.Common.getScrollContainer(isPopup).find(`.header ${elementId}`);
+		const container = U.Dom.getScrollContainer(isPopup);
+		const element = U.Dom.select(`.header ${elementId}`, container);
 		const menuParam: any = Object.assign({
 			element,
 			offsetY: 4,
@@ -205,13 +241,20 @@ const Header = observer(forwardRef<{}, Props>((props, ref) => {
 	};
 
 	const resize = () => {
-		const node = $(nodeRef.current);
-		const center = node.find('.side.center');
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
 
-		node.toggleClass('isSmall', center.outerWidth() <= 200);
+		const center = U.Dom.select('.side.center', node);
+		U.Dom.toggleClass(node, 'isSmall', (center?.offsetWidth ?? 0) <= 200);
 	};
 
 	useEffect(() => {
+		const resizeObserver = new ResizeObserver(() => {
+			raf(() => resize());
+		});
+
 		if (nodeRef.current) {
 			resizeObserver.observe(nodeRef.current);
 		};
@@ -219,9 +262,7 @@ const Header = observer(forwardRef<{}, Props>((props, ref) => {
 		resize();
 
 		return () => {
-			if (nodeRef.current) {
-				resizeObserver.disconnect();
-			};
+			resizeObserver.disconnect();
 		};
 	}, []);
 
@@ -244,16 +285,16 @@ const Header = observer(forwardRef<{}, Props>((props, ref) => {
 	}));
 
 	return (
-		<div 
-			id="header" 
+		<div
+			id="header"
 			ref={nodeRef}
 			className={cn.join(' ')}
 			onDoubleClick={onDoubleClick}
 		>
 			{Component ? (
-				<Component 
-					ref={childRef} 
-					{...props} 
+				<Component
+					ref={childRef}
+					{...props}
 					onSearch={onSearch}
 					onTooltipShow={onTooltipShow}
 					onTooltipHide={onTooltipHide}
@@ -265,6 +306,6 @@ const Header = observer(forwardRef<{}, Props>((props, ref) => {
 		</div>
 	);
 
-}));
+});
 
 export default Header;

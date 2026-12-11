@@ -1,27 +1,30 @@
-import React, { forwardRef, useRef, useEffect, useImperativeHandle, useState } from 'react';
-import { observer } from 'mobx-react';
+import React, { forwardRef, useRef, useEffect, useImperativeHandle, useState, CSSProperties, MouseEvent, ReactElement } from 'react';
 import { AutoSizer, CellMeasurer, InfiniteLoader, List, CellMeasurerCache } from 'react-virtualized';
 import { DndContext, closestCenter, useSensors, useSensor, PointerSensor, KeyboardSensor, DragOverlay } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy, sortableKeyboardCoordinates, arrayMove, useSortable } from '@dnd-kit/sortable';
 import { restrictToVerticalAxis, restrictToFirstScrollableAncestor } from '@dnd-kit/modifiers';
 import { CSS } from '@dnd-kit/utilities';
 import { Icon, Tag, Filter, IconObject, ObjectName, Loader } from 'Component';
-import { I, C, S, U, J, keyboard, Relation, translate, Preview, analytics } from 'Lib';
-import $ from 'jquery';
+import * as I from 'Interface';
 
-const HEIGHT = 28;
+const HEIGHT = 32;
+const HEIGHT_DIV = 16;
 const LIMIT = 40;
+const LIMIT_TYPE = 2;
 
 interface SelectItem {
 	id: string;
 	name: string;
 	color?: string;
 	isSection?: boolean;
+	isDiv?: boolean;
+	icon?: string;
+	iconParam?: I.IconParam;
 	isArchived?: boolean;
 	isDeleted?: boolean;
 	_empty_?: boolean;
 	restrictions?: any[];
-	style?: React.CSSProperties;
+	style?: CSSProperties;
 };
 
 interface SearchParam {
@@ -58,18 +61,14 @@ interface Props {
 	skipIds?: string[];
 	filterMapper?: (item: any) => boolean;
 
-	// Creation
 	canAdd?: boolean;
-
-	// Drag and drop
 	canSort?: boolean;
-
-	// Editing
 	canEdit?: boolean;
 
 	// Callbacks
 	setActive?: (item?: any, scroll?: boolean) => void;
 	onClose?: () => void;
+	dataChange?: (items: any) => any[];
 
 	// Menu context (for edit menu)
 	menuId?: string;
@@ -96,21 +95,22 @@ export interface OptionSelectRefProps {
 	setIndex: (i: number) => void;
 	getFilterRef: () => any;
 	getListRef: () => any;
-	onOver: (e: React.MouseEvent, item: SelectItem) => void;
-	onClick: (e: React.MouseEvent | { stopPropagation: () => void }, item: SelectItem) => void;
+	onOver: (e: MouseEvent, item: SelectItem) => void;
+	onClick: (e: MouseEvent | { stopPropagation: () => void }, item: SelectItem) => void;
 	onSortEnd?: (result: any) => void;
+	setFilter: (filter: string) => void;
 };
 
-const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, ref) => {
+const OptionSelect = forwardRef<OptionSelectRefProps, Props>((props, ref) => {
 
 	const {
 		subId, relationKey, value, onChange, isReadonly, noFilter, noSelect, maxHeight, maxCount, skipIds, filterMapper, canAdd,
-		canSort, canEdit, setActive, onClose, menuId, menuClassName, menuClassNameWrap, getSize, position, cellRef, rebind,
+		canSort, canEdit, setActive, onClose, dataChange, menuId, menuClassName, menuClassNameWrap, getSize, position, cellRef, rebind,
 		searchParam, addParam, rootId,
 	} = props;
 
 	const relation = S.Record.getRelationByKey(relationKey);
-	const cache = useRef(new CellMeasurerCache({ fixedHeight: true, defaultHeight: HEIGHT }));
+	const cache = useRef(new CellMeasurerCache({ fixedWidth: true, defaultHeight: HEIGHT }));
 	const listRef = useRef(null);
 	const filterRef = useRef(null);
 	const nodeRef = useRef(null);
@@ -118,7 +118,11 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 	const [ filter, setFilter ] = useState('');
 	const [ activeId, setActiveId ] = useState<string | null>(null);
 	const [ isLoading, setIsLoading ] = useState(false);
-
+	const offsetRef = useRef(0);
+	const itemsRef = useRef<any[]>([]);
+	const hasMoreRef = useRef(true);
+	const timeoutFilterRef = useRef(0);
+	const objectFilterRef = useRef('');
 	const isObjectMode = !!searchParam;
 
 	const sensors = useSensors(
@@ -132,6 +136,7 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 
 		return () => {
 			U.Subscription.destroyList([ subId ]);
+			window.clearTimeout(timeoutFilterRef.current);
 		};
 	}, []);
 
@@ -148,7 +153,7 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 		resize();
 	});
 
-	const loadObjects = (): void => {
+	const loadObjects = (clear: boolean = true, callBack?: () => void): void => {
 		if (!searchParam) {
 			return;
 		};
@@ -164,15 +169,35 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 			};
 		};
 
-		U.Subscription.subscribe({
-			subId,
+		const pageSize = searchParam.limit || J.Constant.limit.menuRecords;
+
+		U.Subscription.search({
 			filters,
 			sorts: searchParam.sorts || [
 				{ relationKey: 'lastModifiedDate', type: I.SortType.Desc },
 			],
 			keys: searchParam.keys || J.Relation.default,
-			limit: searchParam.limit || LIMIT,
-		}, () => setIsLoading(false));
+			fullText: objectFilterRef.current,
+			offset: offsetRef.current,
+			limit: pageSize,
+		}, (message: any) => {
+			if (message.error.code) {
+				setIsLoading(false);
+				callBack?.();
+				return;
+			};
+
+			const records = message.records || [];
+
+			if (clear) {
+				itemsRef.current = [];
+			};
+
+			itemsRef.current = itemsRef.current.concat(records);
+			hasMoreRef.current = records.length >= pageSize;
+			setIsLoading(false);
+			callBack?.();
+		});
 	};
 
 	const loadOptions = (): void => {
@@ -197,9 +222,38 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 
 		setIsLoading(true);
 
-		U.Subscription.destroyList([ subId ], false, () => {
-			isObjectMode ? loadObjects() : loadOptions();
-		});
+		if (isObjectMode) {
+			offsetRef.current = 0;
+			itemsRef.current = [];
+			hasMoreRef.current = true;
+			loadObjects();
+		} else {
+			U.Subscription.destroyList([ subId ], false, () => {
+				loadOptions();
+			});
+		};
+	};
+
+	const injectValueSections = (items: SelectItem[]): SelectItem[] => {
+		if (!value.length) {
+			return items;
+		};
+
+		const selectedSet = new Set(value);
+		const itemsById = new Map(items.map(it => [ it.id, it ]));
+		const selected: SelectItem[] = value.map(id => itemsById.get(id)).filter((it): it is SelectItem => !!it);
+		const rest: SelectItem[] = items.filter(it => !selectedSet.has(it.id));
+
+		const ret: SelectItem[] = [];
+		if (selected.length) {
+			ret.push({ id: 'section-selected', name: translate('commonSelected'), isSection: true });
+			ret.push(...selected);
+		};
+		if (rest.length) {
+			ret.push({ id: 'section-all', name: translate('commonAllValues'), isSection: true });
+			ret.push(...rest);
+		};
+		return ret;
 	};
 
 	const getObjectItems = (): SelectItem[] => {
@@ -207,11 +261,10 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 			return [];
 		};
 
-		const keys = searchParam.keys || J.Relation.default;
 		const skip = Relation.getArrayValue(skipIds);
 		const ret: SelectItem[] = [];
 
-		let items = S.Record.getRecords(subId, keys);
+		let items = [...itemsRef.current];
 		items = items.filter(it => !it._empty_ && !it.isArchived && !it.isDeleted && !skip.includes(it.id));
 
 		if (filterMapper) {
@@ -231,6 +284,8 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 					});
 				};
 			};
+		} else {
+			items = injectValueSections(items);
 		};
 
 		return items.concat(ret);
@@ -264,20 +319,56 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 					name: U.String.sprintf(isSelect && !noSelect ? translate('menuDataviewOptionListSetStatus') : translate('menuDataviewOptionListCreateOption'), filter),
 				});
 			};
+		} else {
+			items = injectValueSections(items);
 		};
 
 		return items.concat(ret);
 	};
 
 	const getItems = (): SelectItem[] => {
-		return isObjectMode ? getObjectItems() : getOptionItems();
+		let items = isObjectMode ? getObjectItems() : getOptionItems();
+
+		if (dataChange) {
+			items = dataChange(items);
+		};
+
+		const typeNames = U.Data.getTypeNames(searchParam?.types || [], LIMIT_TYPE);
+		if (typeNames) {
+			items.unshift({ id: 'section-types', name: typeNames, isSection: true });
+		};
+
+		return items;
+	};
+
+	const getRowHeight = (item: any) => {
+		if (item.isDiv) return HEIGHT_DIV;
+		return HEIGHT;
+	};
+
+	const loadMoreRows = (): Promise<void> => {
+		return new Promise((resolve) => {
+			offsetRef.current += J.Constant.limit.menuRecords;
+			loadObjects(false, resolve);
+		});
 	};
 
 	const onFilterChange = (v: string): void => {
 		setFilter(v);
+
+		if (isObjectMode) {
+			objectFilterRef.current = v;
+			window.clearTimeout(timeoutFilterRef.current);
+			timeoutFilterRef.current = window.setTimeout(() => {
+				offsetRef.current = 0;
+				hasMoreRef.current = true;
+				setIsLoading(true);
+				loadObjects();
+			}, J.Constant.delay.keyboard);
+		};
 	};
 
-	const onClick = (e: React.MouseEvent | { stopPropagation: () => void }, item: SelectItem): void => {
+	const onClick = (e: MouseEvent | { stopPropagation: () => void }, item: SelectItem): void => {
 		e.stopPropagation();
 
 		if (cellRef) {
@@ -357,6 +448,13 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 
 			const newOptionId = message.objectId;
 
+			// Ensure option details are available in the global option subscription store
+			// so that S.Record.getOption() can find them immediately
+			if (message.details) {
+				const globalSubId = U.Subscription.spaceSubId(J.Constant.subId.option);
+				S.Detail.update(globalSubId, { id: newOptionId, details: message.details }, false);
+			};
+
 			filterRef.current?.setValue('');
 			setFilter('');
 
@@ -366,13 +464,13 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 
 			if (maxCount) {
 				newValue = newValue.slice(newValue.length - maxCount, newValue.length);
-
-				if (maxCount == 1) {
-					onClose?.();
-				};
 			};
 
 			onChange(newValue);
+
+			if (maxCount == 1) {
+				onClose?.();
+			};
 
 			// Restore hover state on newly created option
 			window.setTimeout(() => {
@@ -424,7 +522,7 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 		});
 	};
 
-	const onEdit = (e: React.MouseEvent, item: SelectItem): void => {
+	const onEdit = (e: MouseEvent, item: SelectItem): void => {
 		e.stopPropagation();
 
 		if (!item || item.id == 'add' || !canEdit || !menuId) {
@@ -436,13 +534,13 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 			return;
 		};
 
-		const element = `#utilOptionSelect #item-${item.id}`;
+		const element = `#utilOptionSelect #item-${U.Common.esc(item.id)}`;
 
 		S.Menu.open('dataviewOptionEdit', {
 			element,
-			offsetX: getSize?.().width || $(element).outerWidth(),
+			offsetX: getSize?.().width || (U.Dom.select(element)?.offsetWidth ?? 0),
 			vertical: I.MenuDirection.Center,
-			passThrough: true,
+			passThrough: false,
 			noFlipY: true,
 			noAnimation: true,
 			className: menuClassName,
@@ -456,26 +554,26 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 		});
 	};
 
-	const onOver = (e: React.MouseEvent, item: SelectItem): void => {
+	const onOver = (e: MouseEvent, item: SelectItem): void => {
 		if (setActive) {
 			setActive(item, false);
 		};
 
-		Preview.tooltipShow({
-			text: item.name,
-			element: $(nodeRef.current).find(`#item-${item.id}`)
-		});
+		const el = U.Dom.select(`#item-${U.Common.esc(item.id)}`, nodeRef.current);
+		if (el) {
+			Preview.tooltipShow({ text: item.name, element: el });
+		};
 	};
 
-	const onMouseEnter = (e: React.MouseEvent, item: SelectItem): void => {
+	const onMouseEnter = (e: MouseEvent, item: SelectItem): void => {
 		if (!keyboard.isMouseDisabled && setActive) {
 			setActive(item, false);
 		};
 
-		Preview.tooltipShow({
-			text: item.name,
-			element: $(nodeRef.current).find(`#item-${item.id}`)
-		});
+		const el = U.Dom.select(`#item-${U.Common.esc(item.id)}`, nodeRef.current);
+		if (el) {
+			Preview.tooltipShow({ text: item.name, element: el });
+		};
 	};
 
 	const onMouseLeave = (): void => {
@@ -511,7 +609,23 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 			return;
 		};
 
-		const items = getItems().filter(it => it.id != 'add');
+		const valueSet = new Set(value);
+		const isActiveSelected = valueSet.has(active.id);
+		const isOverSelected = valueSet.has(over.id);
+
+		// Cross-section drags are a no-op
+		if (isActiveSelected !== isOverSelected) {
+			return;
+		};
+
+		// Reorder within "Selected" section — update value array only
+		if (isActiveSelected) {
+			onSortEndObjects(active, over);
+			return;
+		};
+
+		// Reorder within "All values" section — update global option order
+		const items = getItems().filter(it => (it.id != 'add') && !it.isSection && !it.isDiv);
 		const oldIndex = items.findIndex(it => it.id == active.id);
 		const newIndex = items.findIndex(it => it.id == over.id);
 		const newItems = arrayMove(items, oldIndex, newIndex);
@@ -536,11 +650,14 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 
 	const resize = (): void => {
 		const items = getItems();
-		const obj = $(nodeRef.current);
-		const offset = !isReadonly && !noFilter ? 36 : 8;
-		const height = Math.max(HEIGHT + offset, Math.min(360, items.length * HEIGHT + offset));
+		const obj = nodeRef.current;
+		const offset = !isReadonly && !noFilter ? 44 : 16;
+		const itemsHeight = items.reduce((res: number, current: any) => res + getRowHeight(current), 0);
+		const height = Math.max(HEIGHT + offset, Math.min(360, itemsHeight + offset));
 
-		obj.css({ height });
+		if (obj) {
+			U.Dom.css(obj, { height: `${height}px` });
+		};
 		position?.();
 	};
 
@@ -565,10 +682,9 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 		empty = translate('placeholderCellCommon');
 	};
 
-	const Item = (item: SelectItem): React.ReactElement | null => {
-		const sortable = useSortable({ id: item.id, disabled: !canSort || item.id == 'add' });
+	const Item = (item: SelectItem): ReactElement | null => {
+		const sortable = useSortable({ id: item.id, disabled: !canSort || (item.id == 'add') || item.isSection || item.isDiv });
 		const { attributes, listeners, setNodeRef, transform, transition, isDragging } = sortable;
-		const isSelected = value.includes(item.id);
 		const isAllowed = S.Block.isAllowed(item.restrictions, [ I.RestrictionObject.Details ]) && canEdit;
 
 		const style: any = {
@@ -591,7 +707,7 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 					onClick={e => onClick(e, item)}
 					onMouseEnter={e => onMouseEnter(e, item)}
 				>
-					<Icon className="plus" />
+					<Icon name="plus/menu" className="plus" />
 					<div className="name">{item.name}</div>
 				</div>
 			);
@@ -602,12 +718,17 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 			return <div className="sectionName" style={item.style}>{item.name}</div>;
 		};
 
+		if (item.isDiv) {
+			return (
+				<div className="separator" style={item.style}>
+					<div className="inner" />
+				</div>
+			);
+		};
+
 		// Regular item
 		const cn = [ 'item' ];
 
-		if (isSelected) {
-			cn.push('isSelected');
-		};
 		if (isReadonly) {
 			cn.push('isReadonly');
 		};
@@ -616,6 +737,16 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 		};
 		if (canSort) {
 			cn.push('withHandle');
+		};
+
+		let icon = null;
+		if (item.iconParam) {
+			icon = <Icon name={item.iconParam.name} />;
+		} else
+		if (item.icon) {
+			icon = <Icon className={item.icon} />;
+		} else {
+			icon = <IconObject object={item} />;
 		};
 
 		return (
@@ -630,13 +761,12 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 				{...(canSort ? listeners : {})}
 			>
 
-				{canSort && !isReadonly ? <Icon className="dnd" /> : ''}
+				{canSort && !isReadonly ? <Icon name="common/dnd" /> : ''}
 
 				<div className="clickable" onClick={e => onClick(e, item)}>
-					{!noSelect && isSelected ? <Icon className="chk" /> : ''}
 					{isObjectMode ? (
 						<>
-							<IconObject object={item} />
+							{icon}
 							<ObjectName object={item} />
 						</>
 					) : (
@@ -650,25 +780,20 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 
 				{canEdit && isAllowed ? (
 					<div className="buttons">
-						<Icon className="more" onClick={e => onEdit(e, item)} />
+						<Icon name="common/more" className="more" onClick={e => onEdit(e, item)} />
 					</div>
 				) : ''}
 			</div>
 		);
 	};
 
-	const DragOverlayContent = ({ item }: { item: SelectItem | undefined }): React.ReactElement | null => {
+	const DragOverlayContent = ({ item }: { item: SelectItem | undefined }): ReactElement | null => {
 		if (!item || item.id == 'add' || item.isSection) {
 			return null;
 		};
 
-		const isSelected = value.includes(item.id);
 		const isAllowed = S.Block.isAllowed(item.restrictions, [ I.RestrictionObject.Details ]) && canEdit;
 		const cn = [ 'item', 'isDragging' ];
-
-		if (isSelected) {
-			cn.push('isSelected');
-		};
 
 		return (
 			<div
@@ -676,9 +801,8 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 				className={cn.join(' ')}
 				style={{ height: HEIGHT }}
 			>
-				{canSort && !isReadonly ? <Icon className="dnd" /> : ''}
+				{canSort && !isReadonly ? <Icon name="common/dnd" /> : ''}
 				<div className="clickable">
-					{!noSelect ? <Icon className={isSelected ? 'chk' : 'chk empty'} /> : ''}
 					{isObjectMode ? (
 						<>
 							<IconObject object={item} />
@@ -694,7 +818,7 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 				</div>
 				{canEdit && isAllowed ? (
 					<div className="buttons">
-						<Icon className="more" />
+						<Icon name="common/more" className="more" />
 					</div>
 				) : ''}
 			</div>
@@ -717,16 +841,16 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 		);
 	};
 
-	const renderList = (): React.ReactElement => {
+	const renderList = (): ReactElement => {
 		if (!items.length) {
 			return <div className="item empty">{empty}</div>;
 		};
 
 		const list = (
 			<InfiniteLoader
-				rowCount={items.length}
-				loadMoreRows={() => {}}
-				isRowLoaded={() => true}
+				rowCount={(isObjectMode && hasMoreRef.current) ? items.length + 1 : items.length}
+				loadMoreRows={isObjectMode ? loadMoreRows : () => {}}
+				isRowLoaded={isObjectMode ? ({ index }) => !!items[index] : () => true}
 				threshold={LIMIT}
 			>
 				{({ onRowsRendered }) => (
@@ -738,7 +862,7 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 								height={height}
 								deferredMeasurmentCache={cache.current}
 								rowCount={items.length}
-								rowHeight={HEIGHT}
+								rowHeight={({ index }) => getRowHeight(items[index])}
 								rowRenderer={rowRenderer}
 								onRowsRendered={onRowsRendered}
 								overscanRowCount={10}
@@ -761,7 +885,7 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 					modifiers={[ restrictToVerticalAxis, restrictToFirstScrollableAncestor ]}
 				>
 					<SortableContext
-						items={items.map(item => item.id)}
+						items={items.filter(it => !it.isSection && !it.isDiv).map(item => item.id)}
 						strategy={verticalListSortingStrategy}
 					>
 						{list}
@@ -797,6 +921,7 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 		setIndex: (i: number) => n.current = i,
 		getFilterRef: () => filterRef.current,
 		getListRef: () => listRef.current,
+		setFilter,
 		onOver,
 		onClick,
 		onSortEnd,
@@ -806,9 +931,8 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 		<div id="utilOptionSelect" ref={nodeRef} className={cn.join(' ')}>
 			{!noFilter ? (
 				<Filter
-					className="outlined round"
 					ref={filterRef}
-					placeholderFocus={placeholder}
+					placeholder={placeholder}
 					value={filter}
 					onChange={onFilterChange}
 					focusOnMount={true}
@@ -823,6 +947,6 @@ const OptionSelect = observer(forwardRef<OptionSelectRefProps, Props>((props, re
 		</div>
 	);
 
-}));
+});
 
 export default OptionSelect;

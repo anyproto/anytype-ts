@@ -1,21 +1,26 @@
 import React, { forwardRef, useRef, useState, useEffect } from 'react';
-import { Frame, Title, Error, Pin } from 'Component';
-import { I, S, U, translate, keyboard } from 'Lib';
-import { observer } from 'mobx-react';
+import { Frame, Title, Error, Pin, Header } from 'Component';
+import * as I from 'Interface';
 
-const PageAuthPinCheck = observer(forwardRef<I.PageRef, I.PageComponent>(() => {
+const PageAuthPinCheck = forwardRef<I.PageRef, I.PageComponent>(() => {
 
 	const pinRef = useRef(null);
 	const { pin } = S.Common;
 	const [ error, setError ] = useState('');
 
+	const focusHandler = useRef(null);
+
 	const unbind = () => {
-		$(window).off('focus.pin');
+		if (focusHandler.current) {
+			U.Dom.removeEvent(window, 'focus', focusHandler.current);
+			focusHandler.current = null;
+		};
 	};
 
 	const rebind = () => {
 		unbind();
-		$(window).on('focus.pin', () => pinRef.current?.focus());
+		focusHandler.current = () => pinRef.current?.focus();
+		U.Dom.addEvent(window, 'focus', focusHandler.current);
 	};
 
 	const onError = () => {
@@ -23,20 +28,21 @@ const PageAuthPinCheck = observer(forwardRef<I.PageRef, I.PageComponent>(() => {
 		setError(translate('authPinCheckError'));
 	};
 
-	const onSuccess = () => {
-		const { account } = S.Auth;
-		const { redirect } = S.Common;
-
-		keyboard.setPinChecked(true);
-
-		if (account) {
-			redirect ? U.Router.go(redirect, {}) : U.Space.openDashboard();
-		} else {
-			U.Router.go('/auth/select', { replace: true });
-		};
-
-		S.Common.redirectSet('');
+	const onForgot = () => {
+		S.Popup.open('confirm', {
+			data: {
+				title: translate('authPinCheckForgotTitle'),
+				text: translate('authPinCheckForgotText'),
+				textConfirm: translate('commonLogout'),
+				onConfirm: () => {
+					S.Auth.logout(true, false);
+					U.Router.go('/auth/select', { replace: true });
+				},
+			},
+		});
 	};
+
+	const onSuccess = () => keyboard.onPinChecked();
 
 	useEffect(() => {
 		rebind();
@@ -44,18 +50,25 @@ const PageAuthPinCheck = observer(forwardRef<I.PageRef, I.PageComponent>(() => {
 	}, []);
 
 	return (
-		<Frame>
-			<Title text={translate('authPinCheckTitle')} />
-			<Pin 
-				ref={pinRef}
-				expectedPin={pin} 
-				onSuccess={onSuccess} 
-				onError={onError} 
-			/>
-			<Error text={error} />
-		</Frame>
+		<>
+			<Header component="authLogout" />
+			<Frame>
+				<Title text={translate('authPinCheckTitle')} />
+				<Pin 
+					ref={pinRef}
+					expectedPin={pin} 
+					onSuccess={onSuccess} 
+					onError={onError} 
+				/>
+				<Error text={error} />
+
+				<div className="buttons">
+					<div className="small" onClick={onForgot}>{translate('authPinCheckForgot')}</div>
+				</div>
+			</Frame>
+		</>
 	);
 
-}));
+});
 
 export default PageAuthPinCheck;

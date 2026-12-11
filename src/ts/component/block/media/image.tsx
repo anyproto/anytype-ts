@@ -1,10 +1,9 @@
-import React, { useRef, useImperativeHandle, forwardRef } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
-import { InputWithFile, Icon, Error } from 'Component';
-import { I, C, S, J, U, translate, focus, Action, keyboard, analytics } from 'Lib';
+import React, { useState, useRef, useEffect, useImperativeHandle, forwardRef } from 'react';
+import { MediaPlaceholder, Icon, Error, Loader, MediaState } from 'Component';
+import * as I from 'Interface';
+import { focus } from 'Lib/focus';
 
-const BlockImage = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref) => {
+const BlockImage = forwardRef<I.BlockRef, I.BlockComponent>((props, ref) => {
 
 	const { rootId, block, readonly, onKeyDown, onKeyUp } = props;
 	const { width } = block.fields || {};
@@ -12,84 +11,119 @@ const BlockImage = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref
 	const targetObjectId = block.getTargetObjectId();
 	const nodeRef = useRef(null);
 	const wrapRef = useRef(null);
+	const [ isLoaded, setIsLoaded ] = useState(false);
+	const [ hasError, setHasError ] = useState(false);
 
 	const handleKeyDown = (e: any) => {
-		if (onKeyDown) {
-			onKeyDown(e, '', [], { from: 0, to: 0 }, props);
-		};
+		onKeyDown?.(e, '', [], { from: 0, to: 0 }, props);
 	};
 
 	const handleKeyUp = (e: any) => {
-		if (onKeyUp) {
-			onKeyUp(e, '', [], { from: 0, to: 0 }, props);
-		};
+		onKeyUp?.(e, '', [], { from: 0, to: 0 }, props);
 	};
 
 	const handleFocus = () => {
 		focus.set(block.id, { from: 0, to: 0 });
 	};
 
-	const handleChangeUrl = (e: any, url: string) => {
-		Action.upload(I.FileType.Image, rootId, block.id, url, '');
+	const handlePlaceholderClick = (e: any) => {
+		e.stopPropagation();
+
+		S.Menu.open('blockMedia', {
+			element: `#block-${block.id}`,
+			data: {
+				rootId,
+				blockId: block.id,
+				type: I.FileType.Image,
+			},
+		});
 	};
 
-	const handleChangeFile = (e: any, path: string) => {
-		Action.upload(I.FileType.Image, rootId, block.id, '', path);
-	};
+	const mouseMoveHandler = useRef<((e: any) => void) | null>(null);
+	const mouseUpHandler = useRef<((e: any) => void) | null>(null);
 
 	const handleResizeStart = (e: any, checkMax: boolean) => {
 		e.preventDefault();
 		e.stopPropagation();
 
 		const selection = S.Common.getRef('selectionProvider');
-		const win = $(window);
-		const node = $(nodeRef.current);
 
-		focus.set(block.id, { from: 0, to: 0 });
 		selection?.hide();
 		keyboard.disableSelection(true);
-		node.addClass('isResizing');
+		U.Dom.addClass(nodeRef.current, 'isResizing');
 
-		win.off('mousemove.media mouseup.media');
-		win.on('mousemove.media', e => handleResize(e, checkMax));
-		win.on('mouseup.media', e => handleResizeEnd(e, checkMax));
+		if (mouseMoveHandler.current) {
+			U.Dom.removeEvent(window, 'mousemove', mouseMoveHandler.current);
+		};
+		if (mouseUpHandler.current) {
+			U.Dom.removeEvent(window, 'mouseup', mouseUpHandler.current);
+		};
+
+		mouseMoveHandler.current = e => handleResize(e, checkMax);
+		mouseUpHandler.current = e => handleResizeEnd(e, checkMax);
+		U.Dom.addEvents(window, [
+			['mousemove', mouseMoveHandler.current],
+			['mouseup', mouseUpHandler.current],
+		]);
 	};
 
 	const handleResize = (e: any, checkMax: boolean) => {
 		e.preventDefault();
 		e.stopPropagation();
 
-		const wrap = $(wrapRef.current);
-		if (!wrap.length) {
+		if (!wrapRef.current) {
 			return;
 		};
 
-		const rect = (wrap.get(0) as Element).getBoundingClientRect() as DOMRect;
+		const rect = U.Dom.getElementRect(wrapRef.current);
 		const w = U.Common.snapWidth(getWidth(checkMax, e.pageX - rect.x + 20));
 
-		wrap.css({ width: (w * 100) + '%' });
+		U.Dom.css(wrapRef.current, { width: (w * 100) + '%' });
 	};
 
 	const handleResizeEnd = (e: any, checkMax: boolean) => {
-		const wrap = $(wrapRef.current);
-		if (!wrap.length) {
+		if (!wrapRef.current) {
 			return;
 		};
 
-		const node = $(nodeRef.current);
-		const win = $(window);
-		const ox = wrap.offset().left;
+		const ox = wrapRef.current.getBoundingClientRect().left + window.scrollX;
 		const w = U.Common.snapWidth(getWidth(checkMax, e.pageX - ox + 20));
 
-		win.off('mousemove.media mouseup.media');
-		node.removeClass('isResizing');
+		if (mouseMoveHandler.current) {
+			U.Dom.removeEvent(window, 'mousemove', mouseMoveHandler.current);
+			mouseMoveHandler.current = null;
+		};
+		if (mouseUpHandler.current) {
+			U.Dom.removeEvent(window, 'mouseup', mouseUpHandler.current);
+			mouseUpHandler.current = null;
+		};
+
+		U.Dom.removeClass(nodeRef.current, 'isResizing');
 		keyboard.disableSelection(false);
 
 		C.BlockListSetFields(rootId, [ { blockId: block.id, fields: { width: w } } ]);
 	};
 
 	const handleError = () => {
-		$(wrapRef.current).addClass('brokenMedia');
+		setHasError(true);
+	};
+
+	// A backstop for a failure that never reached the handler: an image that is
+	// already complete with no intrinsic width has failed, whenever that happened.
+	// Without it the block sits behind its loader for good
+	const handleImageRef = (node: HTMLImageElement) => {
+		if (node && node.complete && !node.naturalWidth) {
+			setHasError(true);
+		};
+	};
+
+	// The file object stays reachable when its bytes do not: opening it is the only
+	// action that always works on a broken image, and its name, size and sync state
+	// are what explain the failure
+	const handleOpenObject = (e: any) => {
+		U.Object.openConfig(e, S.Detail.get(rootId, targetObjectId));
+
+		analytics.event('OpenAsObject', { type: block.type, params: { fileType: block.content.type } });
 	};
 
 	const handleClick = (e: any) => {
@@ -136,54 +170,96 @@ const BlockImage = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref
 		});
 	};
 
+	const isDownloading = S.Common.isDownloading(targetObjectId);
+
 	const handleDownload = () => {
-		Action.downloadFile(targetObjectId, analytics.route.block, block.isFileImage());
+		Action.downloadFile(targetObjectId, analytics.route.block);
 	};
 
 	const getWidth = (checkMax: boolean, v: number): number => {
-		const el = $(`#selectionTarget-${block.id}`);
+		const el = U.Dom.get(`selectionTarget-${block.id}`);
 		const width = Number(block.fields.width) || 1;
 
-		if (!el.length) {
+		if (!el) {
 			return width;
 		};
-		
-		const ew = el.width();
+
+		const ew = U.Dom.contentWidth(el);
 		const w = Math.min(ew, Math.max(ew / 12, checkMax ? width * ew : v));
 
 		return Math.min(1, Math.max(0, w / ew));
 	};
 
-	const object = S.Detail.get(rootId, targetObjectId, []);
+	const object = S.Detail.get(rootId, targetObjectId, [ 'widthInPixels', 'heightInPixels' ]);
 	const cn = [ 'focusable', `c${block.id}` ];
 	const css: any = {};
+	const wrapCss: any = {};
 
 	if (width) {
 		css.width = (width * 100) + '%';
 	};
 
+	if (object.widthInPixels && object.heightInPixels) {
+		wrapCss.aspectRatio = `${object.widthInPixels} / ${object.heightInPixels}`;
+		if (!width) {
+			wrapCss.width = object.widthInPixels;
+		};
+	} else
+	if (!isLoaded) {
+		wrapCss.height = 80;
+	};
+
+	const typeName = translate('blockNameImage');
+	const overlay = <MediaState object={object} rootId={rootId} typeName={typeName} />;
+
 	let element = null;
-	if (object.isDeleted) {
+
+	if (hasError && !object.isDeleted && (state == I.FileState.Done)) {
+		// On the file object's own page the block is the object: there is nothing left
+		// to open, and the page already carries its own download button
+		const isSelf = rootId == targetObjectId;
+		const brokenCss: any = { ...css, ...wrapCss };
+
+		// The 80px is the loader's placeholder height, and nothing is loading any more
+		delete brokenCss.height;
+
 		element = (
-			<div className="deleted">
-				<Icon className="ghost" />
-				<div className="name">{translate('commonDeletedObject')}</div>
+			<div ref={wrapRef} className="wrap brokenMedia" style={brokenCss}>
+				<div className="name" onClick={isSelf ? null : handleOpenObject}>{`\u{1F517} ${translate('blockImageBroken')}`}</div>
+				{isSelf ? '' : (isDownloading ? <Icon className="downloading" /> : <Icon name="common/download" className="download" onClick={handleDownload} />)}
+				{overlay}
 			</div>
 		);
+	} else
+	if (object.isArchived && (state == I.FileState.Done)) {
+		element = (
+			<div ref={wrapRef} className="wrap" style={{ ...css, ...wrapCss }}>
+				{!isLoaded ? <Loader type={I.LoaderType.Loader} /> : ''}
+				<img
+					ref={handleImageRef}
+					className="mediaImage"
+					src={S.Common.imageUrl(targetObjectId, I.ImageSize.Large)}
+					onDragStart={e => e.preventDefault()}
+					onLoad={() => setIsLoaded(true)}
+					onError={handleError}
+				/>
+				{overlay}
+			</div>
+		);
+	} else
+	if (object.isDeleted || object.isArchived) {
+		element = overlay;
 	} else {
 		switch (state) {
 			default: {
 				element = (
 					<>
 						{state == I.FileState.Error ? <Error text={translate('blockFileError')} /> : ''}
-						<InputWithFile 
-							block={block} 
-							icon="image" 
-							textFile={translate('blockImageUpload')} 
-							accept={J.Constant.fileExtension.image} 
-							onChangeUrl={handleChangeUrl} 
-							onChangeFile={handleChangeFile} 
-							readonly={readonly} 
+						<MediaPlaceholder
+							iconParam={{ name: 'menu/block/media/image' }}
+							text={translate('blockImageAdd')}
+							onClick={handlePlaceholderClick}
+							readonly={readonly}
 						/>
 					</>
 				);
@@ -192,22 +268,37 @@ const BlockImage = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref
 
 			case I.FileState.Done: {
 				element = (
-					<div ref={wrapRef} className="wrap" style={css}>
-						<img 
-							className="mediaImage" 
-							src={S.Common.imageUrl(targetObjectId, I.ImageSize.Large)} 
-							onDragStart={e => e.preventDefault()} 
-							onClick={handleClick} 
-							onError={handleError} 
+					<div ref={wrapRef} className="wrap" style={{ ...css, ...wrapCss }}>
+						{!isLoaded ? <Loader type={I.LoaderType.Loader} /> : ''}
+						<img
+							ref={handleImageRef}
+							className="mediaImage"
+							src={S.Common.imageUrl(targetObjectId, I.ImageSize.Large)}
+							onDragStart={e => e.preventDefault()}
+							onClick={handleClick}
+							onLoad={() => setIsLoaded(true)}
+							onError={handleError}
 						/>
-						<Icon className="download" onClick={handleDownload} />
-						<Icon className="resize" onMouseDown={e => handleResizeStart(e, false)} />
+						{isDownloading ? <Icon className="downloading" /> : <Icon name="common/download" className="download" onClick={handleDownload} />}
+						<Icon name="common/resize" className="resize" onMouseDown={e => handleResizeStart(e, false)} />
 					</div>
 				);
 				break;
 			};
 		};
 	};
+
+	const targetRef = useRef(targetObjectId);
+
+	// A new target means a new url, so let it try to load instead of staying broken.
+	// Only on an actual change: on mount this would discard an error that already
+	// landed during the commit
+	useEffect(() => {
+		if (targetRef.current != targetObjectId) {
+			targetRef.current = targetObjectId;
+			setHasError(false);
+		};
+	}, [ targetObjectId ]);
 
 	useImperativeHandle(ref, () => ({}));
 
@@ -223,6 +314,6 @@ const BlockImage = observer(forwardRef<I.BlockRef, I.BlockComponent>((props, ref
 			{element}
 		</div>
 	);
-}));
+});
 
 export default BlockImage;

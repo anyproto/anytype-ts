@@ -35,7 +35,11 @@
 		"https://*.redditstatic.com",
 		"https://*.redd.it",
 		"https://*.redditmedia.com",
-		"https://*.gstatic.com"
+		"https://*.gstatic.com",
+		"https://*.twimg.com",
+		"https://*.twitter.com",
+		"https://*.fbcdn.net",
+		"https://*.googleapis.com"
     ],
 
 	"media-src": [ 
@@ -69,7 +73,8 @@
 		"https://*.redditstatic.com",
 		"https://*.redd.it",
 		"https://*.redditmedia.com",
-		"https://*.gstatic.com"
+		"https://*.gstatic.com",
+		"https://*.googleapis.com"
 	],
 
 	"style-src": [ 
@@ -166,8 +171,8 @@
 		"https://*.onetrust.com",
 		"https://mirostatic.com",
 		"wss://miro.com",
-		"https://*.figma.com/",
-		"wss://*.figma.com/",
+		"https://*.figma.com",
+		"wss://*.figma.com",
 		"https://*.twitter.com",
 		"https://*.twimg.com",
 		"https://*.reddit.com",
@@ -197,11 +202,15 @@
 		"https://bandcamp.com",
 		"https://*.bcbits.com",
 		"https://*.google-analytics.com",
-		"http://*.openstreetmap.fr/"
+		"http://*.openstreetmap.fr",
+		"https://*.gstatic.com",
+		"https://*.jsdelivr.net",
+		"https://*.withgoogle.com"
 	],
 
 	"script-src-elem": [
 		"file://*",
+		"anytype-embed:",
 		"'unsafe-inline'",
 		"http://localhost:*",
 		"https://sentry.io",
@@ -251,8 +260,7 @@
 
 	"frame-src": [
 		"chrome-extension://react-developer-tools",
-		"file://*",
-		"http://localhost:*/embed/iframe.html",
+		"anytype-embed:",
 		"https://*.youtube.com",
 		"https://*.youtube-nocookie.com",
 		"https://*.spotify.com",

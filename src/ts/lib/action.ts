@@ -1,7 +1,13 @@
-import block from 'Component/block';
-import { I, C, S, U, J, focus, analytics, Renderer, Preview, Storage, translate, Mapper, keyboard, Relation, Survey } from 'Lib';
 
-const Diff = require('diff');
+
+import * as Diff from 'diff';
+import { reaction } from 'mobx';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
+import Download from 'Lib/download';
+import { focus } from 'Lib/focus';
+import { getExportResultStatus } from 'Lib/util/exportReport';
+import { aiAppsObject } from 'Lib/aiConnect/entry';
 
 class Action {
 
@@ -21,19 +27,12 @@ class Action {
 		};
 
 		const blocks = S.Block.getBlocks(rootId);
-		const object = S.Detail.get(rootId, rootId);
 
-		if (object.layout == I.ObjectLayout.Space) {
-			this.dbClearChat(object.chatId, J.Constant.blockId.chat);
-		};
-
+		// Chat message subscriptions are NOT torn down here: BlockChat owns its subscription
+		// lifecycle (refcounted retainSub/releaseSub + ChatUnsubscribe on unmount).
 		for (const block of blocks) {
 			if (block.isDataview()) {
 				this.dbClearBlock(rootId, block.id);
-			} else 
-			if (block.isChat()) {
-				this.dbClearChat(object.chatId, block.id);
-				this.dbClearChat(object.id, block.id);
 			};
 		};
 
@@ -89,22 +88,6 @@ class Action {
 		S.Detail.clear(subId);
 
 		U.Subscription.destroyList(groupIds.concat([ subId ]), true);
-	};
-
-	/**
-	 * Clears all data related to a chat block.
-	 * @param {string} chatId - The chat object ID.
-	 * @param {string} blockId - The block ID.
-	 */
-	dbClearChat (chatId: string, blockId: string) {	
-		if (!chatId || !blockId) {
-			return;
-		};
-
-		const subId = S.Record.getSubId(chatId, blockId);
-
-		C.ChatUnsubscribe(chatId, subId);
-		S.Chat.clear(subId);
 	};
 
 	/**
@@ -234,27 +217,34 @@ class Action {
 		const cb = () => Renderer.send('openUrl', url);
 		const allowedSchemes = J.Constant.allowedSchemes.concat(J.Constant.protocol);
 		const isAllowed = allowedSchemes.includes(scheme);
-		const isDangerous = [ 
-			'javascript', 
-			'data', 
-			'ws', 
-			'wss', 
-			'chrome', 
-			'about', 
-			'ssh', 
+		// Always confirmed, never remembered. Local files, single letter schemes (Windows drive paths), network shares and OS handlers reach local code
+		const isDangerous = [
+			'javascript',
+			'data',
+			'ws',
+			'wss',
+			'chrome',
+			'about',
+			'ssh',
 			'blob',
-			'ms-msdt',
 			'search-ms',
-			'ms-officecmd',
-		].includes(scheme);
+			'file',
+			'smb',
+			'afp',
+			'nfs',
+			'shell',
+			'vbscript',
+			'jar',
+		].includes(scheme) || (scheme.length == 1) || scheme.startsWith('ms-');
 		const storageKey = isDangerous ? '' : 'openUrl';
 
 		if (isDangerous || (!Storage.get(storageKey) && !isAllowed)) {
 			S.Popup.open('confirm', {
 				data: {
-					icon: 'confirm',
+					iconParam: { name: 'popup/header/confirm', color: 'orange' },
 					title: translate('popupConfirmOpenExternalLinkTitle'),
-					text: U.String.sprintf(translate('popupConfirmOpenExternalLinkText'), U.String.shorten(url, 120)),
+					// Shown as text with both ends visible, the url is untrusted and its end names the file
+					text: U.String.sprintf(translate('popupConfirmOpenExternalLinkText'), U.String.htmlSpecialChars(U.String.shortMask(url, 80, 40))),
 					textConfirm: translate('commonYes'),
 					storageKey,
 					onConfirm: cb,
@@ -276,33 +266,33 @@ class Action {
 	};
 
 	/**
-	 * Opens a file by ID and route, downloading it if necessary.
-	 * @param {string} id - The file ID.
+	 * Fetches a file over the gateway and hands it to the system.
+	 *
+	 * What the system can view is opened from a temporary copy that keeps the
+	 * same path on every open, so opening the same file twice moves no bytes and
+	 * leaves no duplicate. Anything else is revealed in the file manager, and
+	 * lands in the download folder, where the user can find it again.
+	 * @param {any} object - The file object.
 	 * @param {string} route - The route context for analytics.
 	 */
 	openFile (object: any, route: string) {
-		if (object._empty_) {
+		if (object._empty_ || S.Common.isDownloading(object.id)) {
 			return;
 		};
 
 		const ext = String(object.fileExt || '').toLowerCase();
 		const cb = () => {
-			C.FileDownload(object.id, U.Common.getElectron().tmpPath(), (message: any) => {
-				if (message.path) {
-					this.openPath(message.path);
-					analytics.event('OpenMedia', { route });
-				};
-			});
+			Download.open(object, route);
 		};
-		const isDangerous = !ext || [ 
-			'exe', 'bat', 'cmd', 'com', 'cpl', 'scr', 'msi', 'msp', 'pif', 'reg', 'vbs', 'vbe', 'ws', 'wsf', 'wsh', 'ps1', 'jar', 
+		const isDangerous = !ext || [
+			'exe', 'bat', 'cmd', 'com', 'cpl', 'scr', 'msi', 'msp', 'pif', 'reg', 'vbs', 'vbe', 'ws', 'wsf', 'wsh', 'ps1', 'jar',
 			'app', 'action', 'command', 'csh', 'osx', 'scpt', 'workflow', 'bin', 'ksh', 'out', 'run', 'sh', 'docm', 'xlsm', 'pptm',
 		].includes(ext);
 
 		if (isDangerous) {
 			S.Popup.open('confirm', {
 				data: {
-					icon: 'confirm',
+					iconParam: { name: 'popup/header/confirm', color: 'orange' },
 					title: translate('popupConfirmOpenExternalFileTitle'),
 					text: U.String.sprintf(translate('popupConfirmOpenExternalFileText'), U.Object.name(object)),
 					textConfirm: translate('commonYes'),
@@ -318,18 +308,25 @@ class Action {
 	 * Downloads a file by ID and route, optionally as an image.
 	 * @param {string} id - The file ID.
 	 * @param {string} route - The route context for analytics.
-	 * @param {boolean} isImage - Whether to treat the file as an image.
 	 */
-	downloadFile (id: string, route: string, isImage: boolean) {
-		if (!id) {
+	downloadFile (id: string, route: string) {
+		this.downloadFiles([ { id } ], route);
+	};
+
+	/**
+	 * Downloads multiple files into a single chosen directory using one dialog.
+	 * @param {{ id: string }[]} files - The files to download.
+	 * @param {string} route - The route context for analytics.
+	 */
+	downloadFiles (files: { id: string }[], route: string) {
+		files = (files || []).filter(it => it.id && !S.Common.isDownloading(it.id));
+
+		if (!files.length) {
 			return;
 		};
-		
-		const url = isImage ? S.Common.imageUrl(id, 0) : S.Common.fileUrl(id);
 
 		this.openDirectoryDialog({ buttonLabel: translate('commonDownload') }, paths => {
-			Renderer.send('download', url, { directory: paths[0] });
-			analytics.event('DownloadMedia', { route });
+			Download.start(files, paths[0], route);
 		});
 	};
 
@@ -416,8 +413,10 @@ class Action {
 				title: U.String.sprintf(translate('popupConfirmDeleteWarningTitle'), count, U.Common.plural(count, translate('pluralObject'))),
 				text: translate('popupConfirmDeleteWarningText'),
 				textConfirm: translate('commonDelete'),
-				onConfirm: () => { 
-					C.ObjectListDelete(ids); 
+				onConfirm: () => {
+					// Callers refresh their lists from this callback, so it has to run once the
+					// delete has landed rather than once it has merely been sent.
+					C.ObjectListDelete(ids, () => callBack?.());
 
 					const isPopup = keyboard.isPopup();
 					const match = keyboard.getMatch();
@@ -426,11 +425,17 @@ class Action {
 						if (isPopup) {
 							S.Popup.close('page');
 						} else {
-							U.Space.openDashboard();
+							const history = U.Router.history;
+							const prev = history.entries[history.index - 1];
+
+							if (prev) {
+								history.goBack();
+							} else {
+								U.Space.openDashboard();
+							};
 						};
 					};
 
-					callBack?.();
 					analytics.event('RemoveCompletely', { count, route });
 				},
 				onCancel: callBack,
@@ -443,14 +448,23 @@ class Action {
 	 * @param {string[]} ids - The object IDs to archive.
 	 * @param {string} route - The route context for analytics.
 	 * @param {function} [callBack] - Optional callback after archiving.
+	 * @param {boolean} [skipCascade] - When true, archives exactly the given ids without
+	 * cascading (no file auto-archive, no orphan detection). Used by the orphan-confirmation
+	 * popup so confirming the user-chosen ids does not re-trigger orphan detection.
 	 */
-	archive (ids: string[], route: string, callBack?: () => void) {
-		C.ObjectListSetIsArchived(ids, true, (message: any) => {
+	archive (ids: string[], route: string, callBack?: () => void, skipCascade?: boolean) {
+		C.ObjectListSetIsArchived(ids, true, skipCascade, (message: any) => {
 			if (message.error.code) {
 				return;
 			};
 
-			Preview.toastShow({ action: I.ToastAction.Archive, ids });
+			ids.forEach(id => {
+				S.Detail.update(id, { id, details: { isArchived: true } }, false);
+			});
+
+			// Fold any orphans the backend reported into this toast rather than letting the
+			// dispatcher's standalone Cleanup toast be overwritten by this one.
+			Preview.toastShow({ action: I.ToastAction.Archive, ids, cleanupIds: message.cleanupIds || [] });
 			analytics.event('MoveToBin', { route, count: ids.length });
 			callBack?.();
 		});
@@ -464,10 +478,9 @@ class Action {
 		};
 
 		ids.forEach((id) => {
-			const object = S.Detail.get(rootId, id);
-
-			if (U.Object.isTypeLayout(object.layout)){
-				types.push(object);
+			const type = S.Record.getTypeById(id);
+			if (type) {
+				types.push(type);
 			};
 		});
 
@@ -509,10 +522,14 @@ class Action {
 	restore (ids: string[], route: string, callBack?: () => void) {
 		ids = ids || [];
 
-		C.ObjectListSetIsArchived(ids, false, (message: any) => {
+		C.ObjectListSetIsArchived(ids, false, false, (message: any) => {
 			if (message.error.code) {
 				return;
 			};
+
+			ids.forEach(id => {
+				S.Detail.update(id, { id, details: { isArchived: false } }, false);
+			});
 
 			Preview.toastShow({ action: I.ToastAction.Restore, ids });
 			callBack?.();
@@ -521,13 +538,14 @@ class Action {
 	};
 
 	/**
-	 * Imports objects into the current space from selected files.
+	 * Imports objects into the given space from selected files.
+	 * @param {string} spaceId - The space receiving the import.
 	 * @param {I.ImportType} type - The import type.
 	 * @param {string[]} extensions - Allowed file extensions.
 	 * @param {any} [options] - Additional import options.
 	 * @param {function} [callBack] - Optional callback after import.
 	 */
-	import (type: I.ImportType, extensions: string[], options?: any, callBack?: (message: any) => void) {
+	import (spaceId: string, type: I.ImportType, extensions: string[], options?: any, callBack?: (message: any) => void) {
 		const fileOptions: any = { 
 			properties: [ 'openFile', 'multiSelections' ],
 			filters: [
@@ -547,10 +565,10 @@ class Action {
 				return;
 			};
 
-			analytics.event('ClickImportFile', { type });
+			analytics.event('ClickImportFile', { type, ...U.Data.getImportAiAnalytics(type) });
 			Preview.toastShow({ text: translate('toastImportStart') });
 
-			C.ObjectImport(S.Common.space, Object.assign(options || {}, { paths }), [], true, type, I.ImportMode.IgnoreErrors, false, false, false, false, (message: any) => {
+			C.ObjectImport(spaceId, Object.assign(options || {}, { paths, aiParams: U.Data.getImportAiParams() }), [], true, type, I.ImportMode.IgnoreErrors, false, false, false, false, (message: any) => {
 				if (!message.error.code) {
 					callBack?.(message);
 				};
@@ -574,11 +592,26 @@ class Action {
 			onSelectPath?.();
 
 			C.ObjectListExport(spaceId, paths[0], ids, type, zip, nested, files, archived, json, (message: any) => {
-				if (message.error.code) {
+				const status = getExportResultStatus(message.report, message.error.code);
+				if (status != 'Success') {
+					S.Popup.open('exportResult', {
+						data: {
+							report: message.report,
+							error: message.error,
+							path: message.path && !message.error.code ? paths[0] : '',
+							spaceId,
+							exportType: type,
+						},
+					});
+				};
+
+				if (message.error.code || [ 'Failed', 'Canceled' ].includes(status)) {
 					return;
 				};
 
-				this.openPath(paths[0]);
+				if (status == 'Success') {
+					this.openPath(paths[0]);
+				};
 				analytics.event('Export', { type, middleTime: message.middleTime, route });
 
 				callBack?.(message);
@@ -591,8 +624,9 @@ class Action {
 	 * @param {string} rootId - The root object ID.
 	 * @param {string[]} ids - The block IDs to copy or cut.
 	 * @param {I.ClipboardMode} mode - Whether to copy or cut.
+	 * @param {Map<string, I.TextRange>} ranges - Per-block partial text ranges (cross-block text selection); the middleware applies them to the first and last block of the request.
 	 */
-	copyBlocks (rootId: string, ids: string[], mode: I.ClipboardMode) {
+	copyBlocks (rootId: string, ids: string[], mode: I.ClipboardMode, ranges?: Map<string, I.TextRange>) {
 		const root = S.Block.getLeaf(rootId, rootId);
 		if (!root) {
 			return;
@@ -604,7 +638,7 @@ class Action {
 			return;
 		};
 
-		const range = U.Common.objectCopy(focus.state.range);
+		const range = ranges ? { from: 0, to: 0 } : U.Common.objectCopy(focus.state.range);
 		const isCut = mode == I.ClipboardMode.Cut;
 		const cmd = isCut ? 'BlockCut' : 'BlockCopy';
 		const tree = S.Block.wrapTree(rootId, rootId);
@@ -634,7 +668,7 @@ class Action {
 			return it;
 		}).filter(it => it);
 
-		if (isCut && (blocks.length > 1)) {
+		if (isCut && !ranges && (blocks.length > 1)) {
 			next = S.Block.getNextBlock(rootId, blocks[0].id, -1, it => it.isFocusable());
 		};
 
@@ -642,7 +676,20 @@ class Action {
 			return;
 		};
 
-		C[cmd](rootId, blocks, range, (message: any) => {
+		// The middleware applies rangeFirst/rangeLast positionally to the first/last block of the request
+		let rangeFirst = range;
+		let rangeLast = null;
+
+		if (ranges && blocks.length) {
+			rangeFirst = ranges.get(blocks[0].id) || { from: 0, to: 0 };
+			rangeLast = ranges.get(blocks[blocks.length - 1].id) || { from: 0, to: 0 };
+		};
+
+		C[cmd](rootId, blocks, rangeFirst, rangeLast, (message: any) => {
+			if (message.error.code) {
+				return;
+			};
+
 			U.Common.clipboardCopy({
 				text: message.textSlot,
 				html: message.htmlSlot,
@@ -655,14 +702,35 @@ class Action {
 			if (isCut) {
 				S.Menu.closeAll([ 'blockContext', 'blockAction' ]);
 
-				if (next) {
-					const l = next.getLength();
-					focus.set(next.id, { from: l, to: l });
+				if (ranges) {
+					// Partially cut edge blocks keep the unselected part of their text: collapse the caret there
+					const first = blocks[0];
+					const last = blocks[blocks.length - 1];
+
+					if (first.isText() && rangeFirst.from > 0) {
+						focus.set(first.id, { from: rangeFirst.from, to: rangeFirst.from });
+					} else
+					if (last.isText() && rangeLast && (rangeLast.to > 0) && (rangeLast.to < last.getLength())) {
+						focus.set(last.id, { from: 0, to: 0 });
+					} else {
+						const prev = S.Block.getNextBlock(rootId, first.id, -1, it => it.isFocusable());
+						if (prev) {
+							const l = prev.getLength();
+							focus.set(prev.id, { from: l, to: l });
+						};
+					};
+
+					focus.apply();
 				} else {
-					focus.set(focused, { from: range.from, to: range.from });
+					if (next) {
+						const l = next.getLength();
+						focus.set(next.id, { from: l, to: l });
+					} else {
+						focus.set(focused, { from: range.from, to: range.from });
+					};
+
+					focus.apply();
 				};
-				
-				focus.apply();
 			};
 		});
 
@@ -670,13 +738,174 @@ class Action {
 	};
 
 	/**
-	 * Creates a new space with the given UX type and route.
-	 * @param {I.SpaceUxType} uxType - The UX type for the new space.
-	 * @param {string} route - The route context for analytics.
+	 * Copies or cuts the current cross-block text selection to the clipboard.
+	 * @param {string} rootId - The root object ID.
+	 * @param {I.ClipboardMode} mode - Whether to copy or cut.
 	 */
-	createSpace (uxType: I.SpaceUxType, route: string) {
+	copyTextSelection (rootId: string, mode: I.ClipboardMode) {
+		const selection = S.Common.getRef('selectionProvider');
+		const textSel = selection?.getTextSelection();
+
+		if (!textSel) {
+			return;
+		};
+
+		const ids = selection.getTextSelectionIds();
+		if (!ids.length) {
+			return;
+		};
+
+		const ranges = new Map([
+			[ textSel.from.id, textSel.from.range ],
+			[ textSel.to.id, textSel.to.range ],
+		]);
+
+		this.copyBlocks(rootId, ids, mode, ranges);
+
+		if (mode == I.ClipboardMode.Cut) {
+			selection.clear();
+		};
+	};
+
+	/**
+	 * Opens the space creation popup with the selected create type.
+	 * @param {I.SpaceCreateType} type - The selected create type (Personal, Group, Join, Import).
+	 * @param {string} route - The route context for analytics.
+	 * @param {I.SpaceCreateOptions} [options] - Intent the space is created for, and a callback receiving its ID.
+	 */
+	createSpace (type: I.SpaceCreateType, route: string, options?: I.SpaceCreateOptions) {
+		if (type == I.SpaceCreateType.Import) {
+			this.createSpaceFromImport(route, options);
+			return;
+		};
+
+		if (type == I.SpaceCreateType.Group) {
+			const mySharedSpaces = U.Space.getMySharedSpacesList();
+			const { sharedSpacesLimit } = U.Space.getProfile();
+
+			if (sharedSpacesLimit && (mySharedSpaces.length >= sharedSpacesLimit)) {
+				S.Popup.open('confirm', {
+					data: {
+						iconParam: { name: 'popup/header/warning', color: 'grey' },
+						title: translate('popupConfirmSharedSpaceLimitTitle'),
+						text: U.String.sprintf(translate('popupConfirmSharedSpaceLimitText'), sharedSpacesLimit),
+						textConfirm: translate('popupConfirmSharedSpaceLimitButton'),
+						canCancel: false,
+						onConfirm: () => this.openSettings('membership', ''),
+					},
+				});
+				analytics.event('ScreenHitShareSpaceLimit');
+				return;
+			};
+		};
+
+		const { intent, onCreate } = options || {};
+
 		S.Popup.closeAll(null, () => {
-			S.Popup.open('spaceCreate', { data: { uxType, route } });
+			S.Popup.open('spaceCreate', { data: { type, route, intent, onCreate } });
+		});
+	};
+
+	/**
+	 * Creates a private space from an Anytype export or an authored Any-Block bundle.
+	 * The bundle is imported as a new space, so the middleware applies the name, icon,
+	 * homepage and widgets the bundle declares; the file name is only a placeholder.
+	 * The space opens once the import finishes, and is removed again when nothing could be imported.
+	 * @param {string} route - The route context for analytics.
+	 * @param {I.SpaceCreateOptions} [options] - Callback receiving the new space ID once it is filled.
+	 */
+	createSpaceFromImport (route: string, options?: I.SpaceCreateOptions) {
+		const electron = U.Common.getElectron();
+		const type = I.ImportType.Protobuf;
+		const fileOptions: any = {
+			properties: [ 'openFile' ],
+			filters: [
+				{ name: 'Filtered extensions', extensions: J.Constant.fileExtension.import[type] },
+			],
+		};
+
+		// An unpacked bundle is a folder, which only the macOS dialog picks alongside files
+		if (U.Common.isPlatformMac()) {
+			fileOptions.properties.push('openDirectory');
+		};
+
+		analytics.event('ClickImport', { type, route });
+
+		electron.showOpenDialog(fileOptions).then((result: any) => {
+			const path = result?.filePaths?.[0];
+			if (!path) {
+				return;
+			};
+
+			const onError = (text: string) => {
+				S.Popup.open('confirm', {
+					data: {
+						iconParam: { name: 'popup/header/error', color: 'orange' },
+						title: translate('commonError'),
+						text,
+						canCancel: false,
+					},
+				});
+			};
+
+			const details = {
+				name: String(electron.fileName?.(path) || '').replace(/\.(zip|pb|json)$/i, ''),
+				iconOption: U.Common.rand(1, J.Constant.count.icon),
+				spaceAccessType: I.SpaceAccessType.Private,
+				homepage: I.HomePredefinedId.Widget,
+			};
+
+			analytics.event('ClickImportFile', { type, route });
+			S.Popup.closeAll();
+			Preview.toastShow({ text: translate('toastImportStart') });
+
+			C.WorkspaceCreate(details, I.Usecase.None, (message: any) => {
+				if (message.error.code) {
+					onError(message.error.description);
+					return;
+				};
+
+				const spaceId = message.objectId;
+
+				analytics.event('CreateSpace', { usecase: I.Usecase.None, middleTime: message.middleTime, route, type: I.SpaceCreateType.Import });
+
+				// The request only starts the import; its outcome arrives as the Import notification
+				// for this space, sent once when the import finishes
+				const dispose = reaction(
+					() => S.Notification.list.find(it => (it.type == I.NotificationType.Import) && (it.payload?.spaceId == spaceId)),
+					(item) => {
+						if (!item) {
+							return;
+						};
+
+						dispose();
+
+						const { errorCode } = item.payload;
+						const { PB_NOT_ANYBLOCK_FORMAT, FILE_IMPORT_NO_OBJECTS_IN_ZIP_ARCHIVE, FILE_IMPORT_NO_OBJECTS_IN_DIRECTORY } = J.Error.Code.Import;
+
+						if (!errorCode) {
+							options?.onCreate?.(spaceId);
+							U.Space.openImportTarget(spaceId);
+							return;
+						};
+
+						// Nothing was imported, so the space made for this file alone would only be
+						// left empty under the file name. The notification itself explains the error.
+						// Partial imports keep their space: what made it in stays with the user.
+						if ([ PB_NOT_ANYBLOCK_FORMAT, FILE_IMPORT_NO_OBJECTS_IN_ZIP_ARCHIVE, FILE_IMPORT_NO_OBJECTS_IN_DIRECTORY ].includes(errorCode)) {
+							C.SpaceDelete(spaceId);
+						};
+					},
+				);
+
+				C.ObjectImport(spaceId, { paths: [ path ], noCollection: true }, [], true, type, I.ImportMode.IgnoreErrors, false, false, false, true, (message: any) => {
+					if (message.error.code) {
+						dispose();
+						C.SpaceDelete(spaceId);
+						onError(message.error.description);
+					};
+				});
+			});
 		});
 	};
 
@@ -714,7 +943,7 @@ class Action {
 
 		S.Popup.open('confirm', {
 			data: {
-				icon: 'confirm',
+				iconParam: { name: 'popup/header/confirm', color: 'orange' },
 				title,
 				text,
 				textConfirm: confirm,
@@ -791,6 +1020,10 @@ class Action {
 	 * @param {string} [route] - The route context for analytics.
 	 */
 	createWidgetFromObject (rootId: string, objectId: string, targetId: string, position: I.BlockPosition, route?: string) {
+		this.createWidgetFromObjectIn(S.Block.widgets, rootId, objectId, targetId, position, route);
+	};
+
+	createWidgetFromObjectIn (contextId: string, rootId: string, objectId: string, targetId: string, position: I.BlockPosition, route?: string) {
 		const object = S.Detail.get(rootId, objectId);
 
 		let layout = I.WidgetLayout.Link;
@@ -798,7 +1031,7 @@ class Action {
 		if (object && !object._empty_) {
 			if (U.Object.isInFileOrSystemLayouts(object.layout) || U.Object.isDateLayout(object.layout)) {
 				layout = I.WidgetLayout.Link;
-			} else 
+			} else
 			if (U.Object.isInSetLayouts(object.layout)) {
 				layout = I.WidgetLayout.View;
 			} else
@@ -808,12 +1041,12 @@ class Action {
 		};
 
 		const limit = Number(U.Menu.getWidgetLimitOptions(layout)[0]?.id) || 0;
-		const newBlock = { 
+		const newBlock = {
 			type: I.BlockType.Link,
 			content: { targetBlockId: objectId },
 		};
 
-		C.BlockCreateWidget(S.Block.widgets, targetId, newBlock, position, layout, limit, (message: any) => {
+		C.BlockCreateWidget(contextId, targetId, newBlock, position, layout, limit, () => {
 			analytics.createWidget(layout, route);
 		});
 	};
@@ -883,19 +1116,118 @@ class Action {
 		};
 	};
 
-	membershipUpgrade (event?: any) {
-		const product = S.Membership.data?.getTopProduct();
-		if (!product) {
+	togglePersonalWidgetsForObject (objectId: string, route?: string) {
+		const personalId = U.Object.getPersonalWidgetsId();
+		const list = S.Block.getWidgetsForTargetIn(objectId, personalId);
+
+		if (list.length) {
+			C.BlockListDelete(personalId, list.map(it => it.id));
+		} else {
+			this.createWidgetFromObjectIn(personalId, personalId, objectId, '', I.BlockPosition.InnerFirst, route);
+		};
+	};
+
+	savePendingMembers (spaceId: string, identities: string[]) {
+		const existing = Storage.getSpaceKey('pendingMembers', false, spaceId) || [];
+		const merged = [ ...new Set([ ...existing, ...identities ]) ];
+
+		Storage.setSpaceKey('pendingMembers', merged, false, spaceId);
+	};
+
+	getPendingMembers (spaceId: string): string[] {
+		return Storage.getSpaceKey('pendingMembers', false, spaceId) || [];
+	};
+
+	processPendingMembers (retryCount: number = 0) {
+		const spaceData = Storage.getSpace(false);
+		const entries: { spaceId: string; identities: string[] }[] = [];
+
+		for (const spaceId in spaceData) {
+			const identities = spaceData[spaceId]?.pendingMembers;
+
+			if (identities?.length) {
+				entries.push({ spaceId, identities });
+				Storage.deleteSpaceKey('pendingMembers', false, spaceId);
+			};
+		};
+
+		if (!entries.length) {
 			return;
 		};
 
+		const { writersLimit } = U.Space.getTierLimits();
+		const maxRetries = 5;
+		const failed: { spaceId: string; identities: string[] }[] = [];
+
+		let processed = 0;
+		const total = entries.length;
+
+		const onProcessed = () => {
+			processed++;
+
+			if (processed < total) {
+				return;
+			};
+
+			if (failed.length && (retryCount < maxRetries)) {
+				failed.forEach(it => this.savePendingMembers(it.spaceId, it.identities));
+
+				const delay = Math.min(5000 * Math.pow(2, retryCount), 30000);
+
+				window.setTimeout(() => this.processPendingMembers(retryCount + 1), delay);
+			};
+		};
+
+		entries.forEach(({ spaceId, identities }) => {
+			C.SpaceMakeShareable(spaceId, (message: any) => {
+				if (message.error.code) {
+					failed.push({ spaceId, identities });
+					onProcessed();
+					return;
+				};
+
+				C.SpaceInviteGenerate(spaceId, I.InviteType.WithApprove, I.ParticipantPermissions.Reader, false, (message) => {
+					if (message.error.code) {
+						failed.push({ spaceId, identities });
+						onProcessed();
+						return;
+					};
+
+					const writerIdentities = identities.slice(0, writersLimit);
+					const readerIdentities = identities.slice(writersLimit);
+
+					if (writerIdentities.length) {
+						C.SpaceParticipantsAddList(spaceId, writerIdentities, I.ParticipantPermissions.Writer);
+					};
+
+					if (readerIdentities.length) {
+						C.SpaceParticipantsAddList(spaceId, readerIdentities, I.ParticipantPermissions.Reader);
+					};
+
+					analytics.event('AddMember', { count: identities.length });
+					onProcessed();
+				});
+			});
+		});
+	};
+
+	membershipUpgrade (event?: any) {
+		const product = S.Membership.data?.getTopProduct();
+
+		// Unknown status: the membership page loads it and shows what is known
+		if (!S.Membership.isStatusKnown) {
+			this.openSettings('membership', '');
+		} else
+		if (!product) {
+			return;
+		} else
 		if (!product.isUpgradeable) {
 			S.Popup.open('confirm', {
 				data: {
 					title: translate('popupConfirmMembershipUpgradeTitle'),
 					text: translate('popupConfirmMembershipUpgradeText'),
 					textConfirm: translate('popupConfirmMembershipUpgradeButton'),
-					onConfirm: () => keyboard.onMembershipUpgradeViaEmail(),
+					onConfirm: () => this.openSettings('membership', ''),
 					canCancel: false
 				}
 			});
@@ -912,8 +1244,9 @@ class Action {
 	 * Opens a confirmation popup to revoke a space invite link.
 	 * @param {string} spaceId - The space ID.
 	 * @param {function} [callBack] - Optional callback after revocation.
+	 * @param {function} [onCancel] - Optional callback when the confirmation is dismissed.
 	 */
-	inviteRevoke (spaceId: string, callBack?: () => void) {
+	inviteRevoke (spaceId: string, callBack?: () => void, onCancel?: () => void) {
 		S.Popup.open('confirm', {
 			data: {
 				title: translate('popupConfirmRevokeLinkTitle'),
@@ -921,12 +1254,15 @@ class Action {
 				textConfirm: translate('popupConfirmRevokeLinkConfirm'),
 				colorConfirm: 'red',
 				noCloseOnConfirm: true,
+				onCancel,
 				onConfirm: () => {
 					C.SpaceInviteRevoke(spaceId, (message: any) => {
 						if (message.error.code) {
 							S.Popup.updateData('confirm', { error: message.error.description });
 							return;
 						};
+
+						S.Common.inviteClear(spaceId);
 
 						Preview.toastShow({ text: translate('toastInviteRevoke') });
 						S.Popup.close('confirm');
@@ -938,6 +1274,95 @@ class Action {
 		});
 
 		analytics.event('ScreenRevokeShareLink');
+	};
+
+	/**
+	 * Revokes the current invite and generates a new one of the same kind, held by the owner.
+	 *
+	 * This is the only way out of an invite that is shared within the space: its cid and key are
+	 * already in the workspace's change history, which every member has synced, so removing them
+	 * today takes nothing back. It costs the old link — everyone holding it loses access,
+	 * including the people the owner meant to invite.
+	 *
+	 * @param {string} spaceId - The space ID.
+	 * @param {function} [callBack] - Optional callback after the new invite is generated.
+	 */
+	inviteReset (spaceId: string, callBack?: () => void) {
+		const invite = S.Common.inviteGet(spaceId);
+
+		if (!invite) {
+			return;
+		};
+
+		const { inviteType, permissions } = invite;
+
+		S.Popup.open('confirm', {
+			data: {
+				iconParam: { name: 'popup/header/warning', color: 'red' },
+				title: translate('popupConfirmInviteResetTitle'),
+				text: translate('popupConfirmInviteResetText'),
+				textConfirm: translate('popupConfirmInviteResetConfirm'),
+				colorConfirm: 'red',
+				noCloseOnConfirm: true,
+				onConfirm: () => {
+					C.SpaceInviteRevoke(spaceId, (message: any) => {
+						if (message.error.code) {
+							S.Popup.updateData('confirm', { error: message.error.description });
+							return;
+						};
+
+						S.Common.inviteClear(spaceId);
+
+						C.SpaceInviteGenerate(spaceId, inviteType, permissions, false, (message: any) => {
+							if (message.error.code) {
+								S.Popup.updateData('confirm', { error: message.error.description });
+								return;
+							};
+
+							S.Common.inviteSet(spaceId, {
+								cid: message.inviteCid,
+								key: message.inviteKey,
+								inviteType: message.inviteType,
+								permissions: message.permissions,
+								heldByOwner: true,
+							});
+
+							Preview.toastShow({ text: translate('toastInviteGenerate') });
+							S.Popup.close('confirm');
+							analytics.event('ResetShareLink');
+							callBack?.();
+						});
+					});
+				},
+			},
+		});
+
+		analytics.event('ScreenResetShareLink');
+	};
+
+	/**
+	 * Opens a confirmation popup to remove an active member from a space.
+	 * Reused by the Members settings screen and the participant menu.
+	 * @param {string} spaceId - The space ID.
+	 * @param {any} item - The participant object ({ identity }).
+	 * @param {function} [callBack] - Optional callback invoked after removal is dispatched.
+	 */
+	memberRemove (spaceId: string, item: any, callBack?: () => void) {
+		S.Popup.open('confirm', {
+			data: {
+				iconParam: { name: 'popup/header/error', color: 'red' },
+				title: translate('popupConfirmMemberRemoveTitle'),
+				text: translate('popupConfirmMemberRemoveText'),
+				textConfirm: translate('commonRemove'),
+				colorConfirm: 'red',
+				onConfirm: () => {
+					C.SpaceParticipantRemove(spaceId, [ item.identity ]);
+
+					analytics.event('RemoveSpaceMember');
+					callBack?.();
+				},
+			},
+		});
 	};
 
 	/**
@@ -1003,7 +1428,7 @@ class Action {
 				S.Popup.open('confirm', {
 					onClose: callBack,
 					data: {
-						icon: 'warning',
+						iconParam: { name: 'popup/header/warning', color: 'orange' },
 						title: translate('popupConfirmDiskSpaceTitle'),
 						text: translate('popupConfirmDiskSpaceText'),
 						textConfirm: translate('commonOkay'),
@@ -1081,9 +1506,19 @@ class Action {
 		this.openSettings('spaceShare', route);
 	};
 
+	/**
+	 * Settings ▸ AI apps (§5.8). Once the page loaded it opens the popup for the target: `connection` (a record
+	 * id) → its Manage, `app` (a catalog id) → the card's sheet; then drops the target from the route.
+	 * @param {Object} [target] - What to open: a connection id, or else a catalog id.
+	 * @param {string} [route] - The analytics route of AiConnectOpen.
+	 */
+	openAiApps (target?: { app?: string; connection?: string }, route?: string) {
+		U.Object.openRoute(aiAppsObject(target, route));
+	};
+
 	setChatNotificationMode (spaceId: string, ids: string[], mode: I.NotificationMode, route: string, callBack?: (message: any) => void) {
 		C.PushNotificationSetForceModeIds(spaceId, ids, mode, callBack);
-		analytics.event('ChangeMessageNotificationState', { type: mode, uxType: I.SpaceUxType.Data, route });
+		analytics.event('ChangeMessageNotificationState', { type: mode, spaceType: I.SpaceType.Data, route });
 	};
 
 	/**
@@ -1121,7 +1556,7 @@ class Action {
 			S.Popup.replace('membershipFinalization', 'confirm', {
 				onClose: () => callBack?.(),
 				data: {
-					icon: 'emoji',
+					iconParam: { name: 'popup/header/emoji', width: 232, height: 52 },
 					title,
 					text: translate('popupConfirmMembershipSurveyText'),
 					colorConfirm: 'accent',
@@ -1138,6 +1573,84 @@ class Action {
 				route,
 				onSuccess: showSurveyPopup,
 			},
+		});
+	};
+
+	openSpaceTab (spaceId: string, spaceType: I.SpaceType, analyticsRoute?: string) {
+		Renderer.send('openTab', { spaceId, spaceType }, { setActive: false });
+		analytics.event('AddTab', { route: analyticsRoute, spaceType });
+	};
+
+	/**
+	 * Resolves the localized message for an unsafe vault location, adapting to network mode.
+	 * @param {any} check - Result of U.Common.checkVaultPath.
+	 * @param {boolean} isLocalOnly - Whether the account/config is local-only.
+	 */
+	vaultLocationWarningText (check: any, isLocalOnly: boolean): string {
+		const provider = check.provider || translate('vaultLocationWarningGeneric');
+		const key = isLocalOnly ? 'vaultLocationWarningTextLocal' : 'vaultLocationWarningTextNetwork';
+
+		return U.String.sprintf(translate(key), provider);
+	};
+
+	/**
+	 * Opens the explanation popup for an unsafe vault location.
+	 * @param {any} [check] - Result of U.Common.checkVaultPath; if omitted, checks the current data path.
+	 * @param {any} [param] - { isLocalOnly?, route?, onConfirm?, onCancel? }.
+	 */
+	vaultLocationWarning (check?: any, param?: any) {
+		check = check || U.Common.checkVaultPath('');
+		if (!check || !check.unsafe) {
+			return;
+		};
+
+		param = param || {};
+
+		// Post-login the account network is authoritative; pre-login (no account) use the selected network mode.
+		// U.Data.isLocalNetwork() returns true when there is no account, so it can't be used alone.
+		const isLocalOnly = (undefined !== param.isLocalOnly) ? param.isLocalOnly :
+			(S.Auth.account ? U.Data.isLocalNetwork() : (S.Auth.networkConfig.mode == I.NetworkMode.Local));
+
+		analytics.event('ScreenVaultLocationWarning', { type: check.kind, route: param.route });
+
+		S.Popup.open('confirm', {
+			className: 'vaultLocationWarning',
+			data: {
+				iconParam: { name: 'popup/header/warning', color: isLocalOnly ? 'red' : 'orange' },
+				title: translate('vaultLocationWarningTitle'),
+				text: this.vaultLocationWarningText(check, isLocalOnly),
+				textConfirm: translate('commonOk'),
+				colorConfirm: 'blank',
+				canCancel: false,
+				onConfirm: param.onConfirm,
+				onCancel: param.onCancel,
+			},
+		});
+	};
+
+	/**
+	 * One-time-per-location startup check. Shows the popup once, remembers the acknowledged path.
+	 * Re-warns if the user later moves data to a different unsafe location.
+	 */
+	vaultLocationWarningOnStart () {
+		// A Windows drive letter other than the system one is only known to be a mapped network drive once its
+		// drive lookup lands: wait for it (bounded, never rejects)
+		U.Common.checkVaultPathReady('').then(check => {
+			if (!check || !check.unsafe) {
+				return;
+			};
+
+			const ack = () => Storage.set('vaultLocationWarned', check.path);
+
+			if (Storage.get('vaultLocationWarned') == check.path) {
+				return;
+			};
+
+			this.vaultLocationWarning(check, {
+				route: analytics.route.app,
+				onConfirm: ack,
+				onCancel: ack,
+			});
 		});
 	};
 

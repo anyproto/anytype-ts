@@ -1,9 +1,9 @@
 import React, { forwardRef, useState, useRef, useEffect, KeyboardEvent } from 'react';
-import { observer } from 'mobx-react';
 import { Title, Label, Button, Icon, Select, Switch, Error } from 'Component';
-import { I, S, U, J, translate, keyboard, Action } from 'Lib';
+import * as I from 'Interface';
+import Back from '../back';
 
-const PageMainSettingsImportCsv = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, ref) => {
+const PageMainSettingsImportCsv = forwardRef<I.PageRef, I.PageSettingsComponent>((props, ref) => {
 
 	const { storageGet, storageSet } = props;
 	const [ error, setError ] = useState('');
@@ -70,11 +70,13 @@ const PageMainSettingsImportCsv = observer(forwardRef<I.PageRef, I.PageSettingsC
 	};
 
 	const onImport = () => {
-		Action.import(I.ImportType.Csv, J.Constant.fileExtension.import[I.ImportType.Csv], data, (message: any) => {
+		const targetId = U.Space.getImportTargetId();
+
+		Action.import(targetId, I.ImportType.Csv, J.Constant.fileExtension.import[I.ImportType.Csv], data, (message: any) => {
 			if (message.error.code) {
 				setError(message.error.description);
 			} else {
-				U.Space.openDashboard();
+				U.Space.openImportTarget(targetId);
 			};
 		});
 	};
@@ -113,8 +115,9 @@ const PageMainSettingsImportCsv = observer(forwardRef<I.PageRef, I.PageSettingsC
 
 	return (
 		<div>
-			<Icon className="logo" />
+			<Icon name="import/csv" className="logo" size={56} />
 			<Title text={translate('popupSettingsImportCsvTitle')} />
+			<Back page="importIndex" />
 			<Label text={translate('popupSettingsImportCsvText')} />
 
 			<div className="actionItems">
@@ -172,13 +175,13 @@ const PageMainSettingsImportCsv = observer(forwardRef<I.PageRef, I.PageSettingsC
 			</div>
 			
 			<div className="buttons">
-				<Button className="c36" text={translate('popupSettingsImportData')} onClick={onImport} />
+				<Button size={36} text={translate('popupSettingsImportData')} onClick={onImport} />
 			</div>
 
 			<Error text={error} />
 		</div>
 	);
 
-}));
+});
 
 export default PageMainSettingsImportCsv;

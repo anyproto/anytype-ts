@@ -1,55 +1,86 @@
-import React, { forwardRef, useRef, useEffect, useState, DragEvent } from 'react';
+import React, { forwardRef, useRef, useEffect, useLayoutEffect, useState, useCallback, DragEvent } from 'react';
 import raf from 'raf';
-import { observer } from 'mobx-react';
+import { reaction } from 'mobx';
 import { motion, AnimatePresence } from 'motion/react';
-import { Button, Icon, Widget, IconObject, ObjectName, Sync } from 'Component';
-import { I, C, M, S, U, J, keyboard, analytics, translate, scrollOnMove, Storage, Dataview, sidebar } from 'Lib';
+import { Button, Icon, Widget, WidgetHome, ObjectName, Label, SpaceName, Sync } from 'Component';
+import { I, C, M, S, U, J, keyboard, analytics, translate, scrollOnMove, Storage, Dataview, sidebar, Action } from 'Lib';
+import WidgetTreeSection from 'Component/widget/tree/section';
 
-const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props, ref) => {
+const SidebarPageWidget = forwardRef<{}, I.SidebarPageComponent>((props, ref) => {
 
 	const [ previewId, setPreviewId ] = useState('');
+	const [ , setDummy ] = useState(0);
+	const forceUpdate = () => setDummy(v => v + 1);
 	const { widgets } = S.Block;
 	const childrenIdsWidget = S.Block.getChildrenIds(widgets, widgets);
 	const lengthWidget = childrenIdsWidget.length;
 	const { sidebarDirection, isPopup, getId } = props;
-	const { space, widgetSections, recentEditMode } = S.Common;
+	const { space, widgetSections, recentEditMode, sidebarView } = S.Common;
+	const isLinksView = sidebarView == I.SidebarView.Links;
 	const cnb = [ 'body' ];
 	const spaceview = U.Space.getSpaceview();
 	const canWrite = U.Space.canMyParticipantWrite();
+	const canModerate = U.Space.canMyParticipantModerate();
+	const home = U.Space.getHomeObject();
+
+	// When the homepage is also pinned, the pinned widget carries the home icon instead.
+	const isHomePinned = !!home && (S.Block.getWidgetsForTarget(home.id).length > 0);
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const dropTargetIdRef = useRef<string>('');
 	const positionRef = useRef<I.BlockPosition>(null);
 	const isDraggingRef = useRef<boolean>(false);
 	const frameRef = useRef<number>(0);
+	const dragEndHandlerRef = useRef<(() => void) | null>(null);
+	const syntheticBlockCacheRef = useRef<Map<string, I.Block>>(new Map());
+
+	if (isLinksView) {
+		cnb.push('isLinksView');
+	};
 
 	let content = null;
 	let head = null;
 
 	const getSections = () => {
-		const widgets = getWidgets(I.WidgetSection.Pin);
 		const types = U.Data.getWidgetTypes();
 		const sections = U.Menu.widgetSections();
-		const { total } = S.Record.getMeta(J.Constant.subId.archived, '');
+		const pinned = U.Data.getWidgetObjects(widgets, false);
+		const personal = U.Data.getWidgetObjects(U.Object.getPersonalWidgetsId(), false);
+		const recent = S.Record.getRecords(U.Subscription.getRecentSubId());
+		const { total } = S.Record.getMeta(U.Subscription.spaceSubId(J.Constant.subId.archived), '');
 		const ret = [] as I.WidgetSection[];
 
-		if (!spaceview.isChat && !spaceview.isOneToOne) {
+		if (!spaceview.isOneToOne) {
 			const chats = U.Data.getWidgetChats();
 			if (chats.length) {
 				ret.push(I.WidgetSection.Unread);
 			};
 		};
 
-		if (widgets.length) {
+		// The standalone home widget is the section's content when nothing is pinned,
+		// so it has to keep the section alive on its own.
+		if (pinned.length || (home && !isHomePinned)) {
 			ret.push(I.WidgetSection.Pin);
 		};
 
-		ret.push(I.WidgetSection.RecentEdit);
+		if (personal.length) {
+			ret.push(I.WidgetSection.MyFavorites);
+		};
+
+		if (recent.length) {
+			ret.push(I.WidgetSection.RecentEdit);
+		};
+
+		// Listed once the space has something created inside another object (see U.Data.checkTreeSection)
+		if (S.Common.hasTreeSection) {
+			ret.push(I.WidgetSection.Tree);
+		};
 
 		if (types.length) {
 			ret.push(I.WidgetSection.Type);
 		};
 
-		if (total > 0) {
+		// Orphans live outside the Bin, so the widget has to appear for them too.
+		if ((total > 0) || S.Common.hasCleanupSuggestions) {
 			ret.push(I.WidgetSection.Bin);
 		};
 
@@ -62,10 +93,12 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 	};
 
 	const initScroll = () => {
-		const body = $(bodyRef.current);
+		const body = bodyRef.current;
 		const top = Storage.getScroll('sidebarWidget', '', isPopup);
 
-		body.scrollTop(top);
+		if (body) {
+			body.scrollTop = top;
+		};
 	};
 
 	const onDragStart = (e: DragEvent, block: I.Block): void => {
@@ -89,21 +122,32 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 		};
 
 		const selection = S.Common.getRef('selectionProvider');
-		const win = $(window);
-		const body = $(bodyRef.current);
-		const obj = body.find(`#widget-${block.id}`);
-		const clone = $('<div />').addClass('widget isClone').css({ 
-			zIndex: 10000, 
+		const body = bodyRef.current;
+
+		if (!body) {
+			return;
+		};
+
+		const obj = U.Dom.select(`#widget-${U.Common.esc(block.id)}`, body);
+		const clone = document.createElement('div');
+
+		clone.className = 'widget isClone';
+		U.Dom.css(clone, { 
+			zIndex: '10000', 
 			position: 'fixed', 
-			left: -10000, 
-			top: -10000,
-			width: obj.outerWidth(),
+			left: '-10000px', 
+			top: '-10000px', 
+			width: `${obj?.offsetWidth ?? 0}px`,
 		});
 
-		clone.append(obj.find('.head').clone());
-		body.append(clone);
+		const headEl = obj ? U.Dom.select('.head', obj) : null;
+		if (headEl) {
+			clone.appendChild(headEl.cloneNode(true));
+		};
+
+		body.appendChild(clone);
 		selection?.clear();
-		$('body').addClass('isDragging');
+		U.Dom.addClass(document.body, 'isDragging');
 
 		keyboard.disableCommonDrop(true);
 		keyboard.disableSelection(true);
@@ -111,13 +155,22 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 
 		isDraggingRef.current = true;
 
-		e.dataTransfer.setDragImage(clone.get(0), 0, 0);
+		e.dataTransfer.setDragImage(clone, 0, 0);
 		e.dataTransfer.setData('text', JSON.stringify({ blockId: block.id, section: block.content.section }));
 
-		win.off('dragend.widget').on('dragend.widget', () => {
+		if (dragEndHandlerRef.current) {
+			U.Dom.removeEvent(window, 'dragend', dragEndHandlerRef.current);
+		};
+
+		const dragEndHandler = () => {
 			onDragEnd();
-			win.off('dragend.widget');
-		});
+			if (dragEndHandlerRef.current) {
+				U.Dom.removeEvent(window, 'dragend', dragEndHandlerRef.current);
+				dragEndHandlerRef.current = null;
+			};
+		};
+		dragEndHandlerRef.current = dragEndHandler;
+		U.Dom.addEvent(window, 'dragend', dragEndHandler);
 
 		scrollOnMove.onMouseDown({ container: body, speed: 300, step: 1 });
 	};
@@ -126,14 +179,14 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 		scrollOnMove.onMouseMove(e.clientX, e.clientY);
 	};
 
-	const onDragOver = (e: React.DragEvent, block: I.Block) => {
+	const onDragOver = (e: DragEvent, block: I.Block) => {
 		if (!isDraggingRef.current) {
 			return;
 		};
 
 		e.preventDefault();
 
-		const target = $(e.currentTarget);
+		const target = e.currentTarget as HTMLElement;
 		const y = e.pageY;
 
 		raf.cancel(frameRef.current);
@@ -141,8 +194,9 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 			clear();
 			dropTargetIdRef.current = block.id;
 
-			const { top } = target.offset();
-			const height = target.height();
+			const rect = target.getBoundingClientRect();
+			const top = rect.top + window.scrollY;
+			const height = U.Dom.contentHeight(target);
 			const child = getChild(block.id);
 
 			positionRef.current = y <= top + height / 2 ? I.BlockPosition.Top : I.BlockPosition.Bottom;
@@ -154,11 +208,26 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 				};
 			};
 
-			target.addClass([ 'isOver', (positionRef.current == I.BlockPosition.Top ? 'top' : 'bottom') ].join(' '));
+			U.Dom.addClass(target, `isOver ${positionRef.current == I.BlockPosition.Top ? 'top' : 'bottom'}`);
 		});
 	};
 
-	const onDrop = (e: React.DragEvent): void => {
+	/*
+	 * Stable identities for the drag handlers passed to each <Widget>. The handlers
+	 * themselves are recreated every render; without these wrappers a re-render of
+	 * this page (e.g. chat counters churning on a reaction toggle) would hand every
+	 * widget new function props, breaking their observer/memo and re-rendering
+	 * unrelated widgets like "Last edited". The ref always points at the latest
+	 * handler, so behavior is unchanged.
+	 */
+	const dragHandlersRef = useRef({ onDragStart, onDragOver, onDrag });
+	dragHandlersRef.current = { onDragStart, onDragOver, onDrag };
+
+	const onDragStartStable = useCallback((e: DragEvent, block: I.Block) => dragHandlersRef.current.onDragStart(e, block), []);
+	const onDragOverStable = useCallback((e: DragEvent, block: I.Block) => dragHandlersRef.current.onDragOver(e, block), []);
+	const onDragStable = useCallback((e: DragEvent, block: I.Block) => dragHandlersRef.current.onDrag(e, block), []);
+
+	const onDrop = (e: DragEvent): void => {
 		if (!isDraggingRef.current) {
 			return;
 		};
@@ -197,16 +266,17 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 		isDraggingRef.current = false;
 		clear();
 
-		$('body').removeClass('isDragging');
+		U.Dom.removeClass(document.body, 'isDragging');
 	};
 
 	const onScroll = () => {
-		const body = $(bodyRef.current);
-		const top = body.scrollTop();
+		const top = bodyRef.current?.scrollTop ?? 0;
 
 		if (!previewId) {
 			Storage.setScroll('sidebarWidget', '', top, isPopup);
 		};
+
+		U.Dom.toggleClass(U.Dom.get(getId()), 'isScrolled', top > 0);
 	};
 
 	const onTypeCreate = () => {
@@ -251,7 +321,8 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 			return;
 		};
 
-		const sort: any = view.sorts.length ? view.sorts[0] : {};
+		const sorts = Dataview.getFilteredSorts(view.sorts);
+		const sort: any = sorts.length ? sorts[0] : {};
 
 		let relationKey = sort.relationKey;
 		let type = sort.type;
@@ -329,38 +400,58 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 	};
 
 	const isSectionClosed = (id: I.WidgetSection) => {
+		if ([ I.WidgetSection.Pin, I.WidgetSection.Bin ].includes(id)) {
+			return false;
+		};
+
 		return widgetSections.find(it => it.id == id)?.isClosed;
 	};
 
 	const initToggle = (id: I.WidgetSection) => {
-		const body = $(bodyRef.current);
-		const section = body.find(`#section-${id}`);
-		const list = section.find('> .items');
+		const body = bodyRef.current;
+		if (!body) {
+			return;
+		};
+
+		const section = U.Dom.select(`#section-${U.Common.esc(id)}`, body);
+		if (!section) {
+			return;
+		};
+
+		const list = U.Dom.select(':scope > .items', section);
 		const isClosed = isSectionClosed(id);
 
-		section.toggleClass('isOpen', !isClosed);
-		list.toggleClass('isOpen', !isClosed).css({ 
-			height: (isClosed ? 0 : 'auto'),
-			overflow: (isClosed ? 'hidden' : 'visible'),
-		});
+		U.Dom.toggleClass(section, 'isOpen', !isClosed);
+		if (list) {
+			U.Dom.toggleClass(list, 'isOpen', !isClosed);
+			U.Dom.css(list, { height: isClosed ? '0' : 'auto', overflow: isClosed ? 'hidden' : 'visible' });
+		};
 	};
 
 	const onToggle = (id: I.WidgetSection) => {
-		const body = $(bodyRef.current);
-		const element = body.find(`#section-${id}`);
-		const list = element.find('> .items');
+		const body = bodyRef.current;
+		if (!body) {
+			return;
+		};
+
+		const element = U.Dom.select(`#section-${U.Common.esc(id)}`, body);
+		if (!element) {
+			return;
+		};
+
+		const list = U.Dom.select(':scope > .items', element);
 		const sections = U.Common.objectCopy(widgetSections);
 		const idx = sections.findIndex(it => it.id == id);
 		const isClosed = sections[idx].isClosed;
 
 		sections[idx].isClosed = !isClosed;
-		element.toggleClass('isOpen', isClosed);
+		U.Dom.toggleClass(element, 'isOpen', isClosed);
 
 		if (isClosed) {
 			S.Common.widgetSectionsSet(sections);
-			U.Common.toggle(list, 200, false);
+			U.Dom.toggle(list, 200, false);
 		} else {
-			U.Common.toggle(list, 200, true, () => {
+			U.Dom.toggle(list, 200, true, () => {
 				S.Common.widgetSectionsSet(sections);
 			});
 		};
@@ -369,7 +460,7 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 	const onSync = () => {
 		S.Menu.closeAllForced(null, () => {
 			S.Menu.open('syncStatus', {
-				element: '#headerSync',
+				element: `#${getId()} #headerSync`,
 				offsetY: 4,
 				classNameWrap: 'fixed fromSidebar',
 				subIds: J.Menu.syncStatus,
@@ -377,40 +468,12 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 		});
 	};
 
-	const onRecentlyOpen = () => {
-		S.Menu.open('searchObject', {
-			className: 'single fixed widthValue',
-			classNameWrap: 'fromSidebar',
-			element: '#button-recently-open',
-			data: {
-				limit: 15,
-				noFilter: true,
-				noInfiniteLoading: true,
-				label: translate('widgetRecentOpen'),
-				withPlural: true,
-				filters: [
-					{ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: U.Object.getSystemLayouts().filter(it => !U.Object.isTypeLayout(it)).concat(I.ObjectLayout.Participant) },
-					{ relationKey: 'type.uniqueKey', condition: I.FilterCondition.NotIn, value: [ J.Constant.typeKey.template ] },
-					{ relationKey: 'lastOpenedDate', condition: I.FilterCondition.Greater, value: 0 },
-				],
-				sorts: [
-					{ relationKey: 'lastOpenedDate', type: I.SortType.Desc },
-				],
-				onSelect: (el: any) => {
-					U.Object.openConfig(null, el);
-				},
-			}
-		});
-
-		analytics.event('ClickRecentlyOpen');
-	};
-
 	const onSectionContext = (sectionId: I.WidgetSection) => {
 		if (sectionId == I.WidgetSection.Unread) {
 			return;
 		};
 
-		const section = `#${getId()} #section-${sectionId}`;
+		const section = `#${getId()} #section-${U.Common.esc(sectionId)}`;
 		const wrap = `${section} .nameWrap`;
 		const element = `${section} .buttons`;
 
@@ -418,16 +481,23 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 			element,
 			className: 'fixed',
 			classNameWrap: 'fromSidebar',
-			onOpen: () => $(wrap).addClass('active'),
-			onClose: () => $(wrap).removeClass('active'),
+			onOpen: () => {
+				const el = U.Dom.select(wrap);
+				U.Dom.addClass(el, 'active');
+			},
+			onClose: () => {
+				const el = U.Dom.select(wrap);
+				U.Dom.removeClass(el, 'active');
+			},
 		});
 	};
 
 	const clear = () => {
-		const body = $(bodyRef.current);
-
-		body.find('.widget.isOver').removeClass('isOver top bottom');
-		body.find('.widget.isClone').remove();
+		const body = bodyRef.current;
+		if (body) {
+			U.Dom.selectAll('.widget.isOver', body).forEach(el => U.Dom.removeClass(el, 'isOver top bottom'));
+			U.Dom.selectAll('.widget.isClone', body).forEach(el => el.remove());
+		};
 
 		dropTargetIdRef.current = '';
 		positionRef.current = null;
@@ -435,27 +505,87 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 		raf.cancel(frameRef.current);
 	};
 
+	/*
+	 * System sections (Unread/Type/RecentEdit/Bin/personalWidgets/pinned-links) have
+	 * no stored widget block, so one is synthesized. Cache by id so the <Widget>
+	 * `block` prop keeps a stable reference across re-renders — otherwise the child
+	 * observer/memo always breaks and the widget re-renders on every parent render
+	 * (e.g. chat-counter churn). Cleared on space change.
+	 */
+	const getSyntheticWidgetBlock = (id: string): I.Block => {
+		const cache = syntheticBlockCacheRef.current;
+
+		if (!cache.has(id)) {
+			cache.set(id, new M.Block({
+				id,
+				type: I.BlockType.Widget,
+				content: { layout: I.WidgetLayout.Object },
+			}));
+		};
+
+		return cache.get(id);
+	};
+
 	const getWidgets = (sectionId: I.WidgetSection) => {
+		if ((sectionId == I.WidgetSection.Pin) && isLinksView) {
+			return [
+				getSyntheticWidgetBlock([ space, J.Constant.widgetId.pinned ].join('-')),
+			];
+		};
+
 		let blocks = [];
 
 		switch (sectionId) {
 			case I.WidgetSection.Unread:
 			case I.WidgetSection.Type:
 			case I.WidgetSection.RecentEdit:
+			case I.WidgetSection.Tree:
 			case I.WidgetSection.Bin: {
-
 				const idMap = {
 					[I.WidgetSection.Unread]: J.Constant.widgetId.unread,
 					[I.WidgetSection.Type]: J.Constant.widgetId.type,
 					[I.WidgetSection.RecentEdit]: J.Constant.widgetId.recentEdit,
+					[I.WidgetSection.Tree]: J.Constant.widgetId.tree,
 					[I.WidgetSection.Bin]: J.Constant.widgetId.bin,
 				};
 
-				blocks.push(new M.Block({ 
-					id: [ space, idMap[sectionId] ].join('-'), 
-					type: I.BlockType.Widget, 
-					content: { layout: I.WidgetLayout.Object } 
-				}));
+				blocks.push(getSyntheticWidgetBlock([ space, idMap[sectionId] ].join('-')));
+				break;
+			};
+
+			case I.WidgetSection.MyFavorites: {
+				const ws = widgetSections.find(it => it.id == I.WidgetSection.MyFavorites);
+
+				if ((ws?.view == 'widgets') && !isLinksView) {
+					const personalRootId = U.Object.getPersonalWidgetsId();
+					blocks = S.Block.getChildren(personalRootId, personalRootId, (block: I.Block) => {
+						if (!block.isWidget()) {
+							return false;
+						};
+
+						const innerIds = S.Block.getChildrenIds(personalRootId, block.id);
+						if (!innerIds.length) {
+							return false;
+						};
+
+						const inner = S.Block.getLeaf(personalRootId, innerIds[0]);
+						const targetId = inner?.getTargetObjectId();
+						if (!targetId) {
+							return false;
+						};
+
+						// Allow not-yet-loaded objects (_empty_) so the section doesn't vanish on cold render,
+						// but hide ones that have resolved as archived or deleted.
+						const object = S.Detail.get(personalRootId, targetId);
+						if (object && !object._empty_ && (object.isArchived || object.isDeleted)) {
+							return false;
+						};
+
+						return true;
+					});
+				} else {
+					blocks.push(getSyntheticWidgetBlock([ space, J.Constant.widgetId.personalWidgets ].join('-')));
+				};
 				break;
 			};
 
@@ -517,13 +647,42 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 		let object = null;
 		if (U.Menu.isSystemWidget(id)) {
 			object = U.Menu.getSystemWidgets().find(it => it.id == id);
-		} else 
+		} else
 		if (block.content.section == I.WidgetSection.Type) {
-			object = S.Detail.get(J.Constant.subId.type, id);
+			object = S.Detail.get(U.Subscription.spaceSubId(J.Constant.subId.type), id);
 		} else {
 			object = S.Detail.get(widgets, id);
 		};
 		return object;
+	};
+
+	/*
+	 * Returns a getObject callback with a stable identity per (widget block, isFavorites),
+	 * so passing it to <Widget> doesn't break the child's observer/memo on unrelated
+	 * re-renders. getObjectRef always points at the latest helper; the cached closures
+	 * only capture stable values, so behavior is unchanged.
+	 */
+	const getObjectRef = useRef(getObject);
+	getObjectRef.current = getObject;
+	const getObjectCacheRef = useRef<Map<string, (id: string) => any>>(new Map());
+
+	const getWidgetGetObject = (block: I.Block, isFav: boolean, favRootId: string) => {
+		const key = `${block.id}:${isFav ? 1 : 0}`;
+		const cache = getObjectCacheRef.current;
+
+		if (!cache.has(key)) {
+			cache.set(key, (id: string) => {
+				if (isFav) {
+					if (U.Menu.isSystemWidget(id)) {
+						return U.Menu.getSystemWidgets().find(it => it.id == id);
+					};
+					return S.Detail.get(favRootId, id);
+				};
+				return getObjectRef.current(block, id);
+			});
+		};
+
+		return cache.get(key);
 	};
 
 	if (previewId) {
@@ -536,17 +695,18 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 			const param = U.Data.widgetContentParam(object, block);
 			const hasMenu = [ I.WidgetLayout.View, I.WidgetLayout.List, I.WidgetLayout.Compact ].includes(param.layout);
 
-			let icon = null;
 			let buttons = null;
+			let menu = null;
 
-			if (object.isSystem) {
-				icon = <Icon className={object.icon} />;
-			} else {
-				icon = <IconObject object={object} size={20} iconSize={20} canEdit={false} />;
+			if (hasMenu) {
+				menu = <Icon id="button-widget-more" name="common/more" className="more" withBackground={true} onClick={onMore} />;
+			};
+
+			if (!object.isSystem) {
 				buttons = (
 					<>
-						<Icon className="expand withBackground" onClick={onExpand} />
-						{hasMenu ? <Icon id="button-widget-more" className="more withBackground" onClick={onMore} /> : ''}
+						<Icon name="common/expand" className="expand" withBackground={true} onClick={onExpand} />
+						{menu}
 					</>
 				);
 			};
@@ -554,7 +714,7 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 			head = (
 				<>
 					<div className="side left">
-						<Icon className="back withBackground" onClick={e => {
+						<Icon name="common/back" className="back" withBackground={true} onClick={e => {
 							e.stopPropagation();
 
 							setPreviewId('');
@@ -563,7 +723,6 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 					</div>
 
 					<div className="side center">
-						{icon}
 						<ObjectName object={object} withPlural={true} />
 					</div>
 
@@ -586,45 +745,57 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 			);
 		};
 	} else {
-		const spaceBlock = new M.Block({ id: J.Constant.widgetId.space, type: I.BlockType.Widget, content: { layout: I.WidgetLayout.Space } });
 		const sections = getSections();
+		const members = U.Space.getParticipantsList([ I.ParticipantStatus.Active ]);
+		const hasMembers = members.length > 1;
+		const showMembers = !spaceview.isOneToOne && !spaceview.isPersonal && (hasMembers || canModerate);
 
 		head = (
 			<>
 				<div className="side left">
 					<Icon
-						className="vaultToggle withBackground"
-						onClick={() => sidebar.leftPanelToggle()}
-						tooltipParam={{
-							text: translate('commonVault'),
-							typeY: I.MenuDirection.Bottom,
-						}}
+						id="button-widget-panel-toggle"
+						name="widget/vaultToggle"
+						className="vaultToggle"
+						withBackground={true}
+						onClick={() => sidebar.leftPanelToggle(true, true)}
+						tooltipParam={{ text: translate('commonToggleSidebar'), typeY: I.MenuDirection.Bottom }}
 					/>
-					<Icon 
-						className="widgetPanel withBackground" 
-						onClick={() => sidebar.leftPanelSubPageToggle('widget')}
-						tooltipParam={{ 
-							text: translate('commonWidgets'), 
-							caption: keyboard.getCaption('widget'), 
+					<Icon
+						name="header/widget"
+						withBackground={true}
+						onClick={() => sidebar.leftPanelSubPageToggle('widget', true, true)}
+						tooltipParam={{
+							text: translate('commonWidgets'),
+							caption: keyboard.getCaption('widget'),
 							typeY: I.MenuDirection.Bottom,
 						}}
 					/>
 				</div>
 				<div className="side right">
-					<Sync id="headerSync" onClick={onSync} />
-
-					<Icon 
-						id="button-recently-open"
-						className="clock withBackground"
-						onClick={onRecentlyOpen}
-						tooltipParam={{ 
-							text: translate('widgetRecentOpen'), 
-							typeY: I.MenuDirection.Bottom,
-						}}
+					{showMembers ? (
+						<Icon
+							id="button-widget-members"
+							name={hasMembers ? 'widget/member' : 'header/invite'}
+							withBackground={true}
+							inner={hasMembers ? <Label className="cnt" text={String(members.length)} /> : null}
+							onClick={() => Action.openSpaceShare(analytics.route.widget)}
+							tooltipParam={{
+								text: translate(hasMembers ? 'commonMembers' : 'commonInviteMembers'),
+								typeY: I.MenuDirection.Bottom,
+							}}
+						/>
+					) : ''}
+					<Sync
+						id="headerSync"
+						onClick={onSync}
+						tooltipParam={{ typeY: I.MenuDirection.Bottom }}
 					/>
 				</div>
 			</>
 		);
+
+		const spaceBlock = new M.Block({ id: J.Constant.widgetId.space, type: I.BlockType.Widget, content: { layout: I.WidgetLayout.Space } });
 
 		content = (
 			<div className="content">
@@ -639,28 +810,34 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 					sidebarDirection={sidebarDirection}
 					getObject={id => getObject(spaceBlock, id)}
 				/>
+				<SpaceName />
 
 				{sections.map((section, i) => {
 					const isSectionPin = section.id == I.WidgetSection.Pin;
 					const isSectionType = section.id == I.WidgetSection.Type;
 					const isSectionUnread = section.id == I.WidgetSection.Unread;
 					const isSectionBin = section.id == I.WidgetSection.Bin;
+					const isSectionTree = section.id == I.WidgetSection.Tree;
 					const cns = [ 'widgetSection', `section-${I.WidgetSection[section.id].toLowerCase()}` ];
 					const list = getWidgets(section.id);
 					const ws: any = widgetSections.find(it => it.id == section.id) || {};
+					const isFavWidgets = (section.id == I.WidgetSection.MyFavorites) && (ws.view == 'widgets') && !isLinksView;
+					const personalRootId = U.Object.getPersonalWidgetsId();
 
 					if (ws.isHidden) {
 						return null;
 					};
 
+					const isClosed = isSectionClosed(section.id);
+
 					let buttons = null;
 					if (isSectionType) {
 						if (canWrite) {
-							buttons = <Button icon="plus" color="blank" className="c28" text={translate('widgetSectionNewType')} onClick={onTypeCreate} />;
+							buttons = <Button iconParam={{ name: 'plus/widgetSection', size: 12 }} color="blank" size={28} text={translate('widgetSectionNewType')} onClick={onTypeCreate} />;
 						};
 					} else 
 					if (!isSectionUnread) {
-						buttons = <Icon className="more" onClick={() => onSectionContext(section.id)} />;
+						buttons = <Icon name="common/more" size={12} className="more" onClick={() => onSectionContext(section.id)} />;
 					};
 
 					return (
@@ -670,16 +847,16 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 								className={cns.join(' ')} 
 								key={`${section.id}-motion`}
 								{...U.Common.animationProps({
-									transition: { duration: 200, delay: i * 0.05 },
+									transition: { duration: 0.2, delay: i * 0.05 },
 								})}
 							>
-								{!isSectionBin ? (
-									<div 
-										className="nameWrap" 
+								{!isSectionPin && !isSectionBin ? (
+									<div
+										className="nameWrap"
 										onContextMenu={() => onSectionContext(section.id)}
 									>
 										<div className="name" onClick={() => onToggle(section.id)}>
-											<Icon className="arrow" />
+											<Icon name="arrow/button" size={8} className="arrow" />
 											{section.name}
 										</div>
 										<div className="buttons">
@@ -688,7 +865,7 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 									</div>
 								) : ''}
 
-								{!ws?.isClosed ? (
+								{!isClosed ? (
 									<div 
 										className="items" 
 										onContextMenu={e => {
@@ -698,20 +875,30 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 											};
 										}}
 									>
-										{list.map((block, i) => (
+										{isSectionPin && !isLinksView && !isHomePinned ? <WidgetHome /> : ''}
+
+										{list.map((block, i) => isSectionTree ? (
+											<WidgetTreeSection
+												key={`widget-${block.id}`}
+												block={block}
+												sidebarDirection={sidebarDirection}
+											/>
+										) : (
 											<Widget
 												{...props}
 												key={`widget-${block.id}`}
 												block={block}
 												index={i}
+												rootId={isFavWidgets ? personalRootId : undefined}
+												homeId={isSectionPin ? home?.id : undefined}
 												canEdit={canWrite}
 												canRemove={isSectionPin}
-												onDragStart={onDragStart}
-												onDragOver={onDragOver}
-												onDrag={onDrag}
-												setPreview={setPreviewId}
+												onDragStart={isFavWidgets ? undefined : onDragStartStable}
+												onDragOver={isFavWidgets ? undefined : onDragOverStable}
+												onDrag={isFavWidgets ? undefined : onDragStable}
+												setPreview={isFavWidgets ? undefined : setPreviewId}
 												sidebarDirection={sidebarDirection}
-												getObject={id => getObject(block, id)}
+												getObject={getWidgetGetObject(block, isFavWidgets, personalRootId)}
 											/>
 										))}
 									</div>
@@ -726,17 +913,62 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 
 	useEffect(() => {
 		initSections();
-		initScroll();
 	});
 
 	useEffect(() => {
 		setPreviewId('');
 		initSections();
+		getObjectCacheRef.current.clear();
+		syntheticBlockCacheRef.current.clear();
 	}, [ space ]);
+
+	/*
+	 * Restore the persisted scroll position on mount, space switch, and when leaving
+	 * preview (the list and preview reuse the same #body, so without this the list
+	 * snaps to top and onScroll then persists the wrong value). useLayoutEffect runs
+	 * before the post-swap scroll event, so the restore isn't clobbered. Skipped in
+	 * preview. A ResizeObserver re-applies the position while widget content is still
+	 * loading (async), then disconnects once the stored offset becomes reachable.
+	 */
+	useLayoutEffect(() => {
+		if (previewId) {
+			return;
+		};
+
+		const body = bodyRef.current;
+		if (!body) {
+			return;
+		};
+
+		initScroll();
+
+		// Observe the inner content element (not the scroll container, whose own box
+		// doesn't change as content grows) so we catch async widget load.
+		const contentEl = body.firstElementChild;
+		if (!contentEl) {
+			return;
+		};
+
+		const observer = new ResizeObserver(() => {
+			const top = Storage.getScroll('sidebarWidget', '', isPopup);
+
+			if (!top || ((body.scrollHeight - body.clientHeight) >= top)) {
+				if (top) {
+					body.scrollTop = top;
+				};
+				observer.disconnect();
+			};
+		});
+		observer.observe(contentEl);
+
+		return () => observer.disconnect();
+	}, [ space, previewId ]);
+
+	useEffect(() => reaction(() => S.Common.sidebarView, () => forceUpdate()), []);
 
 	return (
 		<>
-			<div id="head" className="head">
+			<div id="head" className={[ 'head', (previewId ? 'isPreview' : 'isDefault') ].join(' ')}>
 				{head}
 			</div>
 
@@ -753,6 +985,6 @@ const SidebarPageWidget = observer(forwardRef<{}, I.SidebarPageComponent>((props
 		</>
 	);
 
-}));
+});
 
 export default SidebarPageWidget;

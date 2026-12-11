@@ -1,9 +1,7 @@
 import React, { forwardRef, useState, useEffect, useImperativeHandle, useRef } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
 import { AutoSizer, CellMeasurer, InfiniteLoader, List, CellMeasurerCache } from 'react-virtualized';
 import { Filter, IconObject, ObjectName, EmptySearch, Icon } from 'Component';
-import { I, C, S, U, J, keyboard, translate, analytics } from 'Lib';
+import * as I from 'Interface';
 
 const LIMIT = 16;
 const HEIGHT = 56;
@@ -18,13 +16,12 @@ interface ChatSearchResult {
 	message: I.ChatMessage;
 };
 
-const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
+const MenuSearchChat = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
-	const { param, onKeyDown, setActive, getId, close, storageGet, storageSet } = props;
+	const { param, onKeyDown, setActive, getId, getContainer, close, position } = props;
 	const { data } = param;
 	const { chatId, route, scrollToMessage } = data;
 	const { showRelativeDates, dateFormat, space } = S.Common;
-	const [ isLoading, setIsLoading ] = useState(false);
 	const [ currentIndex, setCurrentIndex ] = useState(-1);
 	const [ dummy, setDummy ] = useState(0);
 	const [ isDropdownOpen, setIsDropdownOpen ] = useState(true);
@@ -36,41 +33,62 @@ const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	const n = useRef(0);
 	const offset = useRef(0);
 	const filter = useRef('');
+	const keydownHandler = useRef(null);
 	const cnu = [ 'arrow', 'up' ];
 	const cnd = [ 'arrow', 'down' ];
 
 	useEffect(() => {
 		rebind();
 		focus();
-		beforePosition();
-
-		analytics.event('ScreenChatSearch', { route });
-
+		position();
 		analytics.event('ScreenChatSearch', { route });
 
 		return () => {
+			unbind();
 			window.clearTimeout(timeout.current);
-			storageSet?.({ filter: '', currentIndex: -1, chatId: '' });
 		};
 	}, []);
 
 	useEffect(() => {
-		rebind();
-		beforePosition();
+		position();
 	});
 
 	const focus = () => {
 		window.setTimeout(() => filterRef.current?.focus(), 15);
 	};
 
+	// Expand into the full search popup, scoped to this chat: a chat-focused
+	// Messages token rides along with the typed query - the full popup adds what
+	// this inline search lacks (the "/by" people filter, tokens). A "/" typed at
+	// the start expands too, carrying the "/" so the popup opens straight into its
+	// command list (the keystroke that asked for filters lands on them)
+	const onExpand = (preset?: string) => {
+		const presetFilter = (preset === undefined) ? filter.current : preset;
+
+		close();
+
+		window.setTimeout(() => {
+			keyboard.onSearchPopup(route || '', {
+				data: {
+					presetFilter,
+					presetTokens: [ { kind: 'kind', id: 'message', focus: { chatId } } ],
+				},
+			});
+		}, S.Menu.getTimeout());
+	};
+
 	const rebind = () => {
 		unbind();
-		$(window).on('keydown.menu', e => onKeyDown(e));
+		keydownHandler.current = (e: any) => onKeyDown(e);
+		U.Dom.addEvent(window, 'keydown', keydownHandler.current);
 		window.setTimeout(() => setActive(), 15);
 	};
 
 	const unbind = () => {
-		$(window).off('keydown.menu');
+		if (keydownHandler.current) {
+			U.Dom.removeEvent(window, 'keydown', keydownHandler.current);
+			keydownHandler.current = null;
+		};
 	};
 
 	const getItems = () => {
@@ -93,10 +111,6 @@ const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	};
 
 	const load = (clear: boolean, callBack?: (message: any) => void) => {
-		if (isLoading) {
-			return;
-		};
-
 		const text = filter.current;
 		const sorts = [
 			{ key: I.SearchSortKey.CreatedAt, type: I.SortType.Desc },
@@ -109,13 +123,7 @@ const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			return;
 		};
 
-		if (clear) {
-			setIsLoading(true);
-		};
-
-		C.ChatSearch(space, chatId, text, offset.current, J.Constant.limit.menuRecords, sorts, (message: any) => {
-			setIsLoading(false);
-
+		C.ChatSearch(space, chatId, text, offset.current, J.Constant.limit.menuRecords, sorts, [], (message: any) => {
 			if (message.error.code) {
 				callBack?.(message);
 				return;
@@ -128,9 +136,8 @@ const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			itemsRef.current = itemsRef.current.concat(message.list);
 
 			// Only reset index for new searches, not when restoring state
-			if (clear && itemsRef.current.length > 0 && !callBack) {
+			if (clear && (itemsRef.current.length > 0) && !callBack) {
 				setCurrentIndex(0);
-				saveState(text, 0);
 			};
 
 			setDummy(prev => prev + 1);
@@ -147,23 +154,23 @@ const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	const onClick = (e: any, item: any) => {
 		e.stopPropagation();
 
-		const items = getItems();
-		const index = items.findIndex(it => it.id === item.id);
-		if (index >= 0) {
-			saveState(filter.current, index);
-		};
-
-		analytics.event('ClickChatSearchResult');
-
 		scrollToMessage?.(item.id);
 		close();
+
+		analytics.event('ClickChatSearchResult');
 	};
 
 	const onFilterChange = (v: string) => {
 		window.clearTimeout(timeout.current);
+
+		// "/" at the start asks for filters - only the full popup has them
+		if (v.startsWith('/')) {
+			onExpand(v);
+			return;
+		};
+
 		timeout.current = window.setTimeout(() => {
 			filter.current = filterRef.current?.getValue() || '';
-			saveState(filter.current, -1);
 			reload();
 
 			if (filter.current) {
@@ -184,13 +191,11 @@ const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		};
 
 		const newIndex = currentIndex + dir;
-		if (newIndex < 0 || newIndex >= items.length) {
+		if ((newIndex < 0) || (newIndex >= items.length)) {
 			return;
 		};
 
 		setCurrentIndex(newIndex);
-		saveState(filter.current, newIndex);
-
 		analytics.event('ClickChatSearchNavigation', { type: dir > 0 ? 'Up' : 'Down' });
 
 		const item = items[newIndex];
@@ -200,39 +205,14 @@ const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		};
 	};
 
-	const saveState = (filterValue: string, index: number) => {
-		storageSet?.({ filter: filterValue, currentIndex: index, chatId });
-	};
-
-	const restoreState = () => {
-		const storage = storageGet?.() || {};
-		const { filter: savedFilter, currentIndex: savedIndex, chatId: savedChatId } = storage;
-
-		// Clear state if switching to a different chat
-		if (savedChatId && savedChatId !== chatId) {
-			storageSet?.({ filter: '', currentIndex: -1, chatId });
-			return;
-		};
-
-		if (savedFilter) {
-			filter.current = savedFilter;
-			filterRef.current?.setValue(savedFilter);
-
-			load(true, () => {
-				if ((typeof(savedIndex) == 'number') && savedIndex) {
-					setCurrentIndex(savedIndex);
-				};
-			});
-		};
-	};
-
 	const beforePosition = () => {
 		const items = getItems().slice(0, LIMIT);
-		const menu = $(`#${getId()}`);
-		const obj = menu.find('.content');
-		const { wh } = U.Common.getWindowDimensions();
-		const header = $('#header .side.center');
-		const width = Math.min(header.width(), J.Size.editor);
+		const menu = getContainer();
+		const content = U.Dom.select('.content', menu);
+		const { wh } = U.Dom.getWindowDimensions();
+		const containerEl = U.Dom.getScrollContainer(data.isPopup);
+		const headerEl = U.Dom.select('#header .side.center', containerEl);
+		const width = Math.min(headerEl?.clientWidth || 0, J.Size.editor);
 
 		let height = 0;
 		if (!isDropdownOpen) {
@@ -245,35 +225,8 @@ const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		};
 
 		height = Math.min(height, wh - 104);
-		menu.css({ width });
-		obj.css({ height });
-	};
-
-	const getHighlightedText = (item: ChatSearchResult) => {
-		const { highlight, highlightRanges } = item;
-
-		if (!highlight) {
-			return item.message?.content?.text || '';
-		};
-
-		if (!highlightRanges || !highlightRanges.length) {
-			return highlight;
-		};
-
-		let result = '';
-		let lastIndex = 0;
-
-		const sortedRanges = [ ...highlightRanges ].sort((a, b) => a.from - b.from);
-
-		for (const range of sortedRanges) {
-			result += U.String.sanitize(highlight.substring(lastIndex, range.from));
-			result += `<span class="highlight">${U.String.sanitize(highlight.substring(range.from, range.to))}</span>`;
-			lastIndex = range.to;
-		};
-
-		result += U.String.sanitize(highlight.substring(lastIndex));
-
-		return result;
+		U.Dom.css(menu, { width: `${width}px` });
+		U.Dom.css(content, { height: `${height}px` });
 	};
 
 	const scrollToRow = (items: any[], index: number) => {
@@ -312,7 +265,7 @@ const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		const { message } = item;
 		const { creator, createdAt } = message;
 		const author = U.Space.getParticipant(U.Space.getParticipantId(S.Common.space, creator));
-		const highlightedText = getHighlightedText(item);
+		const highlightedText = U.Chat.getSearchResultHtml(item);
 		const day = showRelativeDates ? U.Date.dayString(createdAt) : null;
 		const date = day ? day : U.Date.dateWithFormat(dateFormat, createdAt);
 
@@ -371,27 +324,35 @@ const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	return (
 		<div className="wrap">
 			<div className="filterWrapper">
-				<Filter
-					ref={filterRef}
-					className="outlined round"
-					placeholder={translate('commonSearch')}
-					value=""
-					icon="search"
-					onChange={onFilterChange}
-					focusOnMount={true}
-				/>
-				
+				<div className="filterInner">
+					<Filter
+						ref={filterRef}
+						placeholder={translate('popupSearchPlaceholderShort')}
+						value=""
+						iconParam={{ name: 'common/search' }}
+						onChange={onFilterChange}
+						focusOnMount={true}
+					/>
+
+					<Icon
+						name="common/expand"
+						className="expand"
+						tooltipParam={{ text: translate('menuSearchChatExpand') }}
+						onClick={() => onExpand()}
+					/>
+				</div>
+
 				<div className="arrowWrapper">
-					<Icon className={cnu.join(' ')} onClick={() => onArrow(1)} />
-					<Icon className={cnd.join(' ')} onClick={() => onArrow(-1)} />
+					<Icon name="arrow/small" size={8} className={cnu.join(' ')} onClick={() => onArrow(1)} />
+					<Icon name="arrow/small" size={8} className={cnd.join(' ')} onClick={() => onArrow(-1)} />
 				</div>
 			</div>
 
-			{!items.length && !isLoading && filter.current && isDropdownOpen ? (
-				<EmptySearch filter={filter.current} />
+			{!items.length && filter.current && isDropdownOpen ? (
+				<EmptySearch filter={filter.current} text={translate('menuSearchChatEmptySearch')} />
 			) : ''}
 
-			{items.length && !isLoading && isDropdownOpen ? (
+			{items.length && isDropdownOpen ? (
 				<div className="items">
 					<InfiniteLoader
 						rowCount={items.length}
@@ -423,6 +384,6 @@ const MenuSearchChat = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		</div>
 	);
 
-}));
+});
 
 export default MenuSearchChat;

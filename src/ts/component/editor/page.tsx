@@ -1,22 +1,27 @@
 import React, { forwardRef, useRef, useEffect, useState } from 'react';
-import $ from 'jquery';
 import raf from 'raf';
-import { observer } from 'mobx-react';
 import { throttle } from 'lodash';
-import { Icon, Deleted, DropTarget, EditorControls } from 'Component';
-import { I, C, S, U, J, Key, Preview, Mark, keyboard, Storage, Action, translate, analytics, Renderer, focus } from 'Lib';
+import { Icon, DropTarget, EditorControls, CommentSection, Block } from 'Component';
 import PageHeadEditor from 'Component/page/elements/head/editor';
 import Children from 'Component/page/elements/children';
 import TableOfContents from 'Component/page/elements/tableOfContents';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
+import { focus } from 'Lib/focus';
+import { presence } from 'Lib/presence';
+import { virtualBlock } from 'Lib/virtualBlock';
+import { useScrollRestore } from 'Hook';
+import { computeRestoreScrollTop } from 'Lib/util/scrollAnchor';
+import { getTopLevelIds, getIndentTargetId } from 'Lib/util/blockSelection';
 
 interface Props extends I.PageComponent {
 	onOpen?(): void;
 };
 
-const THROTTLE = 50;
+const THROTTLE = 40;
 const BUTTON_OFFSET = 10;
 
-const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
+const EditorPage = forwardRef<I.BlockRef, Props>((props, ref) => {
 	
 	const { rootId, isPopup, onOpen } = props;
 	const root = S.Block.getLeaf(rootId, rootId);
@@ -31,13 +36,20 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	const timeoutMove = useRef(0);
 	const timeoutScroll = useRef(0);
 	const frameMove = useRef(0);
-	const frameScroll = useRef(0);
 	const frameResize = useRef(0);
 	const hoverId = useRef('');
 	const hoverPosition = useRef(I.BlockPosition.None);
 	const buttonAdd = useRef<any>(null);
 	const blockFeatured = useRef<any>(null);
 	const container = useRef<any>(null);
+	const isEnterProcessing = useRef(false);
+	const scrollHandlerRef = useRef<(() => void) | null>(null);
+	const windowHandlersRef = useRef<Map<string, (e: any) => void>>(new Map());
+	const blocksResizeObserver = useRef<ResizeObserver | null>(null);
+	const blocksResizeTarget = useRef<Element | null>(null);
+	const resizePageRef = useRef<(callBack?: () => void) => void>(null);
+	// Block materialized by arrow-entry into an open empty toggle (JS-8420) — ephemeral until the user interacts with it
+	const emptyToggleEntry = useRef({ pending: false, blockId: '' });
 
 	useEffect(() => {
 		open();
@@ -48,8 +60,12 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 			focus.clear(false);
 
+			blocksResizeObserver.current?.disconnect();
+			blocksResizeObserver.current = null;
+			blocksResizeTarget.current = null;
+			emptyToggleEntry.current = { pending: false, blockId: '' };
+
 			raf.cancel(frameMove.current);
-			raf.cancel(frameScroll.current);
 			raf.cancel(frameResize.current);
 
 			window.clearTimeout(timeoutMove.current);
@@ -59,45 +75,153 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 	useEffect(() => {
 		if (idRef.current != rootId) {
+			emptyToggleEntry.current = { pending: false, blockId: '' };
+
 			close();
 			open();
 		};
 	}, [ rootId ]);
 
 	useEffect(() => {
+		resizePageRef.current = resizePage;
+
 		if (!root) {
 			return;
 		};
-
-		const node = $(nodeRef.current);
-		const resizable = node.find('.resizable');
-		const top = Storage.getScroll('editor', rootId, isPopup);
 
 		checkDeleted();
 		initNodes();
 		rebind();
 		resizePage();
-		onScroll();
 
-		if (top) {
-			window.setTimeout(() => U.Common.getScrollContainer(isPopup).scrollTop(top), 40);
-		};
+		tocRef.current?.onScroll();
+		Preview.previewHide(false);
 
 		focus.apply();
 		S.Block.updateNumbers(rootId);
-
-		if (resizable.length) {
-			resizable.trigger('resizeInit');
-		};
 	});
 
 	const initNodes = () => {
-		const node = $(nodeRef.current);
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
 
-		container.current = node.find('.editor');
-		buttonAdd.current = node.find('#button-block-add');
-		blockFeatured.current = node.find(`#block-${J.Constant.blockId.featured}`);
+		container.current = U.Dom.select('.editor', node);
+		buttonAdd.current = U.Dom.select('#button-block-add', node);
+		blockFeatured.current = U.Dom.select(`#block-${U.Common.esc(J.Constant.blockId.featured)}`, node);
+
+		// Recompute the trailing #blockLast filler when the content height changes without a
+		// page re-render — e.g. dataview records loading or being added in an inline set —
+		// otherwise a stale filler leaves extra space and scroll length at the bottom (JS-8898).
+		// #blockLast sits outside .blocks, so resizing it does not re-trigger the observer
+		const blocks = U.Dom.select('.blocks', node);
+
+		if (blocks && (blocksResizeTarget.current !== blocks)) {
+			if (!blocksResizeObserver.current) {
+				blocksResizeObserver.current = new ResizeObserver(() => resizePageRef.current?.());
+			};
+
+			blocksResizeObserver.current.disconnect();
+			blocksResizeObserver.current.observe(blocks);
+			blocksResizeTarget.current = blocks;
+		};
 	};
+
+	// Sizes the trailing #blockLast filler so the document is tall enough for a
+	// near-bottom scroll target to be reachable. Hoisted out of resizePage's raf so it
+	// can also run synchronously, pre-paint, before scroll restore (see useScrollRestore).
+	const applyLastBlockHeight = () => {
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
+
+		const blocks = U.Dom.select('.blocks', node);
+		const last = U.Dom.select('#blockLast', node);
+		const scrollContainer = U.Dom.getScrollContainer(isPopup);
+
+		if (!blocks || !last || !scrollContainer) {
+			return;
+		};
+
+		U.Dom.css(last, { height: '' });
+
+		const commentSection = U.Dom.select('.commentSection', node);
+		const csh = commentSection ? commentSection.offsetHeight : 0;
+		const counter = U.Dom.select('.commentCounter', node);
+
+		if (!csh) {
+			const ct = scrollContainer.getBoundingClientRect().top;
+			const ch = scrollContainer.clientHeight;
+			const bt = blocks.getBoundingClientRect().top + window.scrollY;
+			const bh = blocks.offsetHeight;
+
+			let height = ch - ct - bt - bh - 8;
+			height = Math.max(J.Size.lastBlock, height);
+
+			U.Dom.css(last, { height: `${height}px` });
+			U.Dom.addClass(counter, 'isFixed');
+		} else {
+			U.Dom.removeClass(counter, 'isFixed');
+		};
+	};
+
+	// Topmost-visible block at the scroll container's top edge (O(1) hit-test): its id +
+	// on-screen offset, persisted on scroll for flash-free restore on the next open.
+	const getScrollAnchor = (): { id: string; offset: number } | null => {
+		const container = U.Dom.getScrollContainer(isPopup);
+		if (!container) {
+			return null;
+		};
+
+		const cr = container.getBoundingClientRect();
+		const x = cr.left + Math.min(40, cr.width / 2);
+		const y = cr.top + 1;
+
+		let el = U.Dom.elementFromPoint(x, y);
+		while (el && (el !== container) && !((el.id || '').startsWith('block-'))) {
+			el = el.parentElement;
+		};
+
+		if (!el || !(el.id || '').startsWith('block-')) {
+			return null;
+		};
+
+		const id = el.id.replace(/^block-/, '');
+		const r = el.getBoundingClientRect();
+
+		return { id, offset: (r.top - cr.top) };
+	};
+
+	// Where to scroll so the saved anchor block lands back at its saved on-screen offset.
+	const getScrollRestoreTop = (anchor: { id: string; offset: number }): number | null => {
+		const container = U.Dom.getScrollContainer(isPopup);
+		const el = U.Dom.get(`block-${U.Common.esc(anchor.id)}`);
+
+		if (!container || !el) {
+			return null;
+		};
+
+		const cr = container.getBoundingClientRect();
+		const r = el.getBoundingClientRect();
+		const contentTop = (r.top - cr.top) + container.scrollTop;
+
+		return computeRestoreScrollTop(contentTop, anchor.offset);
+	};
+
+	const { saveScroll } = useScrollRestore({
+		rootId,
+		isPopup,
+		storageKey: 'editor',
+		ready: !!root,
+		getAnchor: getScrollAnchor,
+		getRestoreTop: getScrollRestoreTop,
+		beforeRestore: applyLastBlockHeight,
+		// Read .editor live from nodeRef (attached before this hook's pre-paint layout
+		// effect); container.current is only set later in initNodes' post-paint effect.
+		getObserveTarget: () => U.Dom.select('.editor', nodeRef.current),
+	});
 
 	const getWrapperWidth = (): number => {
 		return getWidth(U.Data.getLayoutWidth(rootId));
@@ -131,10 +255,17 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			controlsRef.current?.forceUpdate();
 			tocRef.current?.forceUpdate();
 			setDummy(dummy + 1);
+
+			// guard against a quick close/switch while ObjectOpen was in flight
+			if (idRef.current == rootId) {
+				presence.subscribe(S.Common.space, rootId);
+			};
 		});
 	};
 
 	const close = () => {
+		presence.unsubscribe(idRef.current);
+		virtualBlock.deactivate();
 		Action.pageClose(isPopup, idRef.current, true);
 		Storage.setFocus(idRef.current, focus.state);
 		idRef.current = '';
@@ -218,61 +349,117 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			return;
 		};
 
+		const hasSavedScroll = !!Storage.getScrollAnchor('editor', rootId, isPopup) || !!Storage.getScroll('editor', rootId, isPopup);
+
 		focus.set(block.id, { from, to });
 		focus.apply();
-		focus.scroll(isPopup, block.id);
+
+		if (!hasSavedScroll) {
+			focus.scroll(isPopup, block.id);
+		};
 	};
 	
 	const unbind = () => {
-		const ns = `editor${U.Common.getEventNamespace(isPopup)}`;
-		const container = U.Common.getScrollContainer(isPopup);
-		const events = [ 'keydown', 'mousemove', 'paste', 'resize', 'focus' ];
 		const selection = S.Common.getRef('selectionProvider');
 
-		$(window).off(events.map(it => `${it}.${ns}`).join(' '));
-		container.off(`scroll.${ns}`);
+		windowHandlersRef.current.forEach((handler, event) => {
+			U.Dom.removeEvent(window, event, handler);
+		});
+		windowHandlersRef.current.clear();
+
+		const sc = U.Dom.getScrollContainer(isPopup);
+		if (sc && scrollHandlerRef.current) {
+			U.Dom.removeEvent(sc, 'scroll', scrollHandlerRef.current);
+			scrollHandlerRef.current = null;
+		};
+
 		Renderer.remove(`commandEditor`);
 		selection?.setContextMenuHandler(null);
 	};
 
 	const rebind = () => {
 		const selection = S.Common.getRef('selectionProvider');
-		const win = $(window);
-		const ns = `editor${U.Common.getEventNamespace(isPopup)}`;
-		const container = U.Common.getScrollContainer(isPopup);
+		const sc = U.Dom.getScrollContainer(isPopup);
 		const readonly = isReadonly();
 
 		unbind();
 
-		if (!readonly) {
-			win.on(`mousemove.${ns}`, throttle(e => onMouseMove(e), THROTTLE));
+		const storeHandler = (event: string, handler: (e: any) => void) => {
+			const existing = windowHandlersRef.current.get(event);
+			if (existing) {
+				U.Dom.removeEvent(window, event, existing);
+			};
+			windowHandlersRef.current.set(event, handler);
+			U.Dom.addEvent(window, event, handler);
 		};
 
-		win.on(`keydown.${ns}`, e => onKeyDownEditor(e));
-		win.on(`paste.${ns}`, (e: any) => {
-			if (!keyboard.isFocused) {
-				onPasteEvent(e, props);
+		if (!readonly) {
+			storeHandler('mousemove', throttle(e => onMouseMove(e), THROTTLE));
+		};
+
+		storeHandler('keydown', e => onKeyDownEditor(e));
+		storeHandler('paste', (e: any) => {
+			if (keyboard.isFocused) {
+				return;
 			};
+			if ((e.target as HTMLElement)?.closest?.('.commentSection')) {
+				return;
+			};
+
+			// A dataview cell is in inline edit mode (e.g. a newly created record's
+			// name box that has not received focus yet): the paste belongs to the
+			// cell input, not to the block editor (JS-9181)
+			if (U.Dom.select('.cell.isEditing, .cellContent.isEditing')) {
+				return;
+			};
+
+			// Paste replaces the cross-block text selection
+			const textSel = selection?.getTextSelection();
+			if (textSel) {
+				if (isReadonly()) {
+					return;
+				};
+
+				const data = getClipboardData(e);
+				if (!data.text && !data.html) {
+					return;
+				};
+
+				e.preventDefault();
+				deleteTextSelection('', () => onPaste(data));
+				return;
+			};
+
+			onPasteEvent(e, props);
 		});
 
-		win.on(`focus.${ns}`, () => {
+		storeHandler('focus', () => {
 			const popupOpen = S.Popup.isOpen('', [ 'page' ]);
 			const menuOpen = menuCheck();
 			const ids = selection?.get(I.SelectType.Block, true) || [];
 			const top = Storage.getScroll('editor', rootId, isPopup);
 
-			if (!ids.length && !menuOpen && !popupOpen) {
+			if (!ids.length && !menuOpen && !popupOpen && !selection?.getTextSelection()) {
 				focus.restore();
 				raf(() => focus.apply());
 			};
 
 			if (top) {
-				window.setTimeout(() => container.scrollTop(top), 10);
+				const c = U.Dom.getScrollContainer(isPopup);
+				if (c) {
+					window.setTimeout(() => c.scrollTop = top, 10);
+				};
 			};
 		});
 
-		win.on(`resize.${ns} sidebarResize.${ns}`, () => resizePage());
-		container.on(`scroll.${ns}`, () => onScroll());
+		const resizeHandler = () => resizePage();
+		storeHandler('resize', resizeHandler);
+		storeHandler('sidebarResize', resizeHandler);
+
+		if (sc) {
+			scrollHandlerRef.current = () => onScroll();
+			U.Dom.addEvent(sc, 'scroll', scrollHandlerRef.current);
+		};
 
 		Renderer.on(`commandEditor`, (e: any, cmd: string, arg: any) => onCommand(cmd, arg));
 
@@ -307,30 +494,33 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	
 	const onMouseMove = (e: any) => {
 		if (
-			!buttonAdd.current.length || 
-			!container.current.length
+			!buttonAdd.current ||
+			!container.current
 		) {
 			return;
 		};
 		
 		const selection = S.Common.getRef('selectionProvider');
 		const readonly = isReadonly();
-		const node = $(nodeRef.current);
+		const node = nodeRef.current;
 		const menuOpen = menuCheck();
 		const popupOpen = S.Popup.isOpen('', [ 'page' ]);
-		const st = $(window).scrollTop();
+		const st = window.scrollY;
 
 		const clear = () => {
-			node.find('.block.showMenu').removeClass('showMenu');
-			node.find('.block.isAdding').removeClass('isAdding top bottom');
+			if (!node) {
+				return;
+			};
+			U.Dom.selectAll('.block.showMenu', node).forEach(el => U.Dom.removeClass(el, 'showMenu'));
+			U.Dom.selectAll('.block.isAdding', node).forEach(el => U.Dom.removeClass(el, 'isAdding top bottom'));
 		};
 
 		const out = () => {
 			window.clearTimeout(timeoutMove.current);
 			timeoutMove.current = window.setTimeout(() => {
-				buttonAdd.current.removeClass('show');
+				U.Dom.removeClass(buttonAdd.current, 'show');
 				clear();
-			}, 30);
+			}, 100);
 		};
 
 		if (
@@ -346,31 +536,36 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 
 		const { pageX, pageY } = e;
-		const blocks = S.Block.getBlocks(rootId, it => it.canCreateBlock()).sort((c1, c2) => {
-			const l1 = c1.isLayout();
-			const l2 = c2.isLayout();
+		const allBlocks = S.Block.getBlocks(rootId, it => it.canCreateBlock());
+		const layoutBlocks = [];
+		const nonLayoutBlocks = [];
 
-			if (l1 && !l2) return -1;
-			if (!l1 && l2) return 1;
+		for (const b of allBlocks) {
+			if (b.isLayout()) {
+				layoutBlocks.push(b);
+			} else {
+				nonLayoutBlocks.push(b);
+			};
+		};
 
-			return 0;
-		});
+		const blocks = layoutBlocks.concat(nonLayoutBlocks);
 
 		let offset = 140;
 		let hovered: any = null;
 		let hoveredRect = { x: 0, y: 0, height: 0 };
 
-		if (blockFeatured.current.length) {
-			offset = blockFeatured.current.offset().top + blockFeatured.current.outerHeight() - BUTTON_OFFSET;
+		if (blockFeatured.current) {
+			const bfRect = blockFeatured.current.getBoundingClientRect();
+			offset = bfRect.top + window.scrollY + blockFeatured.current.offsetHeight - BUTTON_OFFSET;
 		};
 
 		for (const block of blocks) {
-			const obj = $(`#block-${block.id}`);
-			if (!obj.length || obj.hasClass('noPlus')) {
+			const obj = U.Dom.get(`block-${block.id}`);
+			if (!obj || U.Dom.hasClass(obj, 'noPlus')) {
 				continue;
 			};
 
-			const rect = obj.get(0).getBoundingClientRect() as DOMRect;
+			const rect = U.Dom.getElementRect(obj);
 
 			rect.y += st;
 
@@ -383,7 +578,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				hovered = obj;
 				hoveredRect = rect;
 
-				if (block.isLayout() && (pageX < rect.x) || (pageX > rect.x + J.Size.blockMenu)) {
+				if (block.isLayout() && ((pageX < rect.x) || (pageX > rect.x + J.Size.blockMenu))) {
 					continue;
 				};
 			};
@@ -399,7 +594,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			out();
 			
 			if (hovered) {
-				hovered.addClass('showMenu');
+				U.Dom.addClass(hovered, 'showMenu');
 			};
 			return;
 		};
@@ -408,7 +603,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		let rectContainer = null;
 		if (hovered) {
-			rectContainer = (container.current.get(0) as Element).getBoundingClientRect() as DOMRect;
+			rectContainer = U.Dom.getElementRect(container.current);
 
 			if (
 				(pageX >= x) && 
@@ -430,11 +625,12 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			const buttonY = pageY - rectContainer.y - BUTTON_OFFSET - st;
 			
 			clear();
-			buttonAdd.current.addClass('show').css({ transform: `translate3d(${buttonX}px,${buttonY}px,0px)` });
-			hovered.addClass('showMenu');
+			U.Dom.addClass(buttonAdd.current, 'show');
+			U.Dom.css(buttonAdd.current, { transform: `translate3d(${buttonX}px,${buttonY}px,0px)` });
+			U.Dom.addClass(hovered, 'showMenu');
 
 			if (pageX <= x + 20) {
-				hovered.addClass(`isAdding ${hoverPosition.current == I.BlockPosition.Top ? 'top' : 'bottom'}`);
+				U.Dom.addClass(hovered, `isAdding ${hoverPosition.current == I.BlockPosition.Top ? 'top' : 'bottom'}`);
 			};
 		});
 	};
@@ -445,6 +641,10 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 
 		if (isPopup !== keyboard.isPopup()) {
+			return;
+		};
+
+		if ((e.target as HTMLElement)?.closest?.('.commentSection, .menuWrap')) {
 			return;
 		};
 
@@ -466,6 +666,94 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		const styleParam = getStyleParam();
 
 		let ret = false;
+
+		// Cross-block text selection
+		const textSel = selection.getTextSelection();
+		if (textSel) {
+			let handled = false;
+
+			keyboard.shortcut(`${cmd}+c, ${cmd}+x`, e, (pressed: string) => {
+				onCopy(e, pressed.match('x') ? I.ClipboardMode.Cut : I.ClipboardMode.Copy);
+				handled = true;
+			});
+
+			keyboard.shortcut('escape', e, () => {
+				if (!menuOpen) {
+					selection.clear();
+				};
+				handled = true;
+			});
+
+			keyboard.shortcut('backspace, delete', e, () => {
+				if (!readonly) {
+					e.preventDefault();
+					deleteTextSelection();
+				};
+				handled = true;
+			});
+
+			keyboard.shortcut('arrowleft, arrowup', e, () => {
+				e.preventDefault();
+				selection.clear();
+				focusSet(textSel.from.id, textSel.from.range.from, textSel.from.range.from, true);
+				handled = true;
+			});
+
+			keyboard.shortcut('arrowright, arrowdown', e, () => {
+				e.preventDefault();
+				selection.clear();
+				focusSet(textSel.to.id, textSel.to.range.to, textSel.to.range.to, true);
+				handled = true;
+			});
+
+			// Shift+Arrow extends the native selection, state is remapped on selectionchange
+			keyboard.shortcut('shift+arrowleft, shift+arrowright, shift+arrowup, shift+arrowdown', e, () => {
+				handled = true;
+			});
+
+			keyboard.shortcut('enter', e, () => {
+				if (!menuOpen && !popupOpen && !readonly) {
+					e.preventDefault();
+					deleteTextSelection();
+				};
+				handled = true;
+			});
+
+			// Tab/Shift+Tab indents every block the selection covers (JS-9843). A cross-block text
+			// selection leaves the block selection empty, so it is converted into a block selection
+			// first — which is also what dragging across blocks produced before 0.56
+			keyboard.shortcut('indent, outdent', e, (pressed: string) => {
+				e.preventDefault();
+
+				if (!readonly) {
+					const list = getTextSelectionBlockIds();
+
+					if (list.length) {
+						selection.clearTextSelection();
+						selection.set(I.SelectType.Block, list);
+						onTabEditor(e, list, pressed);
+					};
+				};
+
+				handled = true;
+			});
+
+			// Clear the text selection and let the default handling run
+			keyboard.shortcut('selectAll, undo, redo, history', e, () => {
+				selection.clearTextSelection();
+			});
+
+			// Typing replaces the selection
+			if (!handled && !readonly && !keyboard.isSpecial(e) && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key.length == 1)) {
+				e.preventDefault();
+				deleteTextSelection(e.key);
+				handled = true;
+			};
+
+			if (handled) {
+				return;
+			};
+		};
 
 		// Select all
 		keyboard.shortcut('selectAll', e, () => {
@@ -550,7 +838,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				if (type == I.MarkType.Link) {
 					window.setTimeout(() => {
 						S.Menu.open('blockLink', {
-							element: `#block-${ids[0]}`,
+							element: `#block-${U.Common.esc(ids[0])}`,
 							classNameWrap: 'fromBlock',
 							horizontal: I.MenuDirection.Center,
 							data: {
@@ -575,7 +863,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 					};
 
 					S.Menu.open(menuId, {
-						element: `#block-${ids[0]}`,
+						element: `#block-${U.Common.esc(ids[0])}`,
 						horizontal: I.MenuDirection.Center,
 						classNameWrap: 'fromBlock',
 						data: {
@@ -625,21 +913,29 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				});
 
 				if (style !== null) {
+					e.preventDefault();
+					const first = S.Block.getLeaf(rootId, ids[0]);
+					if (first && first.isText()) {
+						style = resolveHeaderToggle(style, first.content.style);
+					};
 					C.BlockListTurnInto(rootId, ids, style);
 				};
 			};
 
-			// Open action menu
-			keyboard.shortcut('menuAction', e, () => {
-				S.Menu.closeAll([ 'blockContext', 'blockAdd' ], () => {
-					S.Menu.open('blockAction', { 
-						element: `#block-${ids[0]}`,
+			// Open action/add menu
+			keyboard.shortcut('menuAction, menuAdd', e, pressed => {
+				const menuId = pressed == 'menuAction' ? 'blockAction' : 'blockAdd';
+
+				S.Menu.closeAll([ 'blockContext', 'blockAdd', 'blockAction' ], () => {
+					S.Menu.open(menuId, {
+						element: `#block-${U.Common.esc(ids[0])}`,
 						classNameWrap: 'fromBlock',
 						offsetX: J.Size.blockMenu,
 						data: {
 							blockId: ids[0],
 							blockIds: ids,
 							rootId,
+							blockCreate,
 						},
 						onClose: () => {
 							selection.clear();
@@ -707,20 +1003,21 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			ret = true;
 		});
 
-		if (!ret && ids.length && !keyboard.isSpecial(e) && !readonly) {
+		if (!ret && ids.length && !keyboard.isSpecial(e) && !e.metaKey && !e.ctrlKey && !readonly) {
+			// Carry the typed character in the create itself — the block must never
+			// exist in an empty state (empty synced blocks are shared last-writer-wins
+			// registers, see Lib/virtualBlock)
+			const key = e.key;
 			const param = {
 				type: I.BlockType.Text,
-				style: I.TextStyle.Paragraph,
+				content: { style: I.TextStyle.Paragraph, text: key },
 			};
 
 			C.BlockCreate(rootId, ids[ids.length - 1], I.BlockPosition.Bottom, param, (message: any) => {
-				const key = e.key;
 				const blockId = message.blockId;
+				const length = key.length;
 
-				C.BlockListDelete(rootId, ids);
-				U.Data.blockSetText(rootId, blockId, key, [], true, () => {
-					const length = key.length;
-
+				C.BlockListDelete(rootId, ids, () => {
 					focus.set(blockId, { from: length, to: length });
 					focus.apply();
 					focus.scroll(isPopup, blockId);
@@ -737,13 +1034,36 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		const selection = S.Common.getRef('selectionProvider');
 		const block = S.Block.getLeaf(rootId, focused);
 
-		if (!block || !keyboard.isFocused) {
+		if (!block) {
+			// The trailing virtual placeholder has no store block — handle the few
+			// keys that must act on an empty placeholder explicitly, ignore the rest
+			if (virtualBlock.isVirginFocused(rootId)) {
+				onVirtualKeyDown(e);
+			};
 			return;
 		};
 
-		const readonly = isReadonly();
 		const styleParam = getStyleParam();
 		const cmd = keyboard.cmdKey();
+
+		// A block materialized by arrow-entry into an empty toggle stays ephemeral only while the
+		// user merely navigates — any other interaction makes it permanent (JS-8420)
+		if (emptyToggleEntry.current.blockId) {
+			const nav = [
+				'arrowup', 'arrowdown', 'arrowleft', 'arrowright',
+				'pageup', 'pagedown', 'prevBlock', 'nextBlock',
+				`${cmd}+arrowup`, `${cmd}+arrowdown`, `${cmd}+home`, `${cmd}+end`,
+				'ctrl+home', 'ctrl+end', 'ctrl+p', 'ctrl+n',
+			];
+
+			let isNav = false;
+
+			keyboard.shortcut(nav.join(', '), e, () => isNav = true);
+
+			if (!isNav || (focused != emptyToggleEntry.current.blockId)) {
+				emptyToggleEntry.current.blockId = '';
+			};
+		};
 
 		// Last line break doesn't expand range.to
 		let length = String(text || '').length;
@@ -791,6 +1111,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 			// Copy/Cut
 			keyboard.shortcut(`${cmd}+c, ${cmd}+x`, e, (pressed: string) => {
+				e.stopPropagation();
 				onCopy(e, pressed.match('x') ? I.ClipboardMode.Cut : I.ClipboardMode.Copy);
 			});
 
@@ -811,7 +1132,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				keyboard.onSearchText(text.substring(range.from, range.to), 'editor');
 			});
 
-			if (block.isTextToggle()) {
+			if (block.canToggle()) {
 				keyboard.shortcut(`${cmd}+shift+t`, e, () => {
 					S.Block.toggle(rootId, block.id, !Storage.checkToggle(rootId, block.id));
 				});
@@ -841,8 +1162,8 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		// Open action menu
 		keyboard.shortcut('menuAction', e, () => {
 			S.Menu.close('blockContext', () => {
-				S.Menu.open('blockAction', { 
-					element: `#block-${block.id}`,
+				S.Menu.open('blockAction', {
+					element: `#block-${U.Common.esc(block.id)}`,
 					classNameWrap: 'fromBlock',
 					offsetX: J.Size.blockMenu,
 					data: {
@@ -871,6 +1192,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 			if (type !== null) {
 				onMarkBlock(e, type, text, marks, '', range);
+				analytics.event('ChangeTextStyle', { type, count: 1 });
 			};
 		};
 
@@ -887,7 +1209,11 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				});
 
 				if (style !== null) {
-					C.BlockListTurnInto(rootId, [ block.id ], style);
+					e.preventDefault();
+					style = resolveHeaderToggle(style, block.content.style);
+					C.BlockListTurnInto(rootId, [ block.id ], style, () => {
+						analytics.event('ChangeBlockStyle', { type: I.BlockType.Text, style });
+					});
 				};
 			};
 		};
@@ -901,7 +1227,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			};
 
 			keyboard.shortcut('alt+arrowdown, alt+arrowup', e, (pressed: string) => {
-				if (block.isTextToggle()) {
+				if (block.canToggle()) {
 					e.preventDefault();
 					S.Block.toggle(rootId, block.id, pressed.match('arrowdown') ? true : false);
 				};
@@ -909,9 +1235,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 			// Backspace
 			keyboard.shortcut(`backspace, delete`, e, (pressed: string) => {
-				if (!readonly) {
-					onBackspaceBlock(e, range, pressed, length, props);
-				};
+				onBackspaceBlock(e, range, pressed, length, props);
 			});
 
 			keyboard.shortcut('arrowup, arrowdown', e, (pressed: string) => {
@@ -940,10 +1264,12 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				};
 			});
 
-			// Last/first block
-			keyboard.shortcut(`${cmd}+arrowup, ${cmd}+arrowdown`, e, (pressed: string) => {
-				onCtrlArrowBlock(e, pressed);
-			});
+			// Last/first block (Mac only; on Windows Ctrl+Up/Down is used for prevBlock/nextBlock)
+			if (U.Common.isPlatformMac()) {
+				keyboard.shortcut(`${cmd}+arrowup, ${cmd}+arrowdown`, e, (pressed: string) => {
+					onCtrlArrowBlock(e, pressed);
+				});
+			};
 
 			// Page navigation
 			keyboard.shortcut('pageup, pagedown', e, (pressed: string) => {
@@ -962,6 +1288,23 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 	};
 
+	const resolveHeaderToggle = (targetStyle: I.TextStyle, currentStyle: I.TextStyle): I.TextStyle => {
+		const pairs = {
+			[I.TextStyle.Header1]: I.TextStyle.ToggleHeader1,
+			[I.TextStyle.Header2]: I.TextStyle.ToggleHeader2,
+			[I.TextStyle.Header3]: I.TextStyle.ToggleHeader3,
+			[I.TextStyle.ToggleHeader1]: I.TextStyle.Header1,
+			[I.TextStyle.ToggleHeader2]: I.TextStyle.Header2,
+			[I.TextStyle.ToggleHeader3]: I.TextStyle.Header3,
+		};
+
+		if (currentStyle === targetStyle) {
+			return pairs[targetStyle] ?? targetStyle;
+		};
+
+		return targetStyle;
+	};
+
 	const getStyleParam = () => {
 		return [
 			{ key: 'turnBlock0', style: I.TextStyle.Paragraph },
@@ -978,6 +1321,15 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	};
 
 	const onKeyUpBlock = (e: any, text: string, marks: I.Mark[], range: I.TextRange, props: any) => {
+	};
+
+	// Blocks covered by a cross-block text selection, reduced to the topmost ids: the raw list is a
+	// document-order slice, so it can contain both a parent and its children (JS-9843)
+	const getTextSelectionBlockIds = (): string[] => {
+		const selection = S.Common.getRef('selectionProvider');
+		const list = selection?.getTextSelectionIds() || [];
+
+		return getTopLevelIds(list, (id: string) => S.Block.getParentLeaf(rootId, id)?.id || '');
 	};
 
 	// Indentation
@@ -1006,15 +1358,16 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			return;
 		};
 
-		const idx = parentElement.childrenIds.indexOf(first.id);
-		const nextId = parentElement.childrenIds[idx - 1];
-		const next = nextId ? S.Block.getLeaf(rootId, nextId) : S.Block.getNextBlock(rootId, first.id, -1);
+		// Indent nests under the previous sibling only, so a first child is a no-op (JS-9844).
+		// Outdent ignores this and targets the parent, which a first child always has.
+		const nextId = getIndentTargetId(parentElement.childrenIds, first.id);
+		const next = nextId ? S.Block.getLeaf(rootId, nextId) : null;
 		const obj = shift ? parent : next;
 		const canTab = obj && !first.isTextTitle() && !first.isTextDescription() && obj.canHaveChildren() && first.isIndentable();
 		
 		if (canTab) {
 			Action.move(rootId, rootId, obj.id, ids, (shift ? I.BlockPosition.Bottom : I.BlockPosition.Inner), () => {
-				if (next && next.isTextToggle()) {
+				if (next && next.canToggle()) {
 					S.Block.toggle(rootId, next.id, true);
 				};
 			});
@@ -1038,9 +1391,17 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			return;
 		};
 
-		const next = S.Block.getNextBlock(rootId, block.id, dir, (it: any) => {
-			return !it.isIcon() && !it.isTextTitle() && !it.isTextDescription() && !it.isFeatured() && !it.isSystem();
+		let next = S.Block.getNextBlock(rootId, block.id, dir, (it: any) => {
+			return !it.isIcon() && !it.isTextTitle() && !it.isTextDescription() && !it.isFeatured() && !it.isSystem() &&
+				!it.isTable() && !it.isTableColumn() && !it.isTableRow() &&
+				ids.every(id => !S.Block.checkIsChild(rootId, id, it.id));
 		});
+
+		if (next && S.Block.checkIsInsideTable(rootId, next.id)) {
+			next = S.Block.getNextBlock(rootId, block.id, dir, (it: any) => {
+				return it.isTable() && ids.every(id => !S.Block.checkIsChild(rootId, id, it.id));
+			});
+		};
 
 		if (!next) {
 			return;
@@ -1072,15 +1433,15 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 
 		Action.move(rootId, rootId, next.id, ids, position, () => { 
-			if (nextParent && nextParent.isTextToggle()) {
+			if (nextParent && (nextParent.canToggle())) {
 				S.Block.toggle(rootId, nextParent.id, true);
 			};
 
-			if (next && next.isTextToggle()) {
+			if (next && next.canToggle()) {
 				S.Block.toggle(rootId, next.id, true);
 			};
 
-			selection.renderSelection(); 
+			selection.renderSelection();
 			focus.scroll(isPopup, ids[0]);
 		});
 	};
@@ -1089,7 +1450,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	const onCtrlShiftArrowBlock = (e: any, pressed: string) => {
 		e.preventDefault();
 
-		const { focused } = focus.state;
+		const { focused, range } = focus.state;
 		const block = S.Block.getLeaf(rootId, focused);
 
 		if (!block) {
@@ -1147,16 +1508,22 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 
 		Action.move(rootId, rootId, next.id, [ block.id ], position, () => {
-			if (nextParent && nextParent.isTextToggle()) {
+			if (nextParent && (nextParent.canToggle())) {
 				S.Block.toggle(rootId, nextParent.id, true);
 			};
 
-			if (next && next.isTextToggle()) {
+			if (next && next.canToggle()) {
 				S.Block.toggle(rootId, next.id, true);
 			};
 
-			focus.apply(); 
-			focus.scroll(isPopup, block.id);
+			// Defer focus restore to after React commits DOM changes.
+			// Without this, React's unmount/remount of the block triggers
+			// a blur event that clears focus.state before the new element mounts.
+			window.setTimeout(() => {
+				focus.set(block.id, range);
+				focus.apply();
+				focus.scroll(isPopup, block.id);
+			}, 0);
 		});
 	};
 
@@ -1174,17 +1541,19 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	const onPageUpDown = (e: any, pressed: string) => {
 		e.preventDefault();
 
-		const container = U.Common.getScrollContainer(isPopup);
-		const containerHeight = container.height();
-		const scrollTop = container.scrollTop();
+		const container = U.Dom.getScrollContainer(isPopup);
+		const containerHeight = container?.clientHeight ?? 0;
+		const scrollTop = container?.scrollTop ?? 0;
 		const dir = pressed.match(/up/i) ? -1 : 1;
 		const scrollAmount = containerHeight * 0.9;
 		const newScrollTop = Math.max(0, scrollTop + (dir * scrollAmount));
 
-		container.scrollTop(newScrollTop);
+		if (container) {
+			container.scrollTop = newScrollTop;
+		};
 
 		window.setTimeout(() => {
-			const containerOffset = container.offset()?.top || 0;
+			const containerOffset = container?.getBoundingClientRect().top ?? 0;
 			const targetY = dir < 0 ? (containerOffset + 100) : (containerOffset + containerHeight - 100);
 			const blocks = S.Block.getBlocks(rootId, it => it.isFocusable());
 
@@ -1192,12 +1561,12 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			let closestDistance = Infinity;
 
 			for (const block of blocks) {
-				const node = $(`.focusable.c${block.id}`);
-				if (!node.length) {
+				const node = U.Dom.select(`.focusable.c${U.Common.esc(block.id)}`);
+				if (!node) {
 					continue;
 				};
 
-				const rect = node.get(0).getBoundingClientRect();
+				const rect = U.Dom.getElementRect(node);
 				const blockY = rect.top + rect.height / 2;
 				const distance = Math.abs(blockY - targetY);
 
@@ -1263,25 +1632,24 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			return;
 		};
 
-		const win = $(window);
-		const st = win.scrollTop();
-		const element = $(`#block-${block.id}`);
-		const value = element.find('#value');
+		const st = window.scrollY;
+		const element = U.Dom.get(`block-${block.id}`);
+		const value = element ? U.Dom.select('#value', element) : null;
 
-		let sRect = U.Common.getSelectionRect();
+		let sRect = U.Dom.getSelectionRect();
 		let vRect: any = {};
-		if (value && value.length) {
-			vRect = value.get(0).getBoundingClientRect();
-		} else 
-		if (element && element.length) {
-			vRect = element.get(0).getBoundingClientRect();
+		if (value) {
+			vRect = U.Dom.getElementRect(value);
+		} else
+		if (element) {
+			vRect = U.Dom.getElementRect(element);
 		};
 
 		if (!sRect) {
 			sRect = vRect;
 		};
 
-		const lh = parseInt(value.css('line-height'));
+		const lh = parseInt(value ? getComputedStyle(value).lineHeight : '0');
 		const sy = sRect.y + st;
 		const vy = vRect.y + st;
 
@@ -1306,6 +1674,11 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	const onMarkBlock = (e: any, type: I.MarkType, text: string, marks: I.Mark[], param: string, range: I.TextRange) => {
 		e.preventDefault();
 
+		range = Mark.trimRange(text, range);
+		if (range.from == range.to) {
+			return;
+		};
+
 		const { focused } = focus.state;
 		const block = S.Block.getLeaf(rootId, focused);
 
@@ -1313,12 +1686,11 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			return;
 		};
 
-		const rect = U.Common.getSelectionRect();
+		const rect = U.Dom.getSelectionRect();
 		const mark = Mark.getInRange(marks, type, range);
-		const win = $(window);
 		const menuParam: any = {
 			classNameWrap: 'fromBlock',
-			rect: rect ? { ...rect, y: rect.y + win.scrollTop() } : null,
+			rect: rect ? { ...rect, y: rect.y + window.scrollY } : null,
 			horizontal: I.MenuDirection.Center,
 			offsetY: 4,
 			data: {
@@ -1342,7 +1714,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			filter = mark.param;
 			newType = mark.type;
 		} else {
-			filter = block.getText().substring(range.from, range.to);
+			filter = text.substring(range.from, range.to);
 		};
 
 		switch (type) {
@@ -1396,6 +1768,10 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 	// Backspace / Delete
 	const onBackspaceBlock = (e: any, range: I.TextRange, pressed: string, length: number, props: any) => {
+		if (readonly) {
+			return;
+		};
+
 		const { isInsideTable } = props;
 		const selection = S.Common.getRef('selectionProvider');
 		const { focused } = focus.state;
@@ -1410,7 +1786,22 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		if (block.isText()) {
 			if (!isDelete && !range.to) {
-				if (block.isTextList() || block.isTextQuote() || block.isTextCallout()) {
+				if (block.isTextToggleHeader() && !length) {
+					const map = {
+						[I.TextStyle.ToggleHeader1]: I.TextStyle.Header1,
+						[I.TextStyle.ToggleHeader2]: I.TextStyle.Header2,
+						[I.TextStyle.ToggleHeader3]: I.TextStyle.Header3,
+					};
+					C.BlockListTurnInto(rootId, [ block.id ], map[block.content.style]);
+				} else
+				if (block.isTextList() || block.isTextParagraph()) {
+					if (block.isTextParagraph()) {
+						ids.length ? blockRemove(block) : blockMerge(block, -1, length);
+					} else {
+						C.BlockListTurnInto(rootId, [ block.id ], I.TextStyle.Paragraph);
+					};
+				} else
+				if (block.isTextQuote() || block.isTextCallout() || block.isTextHeader()) {
 					C.BlockListTurnInto(rootId, [ block.id ], I.TextStyle.Paragraph);
 				} else {
 					ids.length ? blockRemove(block) : blockMerge(block, -1, length);
@@ -1458,17 +1849,19 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			return;
 		};
 
-		Action.move(rootId, rootId, obj.id, [ block.id ], (isShift ? I.BlockPosition.Bottom : I.BlockPosition.Inner), () => {
-			if (isShift) {
-				Action.move(rootId, rootId, block.id, parentElement.childrenIds.slice(idx), I.BlockPosition.Inner);
-			};
+		if (isShift) {
+			Action.move(rootId, rootId, obj.id, [ block.id ], I.BlockPosition.Bottom, () => {
+				focus.setWithTimeout(block.id, { from: range.from, to: range.to }, 50);
+			});
+		} else {
+			Action.move(rootId, rootId, obj.id, [ block.id ], I.BlockPosition.Inner, () => {
+				focus.setWithTimeout(block.id, { from: range.from, to: range.to }, 50);
 
-			focus.setWithTimeout(block.id, { from: range.from, to: range.to }, 50);
-
-			if (next && next.isTextToggle()) {
-				S.Block.toggle(rootId, next.id, true);
-			};
-		});
+				if (next && next.canToggle()) {
+					S.Block.toggle(rootId, next.id, true);
+				};
+			});
+		};
 	};
 
 	// Split
@@ -1484,7 +1877,8 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		const isShift = !!pressed.match('shift');
 		const length = block.getLength();
 		const parent = S.Block.getParentLeaf(rootId, block.id);
-		const replace = !range.to && block.isTextList() && !length;
+		const replace = !range.to && (block.isTextList() || block.isTextQuote() || block.isTextCallout()) && !length;
+		const canToggle = block.canToggle();
 
 		if (block.isTextCode() && isEnter) {
 			return;
@@ -1492,23 +1886,40 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		if (!block.isText() && keyboard.isFocused) {
 			return;
 		};
-		if (block.isText() && !(block.isTextCode() || block.isTextCallout() || block.isTextQuote()) && isShift) {
+		if (block.isText() && !block.isTextCode() && isShift) {
 			return;
 		};
 
 		if (menuCheck()) {
 			return;
 		};
-		
+
+		// Guard against re-entry while a block operation from a previous Enter is still in flight.
+		// On Linux, focus changes during block creation can trigger synthetic key events from input
+		// methods, causing an infinite loop of block creation on empty blocks.
+		if (isEnterProcessing.current) {
+			e.preventDefault();
+			return;
+		};
+
 		e.preventDefault();
 		e.stopPropagation();
+
+		isEnterProcessing.current = true;
+
+		// Release after the focus change settles (focusSet uses a 15ms setTimeout for focus.apply).
+		// The extra delay ensures no stale keydown events sneak through during the focus transition.
+		const releaseEnterGuard = () => {
+			window.setTimeout(() => { isEnterProcessing.current = false; }, 30);
+		};
 
 		if (replace) {
 			if (parent?.isTextList()) {
 				onTabBlock(e, range, true);
+				releaseEnterGuard();
 			} else {
 				C.BlockListTurnInto(rootId, [ block.id ], I.TextStyle.Paragraph, () => {
-					C.BlockTextListClearStyle(rootId, [ block.id ]);
+					C.BlockTextListClearStyle(rootId, [ block.id ], releaseEnterGuard);
 				});
 			};
 		} else
@@ -1516,15 +1927,34 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			blockCreate(block.id, I.BlockPosition.Bottom, {
 				type: I.BlockType.Text,
 				style: I.TextStyle.Paragraph,
-			});
+			}, releaseEnterGuard);
 		} else
-		if (block.isTextToggle() && !Storage.checkToggle(rootId, block.id) && S.Block.getChildrenIds(rootId, block.id).length && !range.to) {
+		if (canToggle && !Storage.checkToggle(rootId, block.id) && (range.from == length)) {
+			blockCreate(block.id, I.BlockPosition.Bottom, {
+				type: I.BlockType.Text,
+				style: I.TextStyle.Paragraph,
+			}, releaseEnterGuard);
+			return;
+		} else
+		if (canToggle && !Storage.checkToggle(rootId, block.id) && S.Block.getChildrenIds(rootId, block.id).length && !range.to) {
 			blockCreate(block.id, I.BlockPosition.Top, {
 				type: I.BlockType.Text,
 				style: I.TextStyle.Paragraph,
+			}, releaseEnterGuard);
+		} else
+		if (block.isTextCallout() && (range.from == length) && (range.to == length)) {
+			blockCreate(block.id, I.BlockPosition.Bottom, {
+				type: I.BlockType.Text,
+				style: I.TextStyle.Paragraph,
+			}, releaseEnterGuard);
+		} else
+		if (block.isTextParagraph() && !length && parent && (parent.canToggle() || parent.isTextCallout() || parent.isTextQuote())) {
+			Action.move(rootId, rootId, parent.id, [ block.id ], I.BlockPosition.Bottom, () => {
+				focusSet(block.id, 0, 0, true);
+				releaseEnterGuard();
 			});
 		} else {
-			blockSplit(block, range, isShift);
+			blockSplit(block, range, isShift, releaseEnterGuard);
 		};
 	};
 
@@ -1558,13 +1988,43 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			return;
 		};
 
+		// Moving down from an open empty toggle header materializes the first child, mirroring click on
+		// the placeholder. The block stays ephemeral: navigating away while it is still empty deletes it
+		// again (checkEphemeralToggleChild), so pass-through navigation never permanently mutates the document
+		if (
+			(dir > 0) &&
+			!readonly &&
+			block.canToggle() &&
+			Storage.checkToggle(rootId, block.id) &&
+			!S.Block.getChildrenIds(rootId, block.id).length
+		) {
+			e.preventDefault();
+
+			// Key repeat can fire again before the create lands — never materialize twice
+			if (emptyToggleEntry.current.pending) {
+				return;
+			};
+
+			emptyToggleEntry.current.pending = true;
+
+			C.BlockCreate(rootId, block.id, I.BlockPosition.Inner, { type: I.BlockType.Text }, (message: any) => {
+				emptyToggleEntry.current.pending = false;
+
+				if (!message.error.code) {
+					emptyToggleEntry.current.blockId = message.blockId;
+					focusSet(message.blockId, 0, 0, true);
+				};
+			});
+			return;
+		};
+
 		let next: I.Block = null;
 
 		const cb = () => {
 			if (!next) {
 				// If block is closed toggle - find next block on the same level
-				if (block && block.isTextToggle() && !Storage.checkToggle(rootId, block.id)) {
-					next = S.Block.getNextBlock(rootId, focused, dir, it => (it.parentId != block.id) && it.isFocusable());
+				if (block && block.canToggle() && !Storage.checkToggle(rootId, block.id)) {
+					next = S.Block.getNextBlock(rootId, focused, dir, it => it.isFocusable() && !S.Block.checkIsChild(rootId, block.id, it.id));
 				} else {
 					next = S.Block.getNextBlock(rootId, focused, dir, it => it.isFocusable());
 				};
@@ -1579,7 +2039,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			const parent = S.Block.getHighestParent(rootId, next.id);
 
 			// If highest parent is closed toggle, next is parent
-			if (parent && parent.isTextToggle() && !Storage.checkToggle(rootId, parent.id)) {
+			if (parent && parent.canToggle() && !Storage.checkToggle(rootId, parent.id)) {
 				next = parent;
 			};
 
@@ -1725,7 +2185,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				cb();
 			};
 		} else {
-			if (block.isTextToggle()) {
+			if (block.canToggle()) {
 				if ((dir < 0) && (range.to == 0)) {
 					S.Block.toggle(rootId, block.id, false);
 				};
@@ -1778,16 +2238,23 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		focus.clear(true);
 
 		blockCreate(block.id, hoverPosition.current, { type: I.BlockType.Text }, (blockId: string) => {
-			$(`.placeholder.c${blockId}`).text(translate('placeholderFilter'));
+			const placeholder = U.Dom.select(`.placeholder.c${blockId}`);
+			if (placeholder) {
+				placeholder.textContent = translate('placeholderFilter');
+			};
 			onMenuAdd(blockId, '', { from: 0, to: 0 }, []);
 		});
 	};
 	
 	const onMenuAdd = (blockId: string, text: string, range: I.TextRange, marks: I.Mark[]) => {
 		const { rootId } = props;
+
+		// A "/" typed as the first character of the virtual placeholder queues this
+		// call until the block is materialized — resolve to the real id
+		blockId = virtualBlock.resolve(blockId);
+
 		const block = S.Block.getLeaf(rootId, blockId);
-		const win = $(window);
-		const rect = U.Common.getSelectionRect();
+		const rect = U.Dom.getSelectionRect();
 
 		if (!block) {
 			return;
@@ -1795,20 +2262,23 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		S.Common.filterSet(range.from, '');
 
-		S.Menu.open('blockAdd', { 
-			element: `#block-${blockId}`,
+		S.Menu.open('blockAdd', {
+			element: `#block-${U.Common.esc(blockId)}`,
 			classNameWrap: 'fromBlock',
 			subIds: J.Menu.add,
-			rect: rect ? { ...rect, y: rect.y + win.scrollTop() } : null,
+			rect: rect ? { ...rect, y: rect.y + window.scrollY } : null,
 			offsetX: () => {
-				const rect = U.Common.getSelectionRect();
+				const rect = U.Dom.getSelectionRect();
 				return rect ? 0 : J.Size.blockMenu;
 			},
 			commonFilter: true,
 			onClose: () => {
 				focus.apply();
 				S.Common.filterSet(0, '');
-				$(`.placeholder.c${blockId}`).text(translate('placeholderBlock'));
+				const ph = U.Dom.select(`.placeholder.c${blockId}`);
+				if (ph) {
+					ph.textContent = translate('placeholderBlock');
+				};
 			},
 			data: {
 				blockId,
@@ -1818,18 +2288,13 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				blockCreate: blockCreate,
 			},
 		});
+
+		analytics.event('ScreenSlashMenu', { route: analytics.route.shortcut });
 	};
 	
 	const onScroll = () => {
-		const { rootId, isPopup } = props;
-		const container = U.Common.getScrollContainer(isPopup);
-		const top = container.scrollTop();
-
-		Storage.setScroll('editor', rootId, top, isPopup);
-
-		raf.cancel(frameScroll.current);
-		frameScroll.current = raf(() => tocRef.current?.onScroll());
-
+		saveScroll();
+		tocRef.current?.onScroll();
 		Preview.previewHide(false);
 	};
 	
@@ -1844,13 +2309,18 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			return;
 		};
 
+		// Cross-block text selection: the middleware trims/cuts the partially selected edge blocks
+		if (selection?.getTextSelection()) {
+			e.preventDefault();
+			Action.copyTextSelection(rootId, mode);
+			return;
+		};
+
 		let ids = selection?.get(I.SelectType.Block, true) || [];
 
 		if (root.isLocked() && !ids.length) {
 			return;
 		};
-
-		e.preventDefault();
 
 		if (!ids.length) {
 			if (range.from != range.to) {
@@ -1860,8 +2330,14 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			ids = ids.concat(S.Block.getLayoutIds(rootId, ids));
 		};
 
+		if (!ids.length) {
+			return;
+		};
+
+		e.preventDefault();
+
 		if (isCut && (ids.length == 1) && (ids[0] == focused)) {
-			focusSet(focused, range.from, range.from, false);
+			focusSet(focused, range.from, range.to, false);
 		};
 
 		Action.copyBlocks(rootId, ids, mode);
@@ -1869,6 +2345,15 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 	const onPasteEvent = (e: any, props: any, data?: any) => {
 		const { isPopup } = props;
+
+		// Dedupe: if the same native paste event already had preventDefault called
+		// (by a block-level React handler or a previous pass through this fn), skip.
+		// Prevents duplicate C.BlockPaste when React-synthetic and window listeners
+		// both reach here, or when the prop-chain forwards the event more than once.
+		const native = e?.nativeEvent ?? e;
+		if (!data && native?.defaultPrevented) {
+			return;
+		};
 
 		if (isPopup !== keyboard.isPopup()) {
 			return;
@@ -1891,8 +2376,9 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			e.preventDefault();
 			onPaste(data);
 		} else {
-			const clipboardItems = (e.clipboardData || e.originalEvent.clipboardData).items;
-			const files = U.Common.getDataTransferFiles(clipboardItems);
+			const cb = e.clipboardData;
+			const clipboardItems = cb?.items;
+			const files = clipboardItems ? U.Common.getDataTransferFiles(clipboardItems) : [];
 
 			if (files.length && !data.files.length) {
 				U.Common.saveClipboardFiles(files, data, data => onPasteEvent(e, props, data));
@@ -1907,28 +2393,41 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		data.anytype = data.anytype || {};
 		data.anytype.range = data.anytype.range || { from: 0, to: 0 };
 
-		const { focused, range } = focus.state;
-		const block = S.Block.getLeaf(rootId, focused);
-		const selection = S.Common.getRef('selectionProvider');
-		const urls = U.String.getUrlsFromText(data.text);
+		let { focused, range } = focus.state;
 
-		if (urls.length && (urls[0].value == data.text) && block && !block.isTextTitle() && !block.isTextDescription() && !block.isTextCode()) {
+		const isVirtual = virtualBlock.isVirtualId(focused);
+		const block = isVirtual ? virtualBlock.getBlock() : S.Block.getLeaf(rootId, focused);
+		const selection = S.Common.getRef('selectionProvider');
+		const trimmedText = data.text.trim();
+		const urls = U.String.getUrlsFromText(trimmedText);
+
+		// A single pasted URL gets the "Paste as" menu in the virtual placeholder
+		// too — the chosen option materializes the placeholder with the content
+		if (urls.length && (urls[0].value == trimmedText) && block && !block.isTextTitle() && !block.isTextDescription() && !block.isTextCode()) {
 			onPasteUrl(urls[0]);
 			return;
+		};
+
+		// Pasting into the virgin virtual placeholder: no block exists yet — paste
+		// at the document bottom (empty target id appends), same as dropping onto
+		// the trailing drop zone. The pasted blocks carry their content, so no
+		// empty block is ever created
+		if (isVirtual) {
+			focused = '';
+			range = { from: 0, to: 0 };
+			virtualBlock.deactivate();
 		};
 
 		let id = '';
 		let from = 0;
 		let to = 0;
 
-		keyboard.disablePaste(true);
-
 		C.BlockPaste(rootId, focused, range, selection?.get(I.SelectType.Block, true) || [], data.anytype.range.to > 0, { ...data, anytype: data.anytype.blocks }, '', (message: any) => {
-			keyboard.disablePaste(false);
-
 			if (message.error.code) {
 				return;
 			};
+
+			selection?.clear();
 
 			let count = 1;
 
@@ -1941,7 +2440,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				message.blockIds.forEach((id: string) => {
 					const block = S.Block.getLeaf(rootId, id);
 
-					if (block && block.isTextToggle()) {
+					if (block && block.canToggle()) {
 						S.Block.toggle(rootId, block.id, true);
 					};
 				});
@@ -1957,13 +2456,13 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				from = to = block.getLength();
 
 				keyboard.setFocus(false);
-			} else 
+			} else
 			if (message.caretPosition >= 0) {
 				id = focused;
 				from = to = message.caretPosition;
 			};
 
-			focusSet(id, from, to, true);
+			focusSet(id, from, to, id != focused);
 			analytics.event('PasteBlock', { count });
 		});
 	};
@@ -1974,11 +2473,22 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		const { focused, range } = focus.state;
 		const currentFrom = range.from;
 		const currentTo = range.to;
-		const block = S.Block.getLeaf(rootId, focused);
+		const isVirtual = virtualBlock.isVirtualId(focused);
+		const block = isVirtual ? virtualBlock.getBlock() : S.Block.getLeaf(rootId, focused);
 
 		if (!block) {
 			return;
 		};
+
+		const route = U.Common.getRouteFromUrl(url);
+
+		let linkParamUrl = url;
+		if (route) {
+			linkParamUrl = `${J.Constant.protocol}://${route}`;
+		};
+
+		const linkParam = U.Common.getLinkParamFromUrl(linkParamUrl);
+		const isAnytypeObject = linkParam.isInside && linkParam.target;
 
 		const marks = U.Common.objectCopy(block.content.marks || []);
 		const currentMark = Mark.getInRange(marks, I.MarkType.Link, range, [ I.MarkOverlap.Left, I.MarkOverlap.Right ]);
@@ -1994,33 +2504,70 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 
 		const isInsideTable = S.Block.checkIsInsideTable(rootId, block.id);
-		const win = $(window);
 		const length = block.getLength();
-		const position = length ? I.BlockPosition.Bottom : I.BlockPosition.Replace;
-		const processor = U.Embed.getProcessorByUrl(url);
-		const canBlock = !isInsideTable && !isLocal;
 
+		// The virtual placeholder has no middleware-side block to replace —
+		// block-creating options append at the document bottom instead
+		const targetId = isVirtual ? '' : focused;
+		const position = isVirtual ? I.BlockPosition.Bottom : ((!length && block.isText()) ? I.BlockPosition.Replace : I.BlockPosition.Bottom);
+		const processor = U.Embed.getProcessorByUrl(url);
+		const canBookmark = !isInsideTable && !isLocal;
+		const isSameSpace = !linkParam.spaceId || (linkParam.spaceId == S.Common.space);
+		const isSameObject = linkParam.target == rootId;
+		const canObject = isAnytypeObject && isSameSpace && !isSameObject && canBookmark;
 		const options: any[] = [
-			!currentMark ? { id: 'link', name: translate('editorPagePasteLink') } : null,
-			canBlock ? { id: 'block', name: translate('editorPageCreateBookmark') } : null,
-			{ id: 'cancel', name: translate('editorPagePasteText') },
-		].filter(it => it);
+			{ name: translate('editorPagePasteAsHeader'), isSection: true }
+		];
 
 		if (processor !== null) {
+			// Embed-compatible URL: Embed first
 			options.push({ id: 'embed', name: translate('editorPagePasteEmbed') });
+		};
+
+		// Build options based on URL type
+		if (canObject) {
+			// Anytype Object Link: Object, Bookmark, URL, Plain Text
+			options.push({ id: 'object', name: translate('editorPagePasteObject') });
+		};
+
+		if (canBookmark) {
+			options.push({ id: 'bookmark', name: translate('editorPagePasteBookmark') });
+		};
+
+		if (!currentMark) {
+			options.push({ id: 'link', name: translate('editorPagePasteLink') });
+		};
+
+		options.push({ id: 'cancel', name: translate('editorPagePasteText') });
+
+		const pasteOrder = Storage.get('pasteOptionOrder') || [];
+		if (pasteOrder.length) {
+			const section = options[0];
+			const cancel = options[options.length - 1];
+			const sortable = options.slice(1, -1);
+			const orderMap = new Map<string, number>(pasteOrder.map((id: string, i: number) => [ id, i ]));
+
+			sortable.sort((a: any, b: any) => {
+				const ai = orderMap.get(a.id) ?? sortable.length;
+				const bi = orderMap.get(b.id) ?? sortable.length;
+				return ai - bi;
+			});
+
+			options.length = 0;
+			options.push(section, ...sortable, cancel);
 		};
 
 		S.Common.clearTimeout('blockContext');
 
-		const menuParam = { 
+		const menuParam = {
 			component: 'select',
-			element: `#block-${focused}`,
-			recalcRect: () => { 
-				const rect = U.Common.getSelectionRect();
-				return rect ? { ...rect, y: rect.y + win.scrollTop() } : null; 
+			element: `#block-${U.Common.esc(focused)}`,
+			recalcRect: () => {
+				const rect = U.Dom.getSelectionRect();
+				return rect ? { ...rect, y: rect.y + window.scrollY } : null;
 			},
 			offsetX: () => {
-				const rect = U.Common.getSelectionRect();
+				const rect = U.Dom.getSelectionRect();
 				return rect ? 0 : J.Size.blockMenu;
 			},
 			onOpen: () => {
@@ -2031,15 +2578,56 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 					});
 				};
 			},
+			onClose: () => {
+				// Deferred one tick: onClose fires right before onSelect, a selected
+				// option has started materializing by the time the check runs.
+				// Dismissed without materializing: release the placeholder if focus
+				// already left it (blur deactivation is suppressed while the menu is open)
+				window.setTimeout(() => {
+					if (isVirtual && !virtualBlock.realId && !virtualBlock.isCreating && (focus.state.focused != virtualBlock.id)) {
+						virtualBlock.deactivate();
+					};
+				});
+			},
 			data: {
 				value: '',
 				options,
+				noFilter: true,
 				onSelect: (event: any, item: any) => {
+					const order = (Storage.get('pasteOptionOrder') || []).filter((it: string) => it != item.id);
+					order.unshift(item.id);
+					Storage.set('pasteOptionOrder', order);
+
+					// Block-creating options append at the document bottom in the
+					// virtual context — the placeholder is no longer the target
+					if (isVirtual && [ 'object', 'bookmark', 'embed' ].includes(item.id)) {
+						virtualBlock.deactivate();
+					};
+
 					let marks = U.Common.objectCopy(block.content.marks || []);
 					let value = block.content.text;
 					let to = 0;
 
 					switch (item.id) {
+						case 'object': {
+							const newBlock = {
+								type: I.BlockType.Link,
+								content: {
+									...U.Data.defaultLinkSettings(),
+									targetBlockId: linkParam.target,
+								},
+							};
+
+							C.BlockCreate(rootId, targetId, position, newBlock, (message: any) => {
+								if (!message.error.code) {
+									blockCreate(message.blockId, I.BlockPosition.Bottom, { type: I.BlockType.Text });
+
+									analytics.event('CreateBlock', { middleTime: message.middleTime, type: I.BlockType.Link });
+								};
+							});
+							break;
+						};
+
 						case 'link': {
 							if (currentFrom == currentTo) {
 								value = U.String.insert(value, url + ' ', currentFrom, currentFrom);
@@ -2049,20 +2637,22 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 							} else {
 								to = currentTo;
 							};
-							
+
 							marks.push({ type: I.MarkType.Link, range: { from: currentFrom, to }, param: url });
 
-							U.Data.blockSetText(rootId, block.id, value, marks, true, () => {
-								focus.set(block.id, { from: to + 1, to: to + 1 });
+							// An empty block forks its identity on first content (BlockReplace),
+							// the write then lands on the new id from the callback message
+							U.Data.blockSetText(rootId, block.id, value, marks, true, (message: any) => {
+								focus.set(message.blockId || block.id, { from: to + 1, to: to + 1 });
 								focus.apply();
 							});
 							break;
 						};
 
-						case 'block': {
+						case 'bookmark': {
 							const bookmark = S.Record.getBookmarkType();
 
-							C.BlockBookmarkCreateAndFetch(rootId, focused, position, url, bookmark?.defaultTemplateId, (message: any) => {
+							C.BlockBookmarkCreateAndFetch(rootId, targetId, position, url, bookmark?.defaultTemplateId, (message: any) => {
 								if (!message.error.code) {
 									blockCreate(message.blockId, I.BlockPosition.Bottom, { type: I.BlockType.Text });
 
@@ -2076,8 +2666,8 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 							value = U.String.insert(block.content.text, url + ' ', currentFrom, currentFrom);
 							to = currentFrom + url.length;
 
-							U.Data.blockSetText(rootId, block.id, value, marks, true, () => {
-								focus.set(block.id, { from: to + 1, to: to + 1 });
+							U.Data.blockSetText(rootId, block.id, value, marks, true, (message: any) => {
+								focus.set(message.blockId || block.id, { from: to + 1, to: to + 1 });
 								focus.apply();
 							});
 							break;
@@ -2085,9 +2675,12 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 						case 'embed': {
 							if (processor !== null) {
-								blockCreate(block.id, position, { type: I.BlockType.Embed, content: { processor, text: url } }, (blockId: string) => {
+								blockCreate(targetId, position, { type: I.BlockType.Embed, content: { processor, text: url } }, (blockId: string) => {
 									blockCreate(blockId, I.BlockPosition.Bottom, { type: I.BlockType.Text });
-									$(`#block-${blockId} .preview`).trigger('click');
+									const previewEl = U.Dom.select(`.preview`, U.Dom.get(`block-${blockId}`));
+									if (previewEl) {
+										previewEl.click();
+									};
 								});
 							};
 							break;
@@ -2106,7 +2699,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	};
 
 	const getClipboardData = (e: any) => {
-		const cb = e.clipboardData || e.originalEvent.clipboardData;
+		const cb = e.clipboardData;
 		const data: any = {
 			text: U.String.normalizeLineEndings(String(cb.getData('text/plain') || '')),
 			html: String(cb.getData('text/html') || ''),
@@ -2154,9 +2747,69 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	
 	const blockMerge = (focused: I.Block, dir: number, length: number) => {
 		const { rootId } = props;
-		const next = S.Block.getNextBlock(rootId, focused.id, dir, it => it.isFocusable());
+		let next = S.Block.getNextBlock(rootId, focused.id, dir, it => it.isFocusable());
 		if (!next) {
 			return;
+		};
+
+		// When backspacing below an open empty toggle, move the block inside it instead of merging into the header
+		if (
+			(dir < 0) &&
+			next.canToggle() &&
+			Storage.checkToggle(rootId, next.id) &&
+			!S.Block.getChildrenIds(rootId, next.id).length &&
+			focused.isIndentable()
+		) {
+			Action.move(rootId, rootId, next.id, [ focused.id ], I.BlockPosition.Inner, () => {
+				focus.setWithTimeout(focused.id, { from: 0, to: 0 }, 50);
+			});
+			return;
+		};
+
+		// When backspacing, if the target is inside a closed toggle, redirect to the toggle header
+		if (dir < 0) {
+			let parent = S.Block.getParentLeaf(rootId, next.id);
+			while (parent && !parent.isPage() && !parent.isLayoutDiv()) {
+				if (parent.canToggle() && !Storage.checkToggle(rootId, parent.id)) {
+					next = parent;
+					break;
+				};
+				parent = S.Block.getParentLeaf(rootId, parent.id);
+			};
+		};
+
+		// Backspace on an empty first child of a toggle: when the toggle has more children,
+		// delete the empty block and keep the caret inside on the next child instead of
+		// merging into the toggle header
+		if ((dir < 0) && !length) {
+			const parent = S.Block.getParentLeaf(rootId, focused.id);
+
+			if (parent && parent.canToggle() && (next.id == parent.id)) {
+				const childrenIds = S.Block.getChildrenIds(rootId, parent.id);
+				const idx = childrenIds.indexOf(focused.id);
+				const nextChild = childrenIds.slice(idx + 1).map(id => S.Block.getLeaf(rootId, id)).find(it => it && it.isFocusable());
+
+				if (nextChild) {
+					focus.clear(true);
+					C.BlockListDelete(rootId, [ focused.id ], (message: any) => {
+						if (!message.error.code) {
+							focusSet(nextChild.id, 0, 0, true);
+							analytics.event('DeleteBlock', { count: 1 });
+						};
+					});
+					return;
+				};
+			};
+		};
+
+		// When deleting at end of a closed toggle, skip its descendants
+		if ((dir > 0) && focused.canToggle() && !Storage.checkToggle(rootId, focused.id)) {
+			next = S.Block.getNextBlock(rootId, focused.id, dir, it => {
+				return it.isFocusable() && !S.Block.checkIsChild(rootId, focused.id, it.id);
+			});
+			if (!next) {
+				return;
+			};
 		};
 
 		let blockId = '';
@@ -2178,16 +2831,31 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				return;
 			};
 
-			if (next) {
-				focusSet(blockId, to, to, true);
-			};
+			// For backspace (dir < 0): previous block survives (next), focus on it
+			// For delete (dir > 0): current block survives (focused), focus on it
+			const focusBlockId = dir < 0 ? next.id : focused.id;
+			focusSet(focusBlockId, to, to, true);
 
 			analytics.event('DeleteBlock', { count: 1 });
 		};
 
+		// When deleting forward into a toggle, preserve the toggle structure
+		if ((dir > 0) && next.canToggle()) {
+			if (!length) {
+				focus.clear(true);
+				C.BlockListDelete(rootId, [ focused.id ], (message: any) => {
+					if (!message.error.code) {
+						focusSet(next.id, 0, 0, true);
+						analytics.event('DeleteBlock', { count: 1 });
+					};
+				});
+			};
+			return;
+		};
+
 		if (next.isText()) {
 			C.BlockMerge(rootId, blockId, targetId, cb);
-		} else 
+		} else
 		if (!length) {
 			focus.clear(true);
 			C.BlockListDelete(rootId, [ focused.id ], cb);
@@ -2208,10 +2876,11 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 	};
 	
-	const blockSplit = (focused: I.Block, range: I.TextRange, isShift: boolean) => {
+	const blockSplit = (focused: I.Block, range: I.TextRange, isShift: boolean, callBack?: () => void) => {
 		const { content } = focused;
 		const isTitle = focused.isTextTitle();
-		const isToggle = focused.isTextToggle();
+		const isHeader = focused.isTextHeader();
+		const isToggle = focused.canToggle();
 		const isCallout = focused.isTextCallout();
 		const isQuote = focused.isTextQuote();
 		const isList = focused.isTextList();
@@ -2220,17 +2889,24 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		const isOpen = Storage.checkToggle(rootId, focused.id);
 		const childrenIds = S.Block.getChildrenIds(rootId, focused.id);
 		const length = focused.getLength();
+		const isMiddle = (range.from != 0) && (range.from != length);
 
 		let style = I.TextStyle.Paragraph;
 		let mode = I.BlockSplitMode.Bottom;
 
-		if (isList || (!isTitle && ((range.from != length) || (range.to != length)))) {
+		if (isList || (!isTitle && !isHeader && ((range.from != length) || (range.to != length)))) {
 			if (isCheckbox && !range.to) {
 				style = content.style;
 			} else {
 				style = range.to ? content.style : I.TextStyle.Paragraph;
 			};
+
 			mode = range.to ? I.BlockSplitMode.Bottom : I.BlockSplitMode.Top;
+		};
+
+		if (isHeader) {
+			mode = range.to ? I.BlockSplitMode.Bottom : I.BlockSplitMode.Top;
+			style = I.TextStyle.Paragraph;
 		};
 
 		if (isCode || (isToggle && isOpen)) {
@@ -2245,13 +2921,15 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			mode = I.BlockSplitMode.Top;
 		};
 
-		if ((isCallout || isQuote) && !isShift) {
-			mode = I.BlockSplitMode.Inner;
-			style = I.TextStyle.Paragraph;
+		if (isCallout || isQuote) {
+			if ((range.from != length) || (range.to != length)) {
+				style = content.style;
+			};
 		};
 
 		C.BlockSplit(rootId, focused.id, range, style, mode, (message: any) => {
 			if (message.error.code) {
+				callBack?.();
 				return;
 			};
 
@@ -2270,25 +2948,24 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			};
 
 			analytics.event('CreateBlock', { middleTime: message.middleTime, type: I.BlockType.Text, style });
+
+			callBack?.();
 		});
 	};
-	
+
 	const blockRemove = (focused?: I.Block) => {
 		const selection = S.Common.getRef('selectionProvider');
 		const ids = selection?.get(I.SelectType.Block) || [];
 
-		S.Menu.closeAll();
-		S.Popup.closeAll([ 'preview' ]);
-
 		let blockIds = [];
 		if (ids.length) {
 			blockIds = [ ...ids ];
-		} else 
+		} else
 		if (focused) {
 			blockIds = [ focused.id ];
 		};
 
-		blockIds = blockIds.filter(id => {  
+		blockIds = blockIds.filter(id => {
 			const block = S.Block.getLeaf(rootId, id);
 			return block && block.isDeletable();
 		});
@@ -2296,6 +2973,9 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		if (!blockIds.length) {
 			return;
 		};
+
+		S.Menu.closeAll();
+		S.Popup.closeAll([ 'preview' ]);
 
 		focus.clear(true);
 
@@ -2309,7 +2989,7 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			const parent = S.Block.getHighestParent(rootId, next.id);
 
 			// If highest parent is closed toggle, next is parent
-			if (parent && parent.isTextToggle() && !Storage.checkToggle(rootId, parent.id)) {
+			if (parent && parent.canToggle() && !Storage.checkToggle(rootId, parent.id)) {
 				next = parent;
 			};
 
@@ -2320,6 +3000,102 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		});
 	};
 	
+	// Removes the content covered by a cross-block text selection, merging the edge blocks like a native editor
+	const deleteTextSelection = (insert?: string, callBack?: () => void) => {
+		const selection = S.Common.getRef('selectionProvider');
+		const textSel = selection?.getTextSelection();
+
+		if (!textSel || isReadonly()) {
+			return;
+		};
+
+		const list = selection.getTextSelectionIds();
+		if (!list.length) {
+			selection?.clearTextSelection();
+			return;
+		};
+
+		const first = S.Block.getLeaf(rootId, textSel.from.id);
+		const last = S.Block.getLeaf(rootId, textSel.to.id);
+
+		if (!first || !last) {
+			selection?.clearTextSelection();
+			return;
+		};
+
+		insert = String(insert || '');
+
+		const sameBlock = first.id == last.id;
+
+		let deleteIds = [];
+		let text = insert;
+		let marks: I.Mark[] = [];
+		let focusId = '';
+		let caret = 0;
+
+		if (first.isText()) {
+			const ft = String(first.content.text || '');
+
+			text = ft.slice(0, textSel.from.range.from) + insert;
+			marks = Mark.cutRange(first.content.marks || [], 0, textSel.from.range.from);
+			focusId = first.id;
+			caret = text.length;
+			deleteIds = list.filter(id => id != first.id);
+
+			const tailSource = sameBlock ? first : (last.isText() ? last : null);
+			if (tailSource) {
+				const lt = String(tailSource.content.text || '');
+				const tailMarks = Mark.cutRange(tailSource.content.marks || [], textSel.to.range.to, lt.length);
+
+				text += lt.slice(textSel.to.range.to);
+				marks = marks.concat(Mark.adjust(tailMarks, 0, caret));
+			};
+		} else
+		if (last.isText() && !sameBlock) {
+			// The first block is removed entirely, the tail of the last text block is kept
+			const lt = String(last.content.text || '');
+
+			text = insert + lt.slice(textSel.to.range.to);
+			marks = Mark.adjust(Mark.cutRange(last.content.marks || [], textSel.to.range.to, lt.length), 0, insert.length);
+			focusId = last.id;
+			caret = insert.length;
+			deleteIds = list.filter(id => id != last.id);
+		} else {
+			deleteIds = [ ...list ];
+		};
+
+		deleteIds = deleteIds.filter(id => {
+			const block = S.Block.getLeaf(rootId, id);
+			return block && block.isDeletable();
+		});
+
+		selection?.clear();
+		S.Menu.closeAll();
+
+		const done = () => {
+			if (focusId) {
+				focusSet(focusId, caret, caret, true);
+			};
+			callBack?.();
+		};
+
+		const remove = () => {
+			if (deleteIds.length) {
+				C.BlockListDelete(rootId, deleteIds, () => done());
+			} else {
+				done();
+			};
+		};
+
+		if (focusId) {
+			U.Data.blockSetText(rootId, focusId, text, marks, true, () => remove());
+		} else {
+			remove();
+		};
+
+		analytics.event('DeleteBlock', { count: deleteIds.length });
+	};
+
 	const onLastClick = (e: any) => {
 		const readonly = isReadonly();
 
@@ -2328,8 +3104,6 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 
 		let last = S.Block.getFirstBlock(rootId, -1, it => it.canCreateBlock());
-		let create = false;
-		let length = 0;
 
 		if (last) {
 			const parent = S.Block.getParentLeaf(rootId, last.id);
@@ -2339,61 +3113,107 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			};
 		};
 
-		if (!last) {
-			create = true;
+		// Only focus-reuse a trailing empty text block created by this session.
+		// Converging into a foreign empty block (from an old client or another
+		// user) makes concurrent typing collide on the same block id and lose
+		// text — render the client-side virtual placeholder below it instead.
+		const reuse = last && last.isText() && !last.isTextCode() && !last.isTextCallout() && !last.getLength() && S.Block.isSessionCreated(last.id);
+
+		if (reuse) {
+			focusSet(last.id, 0, 0, true);
 		} else {
-			if (!last.isText() || last.isTextCode() || last.isTextCallout()) {
-				create = true;
-			} else {
-				length = last.getLength();
-				if (length) {
-					create = true;
-				};
+			virtualBlock.activate(rootId, isPopup);
+			focusSet(J.Constant.blockId.virtualLast, 0, 0, true);
+		};
+	};
+
+	// Key handling for the empty (not yet materialized) virtual placeholder —
+	// it has no store block, so the regular block flows can't act on it
+	const onVirtualKeyDown = (e: any) => {
+		// Enter on the empty placeholder creates a real empty block above it,
+		// mirroring Enter on a real empty trailing block (explicit editing action)
+		keyboard.shortcut('enter', e, () => {
+			if (isEnterProcessing.current) {
+				return;
 			};
+
+			isEnterProcessing.current = true;
+
+			C.BlockCreate(rootId, '', I.BlockPosition.Bottom, { type: I.BlockType.Text, content: { style: I.TextStyle.Paragraph } }, (message: any) => {
+				window.setTimeout(() => { isEnterProcessing.current = false; }, 30);
+
+				if (message.error.code) {
+					return;
+				};
+
+				analytics.event('CreateBlock', { middleTime: message.middleTime, type: I.BlockType.Text, style: I.TextStyle.Paragraph });
+				focusSet(J.Constant.blockId.virtualLast, 0, 0, true);
+			});
+		});
+
+		// Nothing was created — leaving the placeholder just stops rendering it
+		keyboard.shortcut('backspace, arrowup, arrowleft', e, () => {
+			if (virtualBlock.isCreating) {
+				return;
+			};
+
+			const last = S.Block.getFirstBlock(rootId, -1, it => it.isFocusable());
+
+			virtualBlock.deactivate();
+
+			if (last) {
+				const length = last.getLength();
+				focusSet(last.id, length, length, true);
+			} else {
+				focus.clear(true);
+			};
+		});
+
+		keyboard.shortcut('selectAll', e, () => {
+			onSelectAll();
+		});
+	};
+
+	const onVirtualBlur = () => {
+		// The "Paste as" menu blurs the placeholder on item mousedown but its
+		// options still target it — the menu releases the placeholder on close
+		if (S.Menu.isOpen('selectPasteUrl')) {
+			return;
 		};
 
-		if (create) {
-			blockCreate('', I.BlockPosition.Bottom, { type: I.BlockType.Text });
-		} else {
-			focusSet(last.id, length, length, true);
+		// Focus left the placeholder with nothing typed: nothing was created,
+		// nothing to clean up. A materialized placeholder finishes its swap on its own
+		if (!virtualBlock.realId && !virtualBlock.isCreating) {
+			virtualBlock.deactivate();
 		};
+	};
+
+	const onVirtualUpdate = () => {
+		virtualBlock.checkMaterialize();
 	};
 	
 	const resizePage = (callBack?: () => void) => {
 		raf.cancel(frameResize.current);
 		frameResize.current = raf(() => {
-			const node = $(nodeRef.current);
-			const blocks = node.find('.blocks');
-			const last = node.find('#blockLast');
-			const scrollContainer = U.Common.getScrollContainer(isPopup);
-
-			setLayoutWidth(U.Data.getLayoutWidth(rootId));
-
-			if (blocks.length && last.length && scrollContainer.length) {
-				last.css({ height: '' });
-
-				const ct = scrollContainer.offset().top;
-				const ch = scrollContainer.height();
-				const bt = blocks.offset().top;
-				const bh = blocks.outerHeight();
-
-				let height = ch - ct - bt - bh;
-
-				if (bh > ch) {
-					height = Math.max(ch / 2, height);
-				};
-
-				height = Math.max(J.Size.lastBlock, height);
-				last.css({ height });
+			const node = nodeRef.current;
+			if (!node) {
+				return;
 			};
 
+			setLayoutWidth(U.Data.getLayoutWidth(rootId));
+			applyLastBlockHeight();
+
+			tocRef.current?.resize?.();
 			callBack?.();
 		});
 	};
 
 	const focusSet = (id: string, from: number, to: number, scroll: boolean) => {
+		// Set focus state immediately so onFocusHandler can detect programmatic focus
+		focus.set(id, { from, to });
+
+		// Delay applying to DOM to allow React to finish rendering
 		window.setTimeout(() => {
-			focus.set(id, { from, to });
 			focus.apply();
 
 			if (scroll) {
@@ -2402,10 +3222,38 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		}, 15);
 	};
 
+	// A block materialized by arrow-entry into an open empty toggle (onArrowVertical) is ephemeral:
+	// when keyboard navigation moves the caret away while it is still empty, delete it again, so
+	// passing through open empty toggles never permanently mutates the document (JS-8420)
+	const checkEphemeralToggleChild = (nextId: string) => {
+		const id = emptyToggleEntry.current.blockId;
+
+		if (!id || (id == nextId)) {
+			return;
+		};
+
+		emptyToggleEntry.current.blockId = '';
+
+		// The caret left the block through some other interaction — leave it alone
+		if (focus.state.focused != id) {
+			return;
+		};
+
+		const block = S.Block.getLeaf(rootId, id);
+
+		if (!block || block.getLength() || S.Block.getChildrenIds(rootId, id).length) {
+			return;
+		};
+
+		C.BlockListDelete(rootId, [ id ]);
+	};
+
 	const focusNextBlock = (next: I.Block, dir: number) => {
 		if (!next) {
 			return;
 		};
+
+		checkEphemeralToggleChild(next.id);
 
 		const from = dir > 0 ? 0 : next.getLength();
 		focusSet(next.id, from, from, true);
@@ -2414,26 +3262,29 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	const setLayoutWidth = (v: number) => {
 		v = Number(v) || 0;
 
-		const node = $(nodeRef.current);
-		const width = getWidth(v);
-		const elements = node.find('#elements');
-
-		node.css({ width });
-		elements.css({ width, marginLeft: width / 2 });
-
-		if (headerRef.current && headerRef.current.refDrag) {
-			headerRef.current.refDrag.setValue(v);
-			headerRef.current.setPercent(v);
+		const node = nodeRef.current;
+		if (!node) {
+			return;
 		};
 
-		$('.resizable').trigger('resizeInit');
+		const width = getWidth(v);
+		const elements = U.Dom.select('#elements', node);
+
+		U.Dom.css(node, { width: `${width}px` });
+		if (elements) {
+			U.Dom.css(elements, { width: `${width}px`, marginLeft: `${-width / 2}px` });
+		};
+
+		headerRef.current?.refDrag?.setValue(v);
+		headerRef.current?.setPercent(v);
 	};
 
 	const getWidth = (weight: number) => {
 		weight = Number(weight) || 0;
 
-		const container = U.Common.getPageContainer(isPopup);
-		const width = Math.min(container.width() - 96, (1 + weight) * J.Size.editor);
+		const container = U.Dom.getPageContainer(isPopup);
+		const mw = (container?.clientWidth ?? 0) - 96;
+		const width = Math.min(mw, J.Size.editor + (mw - J.Size.editor) * weight);
 
 		return Math.max(300, width);
 	};
@@ -2463,6 +3314,8 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 	const width = U.Data.getLayoutWidth(rootId);
 	const readonly = isReadonly();
+	const object = S.Detail.get(rootId, rootId, [ 'type' ], true);
+	const isTemplate = U.Object.isTemplateType(object.type);
 
 	return (
 		<div 
@@ -2481,11 +3334,11 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			
 			<div id={`editor-${rootId}`} className="editor">
 				<div className="blocks">
-					<Icon id="button-block-add" className="buttonAdd" onClick={onAdd} />
+					<Icon id="button-block-add" name="plus/blockAdd" className="buttonAdd" size={19} onClick={onAdd} />
 
 					<PageHeadEditor 
 						{...props} 
-						ref={ref => headerRef.current = ref}
+						ref={headerRef}
 						onKeyDown={onKeyDownBlock}
 						onKeyUp={onKeyUpBlock}  
 						onMenuAdd={onMenuAdd}
@@ -2495,10 +3348,10 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 						getWrapperWidth={getWrapperWidth}
 					/>
 
-					<Children 
+					<Children
 						{...props}
 						onKeyDown={onKeyDownBlock}
-						onKeyUp={onKeyUpBlock}  
+						onKeyUp={onKeyUpBlock}
 						onMenuAdd={onMenuAdd}
 						onCopy={onCopy}
 						onPaste={onPasteEvent}
@@ -2506,17 +3359,49 @@ const EditorPage = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 						blockRemove={blockRemove}
 						getWrapperWidth={getWrapperWidth}
 					/>
+
+					{virtualBlock.isRendered(rootId, isPopup) && !readonly ? (
+						<Block
+							key="block-virtualLast"
+							{...props}
+							block={virtualBlock.getBlock()}
+							onKeyDown={onKeyDownBlock}
+							onKeyUp={onKeyUpBlock}
+							onMenuAdd={onMenuAdd}
+							onCopy={onCopy}
+							onPaste={onPasteEvent}
+							onUpdate={onVirtualUpdate}
+							onBlur={onVirtualBlur}
+							readonly={readonly}
+							blockRemove={blockRemove}
+							getWrapperWidth={getWrapperWidth}
+							isSelectionDisabled={true}
+							isContextMenuDisabled={true}
+						/>
+					) : ''}
 				</div>
 
-				<TableOfContents ref={tocRef} {...props} />
-				
 				<DropTarget rootId={rootId} id="blockLast" dropType={I.DropType.Block} canDropMiddle={false}>
 					<div id="blockLast" className="blockLast" onClick={onLastClick} />
 				</DropTarget>
+
+				<TableOfContents ref={tocRef} {...props} />
+
+				{!isTemplate ? (
+					<CommentSection
+						rootId={rootId}
+						targetId={rootId}
+						targetType={I.CommentTargetType.Object}
+						readonly={readonly}
+						isPopup={isPopup}
+						messageId={keyboard.getMatch(isPopup)?.params?.messageId}
+						resize={resizePage}
+					/>
+				) : ''}
 			</div>
 		</div>
 	);
 	
-}));
+});
 
 export default EditorPage;

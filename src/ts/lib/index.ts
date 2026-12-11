@@ -4,6 +4,7 @@ import * as M from 'Model';			 // Models
 import * as S from 'Store';			 // Stores
 import * as U from './util';		 // Utils
 import * as C from './api/command';	 // Commands
+import * as H from 'Hook';
 
 import Renderer from './renderer';
 import { dispatcher } from './api/dispatcher';
@@ -16,6 +17,7 @@ import Mark from './mark';
 import Relation from './relation';
 import Dataview from './dataview';
 import { focus } from './focus';
+import { presence } from './presence';
 import { scrollOnMove } from './scrollOnMove';
 import { analytics } from './analytics';
 import { history } from './history';
@@ -26,6 +28,7 @@ import Preview from './preview';
 import Highlight from './highlight';
 import Animation from './animation';
 import { translate } from './translate';
+import Sound, { SYSTEM_SOUND_ID } from './sound';
 import { getSparkOnboardingService } from './service/sparkOnboarding';
 
 export {
@@ -35,9 +38,11 @@ export {
 	S,
 	U,
 	J,
+	H,
 	keyboard,
 	sidebar,
 	focus,
+	presence,
 	Key,
 	Storage,
 	Mark,
@@ -58,5 +63,7 @@ export {
 	Preview,
 	Highlight,
 	Animation,
+	Sound,
+	SYSTEM_SOUND_ID,
 	getSparkOnboardingService,
 };

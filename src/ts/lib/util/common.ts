@@ -1,21 +1,174 @@
-import $ from 'jquery';
-import raf from 'raf';
-import { I, C, S, J, U, Preview, Renderer, translate, Mark, Action, Storage, keyboard } from 'Lib';
-import target from 'Component/selection/target';
-
-const katex = require('katex');
-require('katex/dist/contrib/mhchem');
+import TextJson from 'json/text.json';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
 
 const ALLOWED_KATEX = ['\\url', '\\href', '\\includegraphics'];
+
+let _katex: any = null;
+let _katexLoading: Promise<any> | null = null;
+const getKatex = (): any => {
+	if (_katex) return _katex;
+	if (!_katexLoading) {
+		_katexLoading = import('katex').then(m => {
+			_katex = m.default || m;
+			return import('katex/dist/contrib/mhchem');
+		});
+	};
+	return null;
+};
+
+// Eagerly start loading katex
+getKatex();
 const iconCache: Map<string, string> = new Map();
 
+let _hasOverlayScrollbars: boolean | null = null;
+
 class UtilCommon {
+
+	/**
+	 * Checks if the mouse event button is an auxiliary button (not the main/left button).
+	 * @param {MouseEvent} e - The mouse event.
+	 * @returns {boolean} True if it's an auxiliary button, false otherwise.
+	 */
+	checkAuxButton (e: MouseEvent | React.MouseEvent) {
+		return !!(e.button && (e.button !== 1));
+	};
 
 	/**
 	 * Returns the Electron object from the window, or an empty object if not available.
 	 */
 	getElectron () {
 		return window.Electron || {};
+	};
+
+	/**
+	 * Classifies a filesystem path as a cloud-synced or network location.
+	 * @param {string} [p] - The path to check; empty defaults to the current userData dir.
+	 * @returns {object} { unsafe, kind: ''|'cloud'|'network', provider, path }.
+	 */
+	checkVaultPath (p?: string) {
+		const fallback = { unsafe: false, kind: '', provider: '', path: String(p || '') };
+		const electron = this.getElectron();
+
+		if (!electron.checkVaultPath) {
+			return fallback; // web mode / non-electron
+		};
+
+		try {
+			return electron.checkVaultPath(p || '') || fallback;
+		} catch (e) {
+			return fallback;
+		};
+	};
+
+	/**
+	 * checkVaultPath once the answer is final: on Windows a drive letter is only known to be a mapped network
+	 * drive after its drive lookup, which this waits for (at most timeout ms). Never rejects.
+	 * @param {string} [p] - The path to check; empty defaults to the current userData dir.
+	 * @param {number} [timeout] - Upper bound on the wait; past it, the synchronous answer is used.
+	 * @returns {Promise<any>} Same shape as checkVaultPath.
+	 */
+	checkVaultPathReady (p?: string, timeout?: number): Promise<any> {
+		const electron = this.getElectron();
+		const sync = () => this.checkVaultPath(p);
+
+		if (!electron.checkVaultPathReady) {
+			return Promise.resolve(sync());
+		};
+
+		return new Promise(resolve => {
+			const timer = window.setTimeout(() => resolve(sync()), timeout || 5000);
+			const done = (v: any) => {
+				window.clearTimeout(timer);
+				resolve(v || sync());
+			};
+
+			try {
+				Promise.resolve(electron.checkVaultPathReady(p || '')).then(done, () => done(null));
+			} catch (e) {
+				done(null);
+			};
+		});
+	};
+
+	/**
+	 * Where the data at a path physically lives, as flags only (never the path). Waits for the Windows drive
+	 * lookup, at most timeout ms.
+	 * @param {string} [p] - The path to check; empty defaults to the current userData dir.
+	 * @param {number} [timeout] - Upper bound on the wait.
+	 * @returns {Promise<any>} { kind, provider, driveType, fsType, busType, onSystemDrive, isDefaultWorkdir }, or null when unavailable. Never rejects.
+	 */
+	storageInfo (p?: string, timeout?: number): Promise<any> {
+		const electron = this.getElectron();
+
+		if (!electron.storageInfo) {
+			return Promise.resolve(null); // web mode / non-electron
+		};
+
+		return new Promise(resolve => {
+			const timer = window.setTimeout(() => resolve(null), timeout || 5000);
+			const done = (v: any) => {
+				window.clearTimeout(timer);
+				resolve(v || null);
+			};
+
+			try {
+				Promise.resolve(electron.storageInfo(p || '')).then(done, () => done(null));
+			} catch (e) {
+				done(null);
+			};
+		});
+	};
+
+	/**
+	 * Report tags for a storageInfo result, prefixed storage_. Missing values read 'unknown', never 'local'.
+	 * @param {any} info - Result of storageInfo, or null.
+	 */
+	storageTags (info: any): Record<string, string> {
+		const flag = (v: any) => ((v === true) || (v === false)) ? String(v) : 'unknown';
+
+		info = info || {};
+
+		// "No provider" is only a fact for a location known to be local
+		const provider = info.provider || ((info.kind == 'local') ? 'none' : 'unknown');
+
+		return {
+			storage_kind: String(info.kind || 'unknown'),
+			storage_provider: String(provider),
+			storage_drive_type: String(info.driveType || 'unknown'),
+			storage_fs_type: String(info.fsType || 'unknown'),
+			storage_bus_type: String(info.busType || 'unknown'),
+			storage_on_system_drive: flag(info.onSystemDrive),
+			storage_is_default_workdir: flag(info.isDefaultWorkdir),
+		};
+	};
+
+	/**
+	 * Calls send exactly once with the storage tags for a path: when storageInfo answers (at most timeout ms),
+	 * or at once with all-unknown tags if the page unloads first, so a reload never swallows the report.
+	 * @param {string} p - The path to describe.
+	 * @param {function} send - Receives the tags (see storageTags).
+	 * @param {number} [timeout] - Upper bound on the wait for storageInfo.
+	 */
+	withStorageTags (p: string, send: (tags: Record<string, string>) => void, timeout?: number) {
+		const events = [ 'pagehide', 'beforeunload' ];
+
+		let done = false;
+
+		const finish = (info: any) => {
+			if (done) {
+				return;
+			};
+
+			done = true;
+			events.forEach(it => window.removeEventListener(it, onUnload));
+			send(this.storageTags(info));
+		};
+
+		const onUnload = () => finish(null);
+
+		events.forEach(it => window.addEventListener(it, onUnload));
+		this.storageInfo(p, timeout).then(finish, () => finish(null));
 	};
 
 	/**
@@ -36,7 +189,11 @@ class UtilCommon {
 		};
 		return JSON.parse(JSON.stringify(o));
 	};
-	
+
+	esc (v: any): string {
+		return CSS.escape(String(v));
+	};
+
 	/**
 	 * Returns the length of an object or array.
 	 * @param {any} o - The object or array.
@@ -56,23 +213,36 @@ class UtilCommon {
 	objectCompare (o1: any, o2: any): boolean {
 		o1 = o1 || {};
 		o2 = o2 || {};
-		
+
 		const k1 = Object.keys(o1);
 		const k2 = Object.keys(o2);
-		const v1 = Object.values(o1);
-		const v2 = Object.values(o2);
-		const sort = (c1: any, c2: any) => {
-			if (c1 > c2) return 1;
-			if (c1 < c2) return -1;
-			return 0;
+
+		if (k1.length !== k2.length) {
+			return false;
 		};
-		
-		k1.sort(sort);
-		k2.sort(sort);
-		v1.sort(sort);
-		v2.sort(sort);
-		
-		return this.compareJSON(k1, k2) && this.compareJSON(v1, v2);
+
+		k1.sort();
+		k2.sort();
+
+		for (let i = 0; i < k1.length; i++) {
+			if (k1[i] !== k2[i]) {
+				return false;
+			};
+
+			const v1 = o1[k1[i]];
+			const v2 = o2[k2[i]];
+
+			if ((typeof v1 === 'object') && (typeof v2 === 'object')) {
+				if (!this.objectCompare(v1, v2)) {
+					return false;
+				};
+			} else
+			if (v1 !== v2) {
+				return false;
+			};
+		};
+
+		return true;
 	};
 
 	/**
@@ -208,26 +378,26 @@ class UtilCommon {
 			e.preventDefault();
 
 			if (data.text) {
-				e.clipboardData.setData('text/plain', data.text);
+				e.clipboardData.setData('text/plain', data.text.replace(/\u200B/g, ''));
 			};
 			if (data.html) {
-				e.clipboardData.setData('text/html', data.html);
+				e.clipboardData.setData('text/html', data.html.replace(/\u200B/g, ''));
 			};
 			if (data.anytype) {
 				e.clipboardData.setData('application/json', JSON.stringify(data.anytype));
 			};
 
 			removed = true;
-			document.removeEventListener('copy', handler, true);
+			U.Dom.removeEvent(document, 'copy', handler, true);
 			callBack?.();
 		};
 
-		document.addEventListener('copy', handler, true);
+		U.Dom.addEvent(document, 'copy', handler, true);
 		document.execCommand('copy');
 
 		// Safety cleanup in case execCommand did not trigger the copy event
 		if (!removed) {
-			document.removeEventListener('copy', handler, true);
+			U.Dom.removeEvent(document, 'copy', handler, true);
 		};
 	};
 
@@ -350,9 +520,9 @@ class UtilCommon {
 	 * @returns {object} The grouped map.
 	 */
 	mapToArray (list: any[], field: string): any {
-		list = list|| [] as any[];
-		
-		const map = {} as any;
+		list = list || [];
+
+		const map: Record<string, any[]> = {};
 		for (const item of list) {
 			map[item[field]] = map[item[field]] || [];
 			map[item[field]].push(item);
@@ -368,8 +538,8 @@ class UtilCommon {
 	 */
 	mapToObject (list: any[], field: string) {
 		const obj: any = {};
-		for (let i = 0; i < list.length; i++) {
-			obj[list[i][field]] = list[i];
+		for (const item of list) {
+			obj[item[field]] = item;
 		};
 		return obj;
 	};
@@ -380,75 +550,10 @@ class UtilCommon {
 	 * @returns {any[]} The flattened array.
 	 */
 	unmap (map: any) {
-		let ret: any[] = [] as any[];
-		for (const field in map) {
-			ret = ret.concat(map[field]);
-		};
-		return ret;
+		return Object.values(map).flat();
 	};
 	
-	/**
-	 * Attaches click handlers to links in a jQuery object to open URLs or paths.
-	 * @param {any} obj - The jQuery object containing links.
-	 */
-	renderLinks (obj: any) {
-		const links = obj.find('a');
 
-		links.off('click auxclick');
-		links.on('auxclick', e => e.preventDefault());
-		links.click((e: any) => {
-			const el = $(e.currentTarget);
-			const href = el.attr('href') || el.attr('xlink:href');
-
-			e.preventDefault();
-			el.hasClass('path') ? Action.openPath(href) : Action.openUrl(href);
-		});
-	};
-	
-	/**
-	 * Gets the current selection range in the window.
-	 * @returns {Range|null} The selection range or null if none.
-	 */
-	getSelectionRange (): Range {
-		const sel: Selection = window.getSelection();
-		let range: Range = null;
-
-		if (sel && (sel.rangeCount > 0)) {
-			range = sel.getRangeAt(0);
-		};
-
-		return range;
-	};
-
-	/**
-	 * Gets the bounding rectangle of the current selection.
-	 * @returns {object|null} The rectangle or null if no selection.
-	 */
-	getSelectionRect () {
-		let rect: any = { x: 0, y: 0, width: 0, height: 0 };
-		const range = this.getSelectionRange();
-		if (range) {
-			rect = range.getBoundingClientRect() as DOMRect;
-		};
-		rect = this.objectCopy(rect);
-
-		if (!rect.x && !rect.y && !rect.width && !rect.height) {
-			rect = null;
-		};
-
-		return rect;
-	};
-
-	/**
-	 * Clears the current selection in the document.
-	 */
-	clearSelection () {
-		$(document.activeElement).trigger('blur');
-		const selection = window.getSelection();
-		if (selection) {
-			selection.removeAllRanges();
-		};
-	};
 
 	/**
 	 * Returns the correct plural form of a word based on a count.
@@ -497,6 +602,31 @@ class UtilCommon {
 	};
 
 	/**
+	 * Checks whether the OS draws overlay scrollbars, which appear only while scrolling
+	 * and take up no layout space. True on macOS unless the user selected
+	 * "Show scroll bars: Always" in System Settings.
+	 * Measured once and cached; a preference change applies after restart.
+	 * @returns {boolean} True if scrollbars are overlaid, false if they reserve space.
+	 */
+	hasOverlayScrollbars (): boolean {
+		if (_hasOverlayScrollbars === null) {
+			if (typeof document == 'undefined') {
+				return false;
+			};
+
+			const el = document.createElement('div');
+
+			el.style.cssText = 'position:absolute;top:-9999px;width:100px;height:100px;overflow:scroll;';
+			document.body.appendChild(el);
+
+			_hasOverlayScrollbars = (el.offsetWidth - el.clientWidth) == 0;
+			el.remove();
+		};
+
+		return _hasOverlayScrollbars;
+	};
+
+	/**
 	 * Handles common error codes and shows alerts or popups as needed.
 	 * @param {number} code - The error code.
 	 * @returns {boolean} True if no critical error, false otherwise.
@@ -538,9 +668,20 @@ class UtilCommon {
 			return false;
 		};
 
+		// Self-heal: if the object that failed to open is the stored last-opened for the
+		// current space AND that entry is stale — a legacy entry without a spaceId, or one
+		// belonging to another space — clear it so switching back doesn't keep replaying
+		// the bad open. A valid same-space entry is kept: a transient open failure should
+		// not drop the user's restore point (JS-9815).
+		const space = S.Common.space;
+		const last = Storage.getLastOpened(space);
+		if (last && (last.id == rootId) && (!last.spaceId || (last.spaceId != space))) {
+			Storage.setLastOpened({}, space);
+		};
+
 		S.Popup.open('confirm', {
 			data: {
-				icon: 'error',
+				iconParam: { name: 'popup/header/error', color: 'orange' },
 				title: translate('commonError'),
 				text: translate('popupConfirmObjectOpenErrorText'),
 				textConfirm: translate('popupConfirmObjectOpenErrorButton'),
@@ -568,7 +709,7 @@ class UtilCommon {
 	onErrorUpdate (onConfirm?: () => void) {
 		S.Popup.open('confirm', {
 			data: {
-				icon: 'update',
+				iconParam: { name: 'popup/header/update', color: 'lime' },
 				title: translate('popupConfirmNeedUpdateTitle'),
 				text: translate('popupConfirmNeedUpdateText'),
 				textConfirm: translate('commonUpdate'),
@@ -581,85 +722,7 @@ class UtilCommon {
 		});
 	};
 
-	/**
-	 * Compares an object's property to a new value and returns the change if different.
-	 * @param {any} obj - The object.
-	 * @param {any} change - The change object with newValue and name.
-	 * @returns {any|null} The change if different, otherwise null.
-	 */
-	intercept (obj: any, change: any) {
-		return this.compareJSON(change.newValue, obj[change.name]) ? null : change;
-	};
 
-	/**
-	 * Returns the scroll container jQuery object depending on popup state.
-	 * @param {boolean} isPopup - Whether the context is a popup.
-	 * @returns {JQuery<HTMLElement>} The scroll container.
-	 */
-	getScrollContainer (isPopup: boolean) {
-		return $(`#page.${this.getContainerClassName(isPopup)}`);
-	};
-
-	/**
-	 * Returns the scroll top position of the scroll container.
-	 * @param {boolean} isPopup - Whether the context is a popup.
-	 * @returns {number} The scroll top position.
-	 */
-	getScrollContainerTop (isPopup: boolean) {
-		return Math.ceil(this.getScrollContainer(isPopup).scrollTop());
-	};
-
-	/**
-	 * Returns the container class name based on popup state.
-	 * @param {boolean} isPopup - Whether the context is a popup.
-	 * @returns {string} The container class name.
-	 */
-	getContainerClassName (isPopup: boolean): string {
-		return isPopup ? 'isPopup' : 'isFull';
-	};
-
-	/**
-	 * Returns the page flex container jQuery object depending on popup state.
-	 * @param {boolean} isPopup - Whether the context is a popup.
-	 * @returns {JQuery<HTMLElement>} The page flex container.
-	 */
-	getPageFlexContainer (isPopup: boolean) {
-		return $(`#pageFlex.${this.getContainerClassName(isPopup)}`);
-	};
-
-	/**
-	 * Returns the page container jQuery object depending on popup state.
-	 * @param {boolean} isPopup - Whether the context is a popup.
-	 * @returns {JQuery<HTMLElement>} The page container.
-	 */
-	getPageContainer (isPopup: boolean) {
-		return $(`#page.${this.getContainerClassName(isPopup)}`);
-	};
-
-	/**
-	 * Returns the selector for a cell container based on type.
-	 * @param {string} type - The type of container.
-	 * @returns {string} The selector string.
-	 */
-	getCellContainer (type: string) {
-		switch (type) {
-			default:
-			case 'page':
-				return '#pageFlex.isFull';
-
-			case 'popup':
-				return '#pageFlex.isPopup';
-
-			case 'menuBlockAdd':
-				return `#${type}`;
-
-			case 'popupRelation':
-				return `#${type}-innerWrap`;
-
-			case 'sidebarRight':
-				return `#sidebarRight`;
-		};
-	};
 
 	/**
 	 * Parses URL search parameters into an object.
@@ -675,26 +738,11 @@ class UtilCommon {
 				param[k] = v;
 			});
 
-		} catch (e) { /**/ };
+		} catch (e) { console.warn('[Common] invalid URL params:', e); };
 		return param;
 	};
 
-	/**
-	 * Adds a class to the HTML body with a given prefix and value.
-	 * @param {string} prefix - The class prefix.
-	 * @param {string} v - The value to append.
-	 */
-	addBodyClass (prefix: string, v: string) {
-		const obj = $('html');
-		const reg = new RegExp(`^${prefix}`);
-		const c = String(obj.attr('class') || '').split(' ').filter(it => !it.match(reg));
 
-		if (v) {
-			c.push(U.String.toCamelCase(`${prefix}-${v}`));
-		};
-
-		obj.attr({ class: c.join(' ') });
-	};
 
 	/**
 	 * Finds the closest number in an array to a goal value.
@@ -823,27 +871,24 @@ class UtilCommon {
 			};
 		};
 
-		const timestamp = Date.now();
-
-		for (let i = 0; i < items.length; i++) {
-			const item = items[i];
-
+		for (const item of items) {
 			if (item.path) {
 				ret.push(item);
 				cb();
 			} else {
 				const reader = new FileReader();
 				reader.onload = () => {
-					// Generate unique filename to avoid collisions when multiple files have the same name
-					const parts = String(item.name || 'file').split('.');
-					const ext = parts.length > 1 ? parts.pop() : '';
-					const base = parts.join('.');
-					const uniqueName = ext ? `${base}_${timestamp}_${i}.${ext}` : `${base}_${timestamp}_${i}`;
-
-					ret.push({
-						...item,
-						path: this.getElectron().fileWrite(uniqueName, reader.result, { encoding: 'binary' }),
-					});
+					// Each file gets its own temp folder, so files with the same name do not collide
+					// and the uploaded file keeps its original name
+					try {
+						ret.push({
+							...item,
+							path: this.getElectron().fileWrite(item.name || 'file', reader.result, { encoding: 'binary', unique: true }),
+						});
+					} catch (e) {
+						// A file that cannot be written is skipped, so the rest of the paste still completes
+						console.warn('[Common] saving clipboard file failed:', e);
+					};
 					cb();
 				};
 				reader.onerror = cb;
@@ -878,16 +923,11 @@ class UtilCommon {
 			initial: { opacity: 0, ...param.initial },
 			animate: { opacity: 1, ...param.animate },
 			exit: { opacity: 0, ...param.exit },
-			transition: { type: 'spring', stiffness: 300, damping: 20, ...param.transition } as any,
+			transition: { type: 'tween' as const, duration: 0.2, ease: [ 0.22, 1, 0.36, 1 ], ...param.transition },
 		};
 	};
 
-	/**
-	 * Pauses all audio and video elements on the page.
-	 */
-	pauseMedia () {
-		$('audio, video').each((i: number, item: any) => { item.pause(); });
-	};
+
 
 	/**
 	 * Calculates a percentage of a number.
@@ -899,30 +939,7 @@ class UtilCommon {
 		return Number((num / 100 * percent).toFixed(3));
 	};
 
-	/**
-	 * Returns the event namespace for editor resize events.
-	 * @param {boolean} isPopup - Whether the context is a popup.
-	 * @returns {string} The event namespace.
-	 */
-	getEventNamespace (isPopup: boolean): string {
-		return isPopup ? '-popup' : '';
-	};
 
-	/**
-	 * Triggers a resize event for the editor.
-	 * @param {boolean} isPopup - Whether the context is a popup.
-	 */
-	triggerResizeEditor (isPopup: boolean) {
-		$(window).trigger(`resize.editor${this.getEventNamespace(isPopup)}`);
-	};
-
-	/**
-	 * Get width and height of window DOM node
-	 */
-	getWindowDimensions (): { ww: number; wh: number } {
-		const win = $(window);
-		return { ww: win.width(), wh: win.height() };
-	};
 
 	/**
 	 * Returns the percent value of part/whole.
@@ -943,9 +960,7 @@ class UtilCommon {
 	translateError (command: string, error: any) {
 		const { code, description } = error;
 		const id = U.String.toCamelCase(`error-${command}${code}`);
-		const Text = require('json/text.json');
-
-		return Text[id] ? translate(id) : description;
+		return (TextJson as Record<string, string>)[id] ? translate(id) : description;
 	};
 
 	/**
@@ -965,31 +980,7 @@ class UtilCommon {
 		return href + path.replace(/^\.\//, '/');
 	};
 
-	/**
-	 * Injects CSS into the document head with a given ID.
-	 * @param {string} id - The style element ID.
-	 * @param {string} css - The CSS string.
-	 */
-	injectCss (id: string, css: string) {
-		const head = $('head');
-		const element = $(`<style id="${id}" type="text/css">${css}</style>`);
 
-		head.find(`style#${id}`).remove();
-		head.append(element);
-	};
-
-	/**
-	 * Adds a script tag to the document body with a given ID and source.
-	 * @param {string} id - The script element ID.
-	 * @param {string} src - The script source URL.
-	 */
-	addScript (id: string, src: string) {
-		const body = $('body');
-		const element = $(`<script id="${id}" type="text/javascript" src="${src}"></script>`);
-
-		body.find(`script#${id}`).remove();
-		body.append(element);
-	};
 
 	/**
 	 * Converts a Uint8Array to a string.
@@ -1023,50 +1014,7 @@ class UtilCommon {
 		return k;
 	};
 
-	/**
-	 * Copies computed CSS styles from one element to another.
-	 * @param {HTMLElement} src - The source element.
-	 * @param {HTMLElement} dst - The destination element.
-	 */
-	copyCssSingle (src: HTMLElement, dst: HTMLElement) {
-		const styles = window.getComputedStyle(src, '');
 
-		if (styles.display && (styles.getPropertyValue('display') == 'none')) {
-			return;
-		};
-
-		const css: any = [];
-
-		for (let i = 0; i < styles.length; i++) {
-			const name = styles[i];
-			const value = styles.getPropertyValue(name);
-
-			css[name] = value;
-			css.push(`${name}: ${value}`);
-		};
-
-		css.push('visibility: visible');
-		dst.style.cssText = css.join('; ');
-	};
-
-	/**
-	 * Recursively copies computed CSS styles from one element and its children to another.
-	 * @param {HTMLElement} src - The source element.
-	 * @param {HTMLElement} dst - The destination element.
-	 */
-	copyCss (src: HTMLElement, dst: HTMLElement) {
-		this.copyCssSingle(src, dst);
-
-		const srcList = src.getElementsByTagName('*');
-		const dstList = dst.getElementsByTagName('*');
-
-		for (let i = 0; i < srcList.length; i++) {
-			const srcElement = srcList[i] as HTMLElement;
-			const dstElement = dstList[i] as HTMLElement;
-
-			this.copyCssSingle(srcElement, dstElement);
-		};
-	};
 
 	/**
 	 * Shows a browser notification with a title and text, and handles click events.
@@ -1113,6 +1061,11 @@ class UtilCommon {
 	 */
 	getLatex (input: string) {
 		if (!input || (input.indexOf('$') < 0)) {
+			return input;
+		};
+
+		const katex = getKatex();
+		if (!katex) {
 			return input;
 		};
 
@@ -1177,99 +1130,15 @@ class UtilCommon {
 				continue;
 			};
 
-			const escaped = U.String.htmlSpecialChars(m).replace(/\$/g, '&#36;');
+			// The source goes into an attribute, quotes in it would end the attribute early
+			const escaped = U.String.htmlSpecialChars(m).replace(/"/g, '&quot;').replace(/\$/g, '&#36;');
 			res = res.replace(m, `<${tag} data-latex="${escaped}" data-latex-length="${m.length}">${render(body)}</${tag}>`);
 		};
 
 		return res;
 	};
 
-	/**
-	 * Calculates text offset from DOM selection, accounting for rendered LaTeX elements.
-	 * LaTeX elements store their original text length in data-latex-length attribute.
-	 * @param {HTMLElement} root - The root editable element.
-	 * @param {Node} container - The selection container node.
-	 * @param {number} offset - The selection offset within the container.
-	 * @returns {number} The calculated text offset.
-	 */
-	getSelectionOffsetWithLatex (root: HTMLElement, container: Node, offset: number): number {
-		let result = 0;
 
-		const walk = (node: Node): boolean => {
-			if (node.nodeType === Node.ELEMENT_NODE) {
-				const el = node as HTMLElement;
-
-				if (el.tagName?.toLowerCase() === 'markuplatex') {
-					const latexLength = parseInt(el.dataset.latexLength || '0', 10);
-
-					if (el.contains(container)) {
-						// Selection is inside LaTeX - position at end of LaTeX
-						result += latexLength;
-						return true;
-					};
-
-					// Skip children and add original length
-					result += latexLength;
-					return false;
-				};
-
-				// Process children for non-latex elements
-				for (let i = 0; i < node.childNodes.length; i++) {
-					if (walk(node.childNodes[i])) {
-						return true;
-					};
-				};
-
-				return false;
-			};
-
-			if (node.nodeType === Node.TEXT_NODE) {
-				if (node === container) {
-					result += offset;
-					return true;
-				};
-
-				result += node.textContent?.length || 0;
-				return false;
-			};
-
-			return false;
-		};
-
-		walk(root);
-		return result;
-	};
-
-	/**
-	 * Toggles the open/closed state of an element with animation.
-	 * @param {any} obj - The jQuery object to toggle.
-	 * @param {number} delay - The animation delay in ms.
-	 */
-	toggle (obj: any, delay: number, isOpen: boolean, callBack?: () => void) {
-		if (isOpen) {
-			const height = obj.outerHeight();
-
-			obj.css({ height, overflow: 'hidden' });
-
-			raf(() => obj.addClass('anim').css({ height: 0 }));
-			window.setTimeout(() => {
-				obj.removeClass('isOpen anim');
-				callBack?.();
-			}, delay);
-		} else {
-			obj.css({ height: 'auto' });
-
-			const height = obj.outerHeight();
-
-			obj.css({ height: 0 }).addClass('anim');
-
-			raf(() => obj.css({ height }));
-			window.setTimeout(() => {
-				obj.removeClass('anim').addClass('isOpen').css({ height: 'auto', overflow: 'visible' });
-				callBack?.();
-			}, delay);
-		};
-	};
 
 	/**
 	 * Updates an SVG image's attributes and caches the result.
@@ -1290,30 +1159,28 @@ class UtilCommon {
 
 		let ret = '';
 		try {
-			const chunk = src.split('base64,')[1];
-			const decoded = atob(chunk).replace(/_COLOR_VAR_/g, fill);
-			const obj = $(decoded);
-			const attr: any = {};
+			const decoded = src.includes('base64,')
+				? atob(src.split('base64,')[1]).replace(/_COLOR_VAR_/g, fill)
+				: src.replace(/_COLOR_VAR_/g, fill);
+			const parser = new DOMParser();
+			const doc = parser.parseFromString(decoded, 'image/svg+xml');
+			const el = doc.documentElement;
 
 			if (size) {
-				attr.width = size;
-				attr.height = size;
+				el.setAttribute('width', String(size));
+				el.setAttribute('height', String(size));
 			};
 
 			if (fill) {
-				attr.fill = fill;
+				el.setAttribute('fill', fill);
 			};
 
 			if (stroke) {
-				attr.stroke = stroke;
+				el.setAttribute('stroke', stroke);
 			};
 
-			if (this.objectLength(attr)) {
-				obj.attr(attr);
-			};
-			
-			ret = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(obj[0].outerHTML)));
-		} catch (e) { /**/ };
+			ret = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(el.outerHTML)));
+		} catch (e) { console.warn('[Common] SVG encoding failed:', e); };
 
 		iconCache.set(key, ret);
 		return ret;
@@ -1369,21 +1236,22 @@ class UtilCommon {
 				};
 
 			};
-		} catch (e) { /**/ };
+		} catch (e) { console.warn('[Common] URL parsing failed:', e); };
 
 		return ret;
 	};
 
-	getLinkParamFromUrl (url: string): { route: string; target: string; spaceId: string; isInside: boolean; } {
+	getLinkParamFromUrl (url: string): { route: string; target: string; spaceId: string; messageId: string; isInside: boolean; } {
 		const ret = {
 			route: '',
 			target: '',
 			spaceId: '',
+			messageId: '',
 			isInside: U.String.urlScheme(url) == J.Constant.protocol,
 		};
 
 		if (ret.isInside) {
-			ret.route = url.split(':/')[1];
+			ret.route = url.split(':/')[1] || '';
 
 			const search = url.split('?')[1];
 			if (search) {
@@ -1391,11 +1259,13 @@ class UtilCommon {
 
 				ret.target = searchParam.objectId;
 				ret.spaceId = searchParam.spaceId;
+				ret.messageId = searchParam.messageId;
 			} else {
 				const routeParam = U.Router.getParam(ret.route);
 
 				ret.target = routeParam.id;
 				ret.spaceId = routeParam.spaceId;
+				ret.messageId = routeParam.messageId;
 			};
 		} else {
 			ret.target = url;
@@ -1438,48 +1308,13 @@ class UtilCommon {
 	showWhatsNew (param?: Partial<I.PopupParam>) {
 		param = param || {};
 		param.data = param.data || {};
-		param.data.document = 'whatsNew';	
+		param.data.document = 'whatsNew';
+		param.onClose = () => {
+			Survey.checkCommon();
+		};
 
 		S.Popup.open('help', param);
 		Storage.set('whatsNew', false);
-	};
-
-	/**
-	 * Scrolls to header in Table of contents
-	 * @param {string} rootId - The root ID of the page.
-	 * @param {any} item - The item to scroll to.
-	 * @param {boolean} isPopup - Whether the context is a popup.
-	 * @returns {void}
-	 */
-	scrollToHeader (rootId: string, item: any, isPopup: boolean) {
-		const node = $(`.focusable.c${item.id}`);
-
-		if (!node.length) {
-			return;
-		};
-
-		const container = this.getScrollContainer(isPopup);
-
-		if (item.block && item.block.isTextTitle()) {
-			container.scrollTop(0);
-			return;
-		};
-
-		const toggles = node.parents(`.block.${U.Data.blockTextClass(I.TextStyle.Toggle)}`);
-
-		if (toggles.length) {
-			const toggle = $(toggles.get(0));
-			if (!toggle.hasClass('isToggled')) {
-				S.Block.toggle(rootId, toggle.attr('data-id'), true);
-			};
-		};
-
-		const no = node.offset().top;
-		const st = container.scrollTop();
-		const offset = 20;
-		const y = Math.max(J.Size.header + offset, no - container.offset().top + st - J.Size.header - offset);
-
-		container.scrollTop(y);
 	};
 
 	/**
@@ -1518,19 +1353,7 @@ class UtilCommon {
 		return usage;
 	};
 
-	getMaxScrollHeight (isPopup: boolean): number {
-		const container = this.getScrollContainer(isPopup);
-		if (!container.length) {
-			return 0;
-		};
 
-		const el = container.get(0);
-		return el.scrollHeight - el.clientHeight;
-	};
-
-	getAppContainerHeight () {
-		return $('#appContainer').height();
-	};
 
 	getMembershipPriceString (price?: I.MembershipAmount): string {
 		if (!price) {
@@ -1579,6 +1402,64 @@ class UtilCommon {
 
 		ret.push('help');
 		return ret.join('/');
+	};
+
+	tabTooltipShow (data: any) {
+		const spaceview = U.Space.getSpaceviewBySpaceId(data.spaceId);
+		if (!spaceview) {
+			return;
+		};
+
+		const { routeParam } = data;
+		let headerObject = spaceview;
+
+		if ((routeParam?.action == 'settings') && !this.getSpaceSettingsPages().includes(routeParam?.id)) {
+			const profile = U.Space.getProfile();
+			if (profile && !profile._empty_) {
+				headerObject = profile;
+			};
+		};
+
+		Preview.previewShow({
+			rect: { x: data.offsetLeft, y: 0, width: data.width, height: 0 },
+			classNameWrap: 'isTab',
+			object: headerObject,
+			target: headerObject.id,
+			noUnlink: true,
+			noEdit: true,
+			passThrough: true,
+			noAnimation: true,
+			noOffset: true,
+			typeX: I.MenuDirection.Left,
+			relatedData: {
+				action: routeParam?.action,
+				name: data?.objectName,
+				object: data?.objectData,
+			},
+			delay: 0,
+			type: I.PreviewType.Tab,
+		});
+	};
+
+	tabTooltipHide () {
+		Preview.previewHide(true);
+	};
+
+	applyAutoDownload (value: number) {
+		C.FileSetAutoDownload(value > 0, false);
+		
+		if (value >= 0) {
+			C.FileAutoDownloadSetLimit(value);
+		};
+	};
+
+	getSpaceSettingsPages (): string[] {
+		return [
+			'spaceIndex', 'spaceStorage', 'spaceShare', 'spaceNotifications', 'spaceDeletionAudit',
+			'importIndex', 'importNotion', 'importNotionWarning', 'importCsv', 'importObsidian',
+			'exportIndex', 'exportProtobuf', 'exportMarkdown', 'exportAnyBlockV2',
+			'set', 'relation', 'archive',
+		];
 	};
 
 };

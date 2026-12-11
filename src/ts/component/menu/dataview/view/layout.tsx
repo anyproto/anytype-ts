@@ -1,13 +1,10 @@
 import React, { forwardRef, useRef, useEffect, useImperativeHandle, useState } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
-import { I, C, S, U, J, analytics, keyboard, translate, Dataview, Relation } from 'Lib';
 import { Label, Icon, MenuItemVertical } from 'Component';
+import * as I from 'Interface';
 
-const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
+const MenuViewLayout = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
-	const { config } = S.Common;
-	const { param, setActive, onKeyDown, getId, getSize } = props;
+	const { param, setActive, onKeyDown, getId, getSize, position } = props;
 	const { data, className, classNameWrap } = param;
 	const { rootId, blockId, readonly, onSave, onSelect, isInline, getTarget } = data;
 	const view = data.view.get();
@@ -18,13 +15,17 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	const saveParam = useRef<any>({});
 	const { type } = saveParam.current;
 	const [ dummy, setDummy ] = useState(0);
+	const isUnmountedRef = useRef(false);
 
 	useEffect(() => {
 		saveParam.current = U.Common.objectCopy(data.view.get());
 		setDummy(dummy + 1);
 		rebind();
+		position();
 
 		return () => {
+			isUnmountedRef.current = true;
+
 			unbind();
 			save();
 			menuClose();
@@ -32,34 +33,42 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	}, []);
 
 	useEffect(() => {
-		rebind();
 		setActive();
+		position();
 	});
 
 	const rebind = () => {
 		unbind();
 
-		$(window).on('keydown.menu', e => onKeyDownHandler(e));
+		U.Dom.addEvent(window, 'keydown', onKeyDownHandler);
 		window.setTimeout(() => setActive(), 15);
 	};
 	
 	const unbind = () => {
-		$(window).off('keydown.menu');
+		U.Dom.removeEvent(window, 'keydown', onKeyDownHandler);
 	};
 	
 	const onKeyDownHandler = (e: any) => {
+		// A leaked window listener must never act for a dead menu — bail before
+		// any preventDefault or it silently eats the key app-wide until restart
+		if (isUnmountedRef.current) {
+			return;
+		};
+
 		const item = getItems()[n.current];
 
 		let ret = false;
 
-		keyboard.shortcut('space', e, () => {
-			if ([ 'hideIcon', 'coverFit', 'wrapContent' ].includes(item.id)) {
-				e.preventDefault();
+		if (item) {
+			keyboard.shortcut('space', e, () => {
+				if ([ 'hideIcon', 'coverFit', 'wrapContent' ].includes(item.id)) {
+					e.preventDefault();
 
-				onSwitch(e, item.id, !view[item.id]);
-				ret = true;
-			};
-		});
+					onSwitch(e, item.id, !view[item.id]);
+					ret = true;
+				};
+			});
+		};
 
 		if (ret) {
 			return;
@@ -73,7 +82,7 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			return;
 		};
 	
-		const isBoard = saveParam.current.type == I.ViewType.Board;
+				const isBoard = saveParam.current.type == I.ViewType.Board;
 		const isCalendar = saveParam.current.type == I.ViewType.Calendar;
 		const clearGroups = isBoard && saveParam.current.groupRelationKey && (view.groupRelationKey != saveParam.current.groupRelationKey);
 
@@ -92,10 +101,13 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		Dataview.viewUpdate(rootId, blockId, view.id, saveParam.current, () => {
 			if (clearGroups) {
 				Dataview.groupUpdate(rootId, blockId, view.id, []);
-				C.BlockDataviewGroupOrderUpdate(rootId, blockId, { viewId: view.id, groups: [] }, onSave);
-			} else 
-			if (onSave) {
-				onSave();
+				C.BlockDataviewGroupOrderUpdate(rootId, blockId, { viewId: view.id, groups: [] }, () => {
+					onSave?.();
+					U.Dom.eventDispatch(window, 'updateDataviewData');
+				});
+			} else {
+				onSave?.();
+				U.Dom.eventDispatch(window, 'updateDataviewData');
 			};
 		});
 
@@ -103,8 +115,9 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	};
 
 	const getSections = () => {
-		const { type, coverRelationKey, cardSize, coverFit, wrapContent, groupRelationKey, endRelationKey, groupBackgroundColors, hideIcon, pageLimit } = saveParam.current;
+		const { type, coverRelationKey, cardSize, listSize, coverFit, wrapContent, groupRelationKey, endRelationKey, groupBackgroundColors, hideIcon, pageLimit } = saveParam.current;
 		const isGrid = type == I.ViewType.Grid;
+		const isList = type == I.ViewType.List;
 		const isGallery = type == I.ViewType.Gallery;
 		const isBoard = type == I.ViewType.Board;
 		const isCalendar = type == I.ViewType.Calendar;
@@ -119,6 +132,14 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 				id: 'wrapContent', name: translate('menuDataviewViewEditWrapContent'), withSwitch: true, switchValue: wrapContent,
 				onSwitch: (e: any, v: boolean) => onSwitch(e, 'wrapContent', v),
 			});
+		};
+
+		if (isList) {
+			const listSizeOption = Relation.getListSizeOptions().find(it => it.id == listSize);
+
+			settings = settings.concat([
+				{ id: 'listSize', name: translate('menuDataviewViewEditListSize'), caption: (listSizeOption ? listSizeOption.name : translate('commonSelect')), arrow: true },
+			]);
 		};
 
 		if (isGallery) {
@@ -228,7 +249,7 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		if (!isReadonly) {
 			options = options.concat([
 				{ isDiv: true },
-				{ id: 'addRelation', icon: 'plus', name: translate('commonAddRelation') },
+				{ id: 'addRelation', iconParam: { name: 'plus/menu' }, name: translate('commonAddRelation') },
 			]);
 		};
 
@@ -242,7 +263,7 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		};
 
 		const { type, groupRelationKey } = saveParam.current;
-		const element = `#${getId()} #item-${item.id}`;
+		const element = `#${getId()} #item-${U.Common.esc(item.id)}`;
 		const groupOptions = getGroupOptions();
 
 		const menuParam: I.MenuParam = { 
@@ -254,11 +275,11 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			vertical: I.MenuDirection.Center,
 			isSub: true,
 			onOpen: context => {
-				$(element).addClass('active');
+				U.Dom.addClass(U.Dom.select(element), 'active');
 				menuContext.current = context;
 			},
 			onClose: () => {
-				$(element).removeClass('active');
+				U.Dom.removeClass(U.Dom.select(element), 'active');
 				menuContext.current = null;
 			},
 			rebind,
@@ -311,6 +332,15 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 				menuId = 'select';
 				menuParam.data = Object.assign(menuParam.data, {
 					options: Relation.getPageLimitOptions(type, isInline),
+				});
+				break;
+			};
+
+			case 'listSize': {
+				menuId = 'select';
+				menuParam.data = Object.assign(menuParam.data, {
+					value: String(saveParam.current.listSize),
+					options: Relation.getListSizeOptions(),
 				});
 				break;
 			};
@@ -422,9 +452,18 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	};
 
 	const sections = getSections();
+	const viewIconMap = {
+		[I.ViewType.Grid]: 'dataview/view/grid',
+		[I.ViewType.List]: 'dataview/view/list',
+		[I.ViewType.Gallery]: 'dataview/view/gallery',
+		[I.ViewType.Board]: 'dataview/view/kanban',
+		[I.ViewType.Calendar]: 'dataview/view/calendar',
+		[I.ViewType.Graph]: 'dataview/view/graph',
+	};
+
 	const layouts = U.Menu.getViews().map((it: any) => {
 		it.sectionId = 'type';
-		it.icon = `view c${it.id}`;
+		it.icon = viewIconMap[it.id] || `view c${it.id}`;
 		return it;
 	});
 
@@ -444,7 +483,7 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 				onClick={e => onClick(e, item)}
 				onMouseEnter={menuClose}
 			>
-				<Icon className={item.icon} />
+				<Icon name={item.icon} size={56} />
 				<Label text={item.name} />
 			</div>
 		);
@@ -491,6 +530,6 @@ const MenuViewLayout = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		</div>
 	);
 
-}));
+});
 
 export default MenuViewLayout;

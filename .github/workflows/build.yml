@@ -17,16 +17,11 @@ jobs:
         os:
           - macos-15
           - ubuntu-22.04
-          - windows-latest
+          - windows-2025
 
     steps:
-      - name: Setup
-        run: |
-          git config --global url."https://${{secrets.USER}}:${{secrets.TOKEN}}@github.com/".insteadOf "https://github.com/"
-          git config --global url."https://${{secrets.USER}}:${{secrets.TOKEN}}@api.github.com/".insteadOf "https://api.github.com/"
-
       - name: Install Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v7
         with:
           go-version: '1.22'
           check-latest: true
@@ -39,7 +34,7 @@ jobs:
           echo $(go env GOPATH)/bin >> $GITHUB_PATH
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: 3.11
 
@@ -50,16 +45,22 @@ jobs:
 
       - name: Setup .NET 9
         if: ${{ startsWith(matrix.os, 'windows-') }}
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '9.0.x'
 
       - name: Install AzureSignTool
         if: ${{ startsWith(matrix.os, 'windows-') }}
-        run: dotnet tool install --global AzureSignTool --version 6.0.1
+        run: dotnet tool install --global AzureSignTool --version 7.0.1
 
       - name: Check out Git repository
-        uses: actions/checkout@v1
+        uses: actions/checkout@v7
+
+      # Must run after checkout: with these credentials in the URL, checkout's fetch hangs in the macOS keychain credential helper.
+      - name: Setup
+        run: |
+          git config --global url."https://${{secrets.USER}}:${{secrets.TOKEN}}@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://${{secrets.USER}}:${{secrets.TOKEN}}@api.github.com/".insteadOf "https://api.github.com/"
 
       - name: Fail if middleware.version contains nightly
         shell: bash
@@ -99,21 +100,44 @@ jobs:
             exit 1
           fi
 
-      - name: Install Node.js, NPM and Yarn
-        uses: actions/setup-node@v4
+      - name: Verify git tag matches package.json version
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tag="${GITHUB_REF_NAME}"
+          tag_version="${tag#v}"
+
+          pkg_version="$(jq -r '.version' package.json)"
+
+          echo "git tag version: $tag_version"
+          echo "package.json version: $pkg_version"
+
+          if [[ "$tag_version" != "$pkg_version" ]]; then
+            echo "::error::Git tag version ($tag_version) does not match package.json version ($pkg_version)"
+            exit 1
+          fi
+
+      - name: Install Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 25.2.1
 
-      - name: Install Webpack
-        run: npm install --save-dev webpack-cli --legacy-peer-deps
+      - name: Setup bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install
 
       - name: Update locale
-        run: npm run update:locale
+        run: bun run update:locale
         env:
           GITHUB_TOKEN: ${{secrets.TOKEN}}
 
       #- name: Update Deps
-      #  run: npm run build:deps
+      #  run: bun run build:deps
 
       - name: Update Addon only AMD
         if: ${{ startsWith(matrix.os, 'windows-') }}
@@ -128,29 +152,130 @@ jobs:
           ./update-ci.sh --user="${{secrets.USER}}" --token="${{secrets.TOKEN}}" --os="${{matrix.os}}" --middleware-version="$( cat middleware.version )" --arch="arm"
           ./update-ci.sh --user="${{secrets.USER}}" --token="${{secrets.TOKEN}}" --os="${{matrix.os}}" --middleware-version="$( cat middleware.version )" --arch="amd"
 
+      - name: Install Protoc
+        shell: bash
+        env:
+          PROTOC_VERSION: "23.4"
+        run: |
+          set -euo pipefail
+          case "${{ runner.os }}" in
+            Linux)   ZIP="protoc-${PROTOC_VERSION}-linux-x86_64.zip" ;;
+            macOS)   ZIP="protoc-${PROTOC_VERSION}-osx-universal_binary.zip" ;;
+            Windows) ZIP="protoc-${PROTOC_VERSION}-win64.zip" ;;
+            *)       echo "Unsupported OS: ${{ runner.os }}"; exit 1 ;;
+          esac
+          DEST="$HOME/protoc"
+          mkdir -p "$DEST"
+          curl -fsSL -o "$DEST/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/${ZIP}"
+          unzip -o "$DEST/protoc.zip" -d "$DEST"
+          rm "$DEST/protoc.zip"
+          echo "$DEST/bin" >> "$GITHUB_PATH"
+          "$DEST/bin/protoc" --version
+
+      - name: Generate protobuf TypeScript bindings
+        run: bash scripts/generate-protos.sh --from-dist
+
       - name: Build Native Messaging Host Windows
         if: ${{ startsWith(matrix.os, 'windows-') }}
-        run: npm run build:nmh-win
+        run: bun run build:nmh-win
         env:
           CGO_ENABLED: 0
 
       - name: Build Native Messaging Host
         if: ${{ !startsWith(matrix.os, 'windows-') }}
-        run: npm run build:nmh
+        run: bun run build:nmh
         env:
           CGO_ENABLED: 0
 
-      - name: Build Front Mac OS
+      # Before the frontend build: scripts/prepare-forwarder.js signs anytype-mcp (the Connect-to-AI forwarder) with the
+      # same Developer ID identity the app gets, and scripts/build-mcp.js packs those signed bytes into Anytype.mcpb
+      - name: Import macOS certificates
         if: ${{ startsWith(matrix.os, 'macos-') }}
-        uses: samuelmeuli/action-electron-builder@v1
-        with:
-          github_token: ${{secrets.TOKEN}}
-          mac_certs: ${{ secrets.MAC_CERT_TEXT }}
-          mac_certs_password: ${{ secrets.MAC_CERT_PASS }}
-          release: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          args: --arm64 --x64
+        run: |
+          echo "$MAC_CERT_TEXT" | base64 --decode > certificate.p12
+          security create-keychain -p actions build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p actions build.keychain
+          security import certificate.p12 -k build.keychain -P "$MAC_CERT_PASS" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions build.keychain
+        env:
+          MAC_CERT_TEXT: ${{ secrets.MAC_CERT_TEXT }}
+          MAC_CERT_PASS: ${{ secrets.MAC_CERT_PASS }}
+
+      # Windows: the forwarder (dist/anytype-mcp.exe) is signed in a step of its own: scripts/prepare-forwarder.js checks it
+      # (namespace, revision, `version --json` run with none of this step's secrets), signs it with the existing hook
+      # electron/hook/sign.js (AzureSignTool, the secrets of the packaging step) and checks the signature (valid,
+      # timestamped, our publisher). "Build frontend" runs prepare-forwarder.js again without the secrets and keeps that exe
+      - name: Sign the forwarder Windows
+        if: ${{ startsWith(matrix.os, 'windows-') }}
+        run: node scripts/prepare-forwarder.js
+        env:
+          FORWARDER_SIGN_REQUIRED: '1'
+          WIN_PUBLISHER_SUBJECT: ${{ vars.WIN_PUBLISHER_SUBJECT }}
+          AZURE_KEY_VAULT_URI: ${{ secrets.AZURE_KEY_VAULT_URI }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_CERT_NAME: ${{ secrets.AZURE_CERT_NAME }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+
+      # No Azure secret here: Vite, its plugins and the downloaded forwarder's probe run in this step
+      - name: Build frontend
+        run: bun run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          # The Claude Desktop bundle (dist/mcp/Anytype.mcpb) ships UNSIGNED: current Claude Desktop can't install a signed
+          # one. The repository variable MCPB_SIGN_REQUIRED=1 turns signing on: then tag builds on macOS and Windows keep it
+          # here for "Sign the Claude Desktop bundle" below. Linux builds no bundle
+          MCPB_SIGN_DEFERRED: ${{ vars.MCPB_SIGN_REQUIRED == '1' && startsWith(github.ref, 'refs/tags/v') && !startsWith(matrix.os, 'ubuntu-') && '1' || '' }}
+          # The release flavour of the forwarder: it must be signed (Windows: by "Sign the forwarder Windows"), or the build fails
+          FORWARDER_SIGN_REQUIRED: '1'
+          # The exact subject of the Windows code-signing certificate (repository variable; public, so not a secret): the
+          # signed forwarder and the bundle's signer must have it, or the build fails
+          WIN_PUBLISHER_SUBJECT: ${{ vars.WIN_PUBLISHER_SUBJECT }}
+
+      # Only with the repository variable MCPB_SIGN_REQUIRED=1 (off by default; skipped otherwise, and no Azure secret
+      # reaches it), on tag builds on macOS and Windows: the bundle "Build frontend" left unsigned is signed with the
+      # Windows code-signing certificate in Azure Key Vault, remotely (scripts/sign-mcpb-azure.js: the key never leaves the
+      # vault), verified (signature, chain, signer), and the build's metadata (electron/json/aiConnect.build.json)
+      # rewritten for the signed bytes. Before packaging, only this step and "Sign the forwarder Windows" hold the Azure secrets
+      - name: Sign the Claude Desktop bundle
+        if: ${{ vars.MCPB_SIGN_REQUIRED == '1' && startsWith(github.ref, 'refs/tags/v') && !startsWith(matrix.os, 'ubuntu-') }}
+        run: node scripts/build-mcp.js --sign
+        env:
+          WIN_PUBLISHER_SUBJECT: ${{ vars.WIN_PUBLISHER_SUBJECT }}
+          AZURE_KEY_VAULT_URI: ${{ secrets.AZURE_KEY_VAULT_URI }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_CERT_NAME: ${{ secrets.AZURE_CERT_NAME }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+
+      # S12 / T4: the real forwarder's own store-folder rule (heart N9) in folders the desktop creates — a scratch profile
+      # that Users may read, `.anytype` and `bin` made by Anytype's code, then `key set` / `key check`. BEFORE packaging:
+      # electron-builder publishes as it packages, so a forwarder that can't use its store must fail the job first. The exe
+      # is the one "Sign the forwarder Windows" signed; afterSign then proves the package holds exactly these bytes.
+      - name: Check the forwarder's store folders Windows
+        if: ${{ startsWith(matrix.os, 'windows-') }}
+        shell: pwsh
+        env:
+          ANYTYPE_MCP_BIN: dist/anytype-mcp.exe
+        run: |
+          if (-not (Test-Path -LiteralPath $env:ANYTYPE_MCP_BIN)) {
+            Write-Output "::error::$env:ANYTYPE_MCP_BIN is missing"
+            exit 1
+          }
+          bunx vitest run electron/ts/lib/aiConnect/forwarder.windows.integration.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package and publish Mac OS
+        if: ${{ startsWith(matrix.os, 'macos-') }}
+        run: bunx electron-builder --macos --arm64 --x64 ${{ startsWith(github.ref, 'refs/tags/v') && '--publish always' || '' }}
         env:
           DEBUG: electron-builder
+          FORWARDER_SIGN_REQUIRED: '1'
+          # afterSign: the bundle must be there (the release flavour); signed only when bundle signing is on
+          MCPB_SIGN_REQUIRED: ${{ vars.MCPB_SIGN_REQUIRED == '1' && '1' || '' }}
           APPLEID: ${{ secrets.APPLEID }}
           APPLEIDPASS: ${{ secrets.APPLEIDPASS }}
           APPLETEAM: ${{ secrets.APPLETEAM }}
@@ -158,22 +283,79 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
 
-      - name: Build Front Other
+      # Must run before the yml upload below; why the floor is a Darwin version is explained in the script
+      - name: Set macOS update floor
+        if: ${{ startsWith(matrix.os, 'macos-') }}
+        run: node scripts/mac-update-floor.js
+
+      - name: Package and publish Other
         if: ${{ !startsWith(matrix.os, 'macos-') }}
-        uses: samuelmeuli/action-electron-builder@v1
-        with:
-          github_token: ${{secrets.TOKEN}}
-          release: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: bunx electron-builder ${{ startsWith(matrix.os, 'windows-') && '--windows' || '--linux' }} ${{ startsWith(github.ref, 'refs/tags/v') && '--publish always' || '' }}
         env:
           DEBUG: electron-builder
+          FORWARDER_SIGN_REQUIRED: '1'
+          MCPB_SIGN_REQUIRED: ${{ vars.MCPB_SIGN_REQUIRED == '1' && !startsWith(matrix.os, 'ubuntu-') && '1' || '' }}
           USE_HARD_LINKS: false
-          AZURE_KEY_VAULT_URI: ${{ secrets.AZURE_KEY_VAULT_URI }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_CERT_NAME: ${{ secrets.AZURE_CERT_NAME }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_KEY_VAULT_URI: ${{ startsWith(matrix.os, 'windows-') && secrets.AZURE_KEY_VAULT_URI || '' }}
+          AZURE_CLIENT_ID: ${{ startsWith(matrix.os, 'windows-') && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ startsWith(matrix.os, 'windows-') && secrets.AZURE_CLIENT_SECRET || '' }}
+          AZURE_CERT_NAME: ${{ startsWith(matrix.os, 'windows-') && secrets.AZURE_CERT_NAME || '' }}
+          AZURE_TENANT_ID: ${{ startsWith(matrix.os, 'windows-') && secrets.AZURE_TENANT_ID || '' }}
+          WIN_PUBLISHER_SUBJECT: ${{ vars.WIN_PUBLISHER_SUBJECT }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+
+      # The finished packages: the nested forwarder is still the binary that was signed before the build
+      # (electron/hook/verify-forwarder.js). These automate the plan's spikes S2 and S4 and fail the build on a mismatch:
+      # macOS — `mac.signIgnore` kept the signature (codesign --verify --strict, identifier com.anytype.mcp, hardened
+      # runtime, no entitlements, both architectures); Windows — the sign hook's early return left the exe alone (Authenticode Valid,
+      # timestamped, our publisher);
+      # everywhere — its sha256 equals the build's metadata and the copy inside Anytype.mcpb.
+      - name: Verify the packaged forwarder Mac OS
+        if: ${{ startsWith(matrix.os, 'macos-') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=0
+          for app in dist/mac*/*.app; do
+            # The package's own architecture: its smoke starts that slice (the Intel one through Rosetta)
+            case "$app" in
+              dist/mac-arm64/*) arch=arm64 ;;
+              dist/mac/*) arch=x64 ;;
+              *) echo "::error::no architecture for $app"; exit 1 ;;
+            esac
+            fwd="$app/Contents/Resources/app.asar.unpacked/dist/anytype-mcp"
+            codesign --verify --strict --verbose=2 "$fwd"
+            node electron/hook/verify-forwarder.js "$app" --require-signed --require-bundle ${{ vars.MCPB_SIGN_REQUIRED == '1' && '--require-bundle-signed' || '' }} --arch "$arch"
+            count=$((count + 1))
+          done
+          if [ "$count" -ne 2 ]; then
+            echo "::error::expected two packaged apps (arm64 and x64), found $count"
+            exit 1
+          fi
+
+      - name: Verify the packaged forwarder Windows
+        if: ${{ startsWith(matrix.os, 'windows-') }}
+        shell: pwsh
+        env:
+          WIN_PUBLISHER_SUBJECT: ${{ vars.WIN_PUBLISHER_SUBJECT }}
+        run: |
+          $fwd = "dist/win-unpacked/resources/app.asar.unpacked/dist/anytype-mcp.exe"
+          $sig = Get-AuthenticodeSignature -LiteralPath $fwd
+          if ($sig.Status -ne 'Valid') {
+            Write-Output "::error::$fwd Authenticode status is $($sig.Status)"
+            exit 1
+          }
+          node electron/hook/verify-forwarder.js dist/win-unpacked --require-signed --require-bundle ${{ vars.MCPB_SIGN_REQUIRED == '1' && '--require-bundle-signed' || '' }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify the packaged forwarder Linux
+        if: ${{ startsWith(matrix.os, 'ubuntu-') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The one package this job builds (`electron-builder --linux` on an x64 runner); afterPack already checked it before publishing
+          node electron/hook/verify-forwarder.js dist/linux-unpacked --require-signed --arch x64
 
       - name: Make artifacts dir
         run: |
@@ -182,7 +364,7 @@ jobs:
       - name: Generate Release Notes
         if: ${{ startsWith(matrix.os, 'ubuntu-') && startsWith(github.ref, 'refs/tags/') }}
         run: |
-          npm run release:notes -- --to ${{ github.ref_name }} --output RELEASE_NOTES.md
+          bun run release:notes -- --to ${{ github.ref_name }} --output RELEASE_NOTES.md
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
 
@@ -195,11 +377,12 @@ jobs:
         if: ${{ startsWith(matrix.os, 'windows-') }}
         run: |
           rm dist/anytypeHelper.exe
+          rm dist/anytype-mcp.exe
           rm dist/nativeMessagingHost.exe
           mv dist/*.exe artifacts
 
       - name: Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: "artifacts/**"
@@ -266,7 +449,7 @@ jobs:
           }
 
       - name: Delete old releases
-        uses: dev-drprasad/delete-older-releases@v0.2.0
+        uses: dev-drprasad/delete-older-releases@v0.3.4
         with:
           keep_latest: 3
           delete_tag_pattern: alpha

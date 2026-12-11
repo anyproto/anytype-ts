@@ -1,45 +1,70 @@
-import Struct from 'google-protobuf/google/protobuf/struct_pb.js';
+/**
+ * Struct/Value encoding/decoding for protobuf.
+ *
+ * With ts-proto bindings, Struct and Value fields are represented as plain JS objects.
+ * The encode/decode functions are now identity operations, but we keep the API
+ * for backward compatibility with callers that use Encode.struct() / Decode.struct().
+ */
 
+/**
+ * Coerce `undefined` to `null` at any depth (protobuf Struct/Value cannot represent
+ * `undefined`, and the middleware distinguishes an explicit null from an absent field).
+ * Copy-on-write: the input is never mutated, and no copies are allocated unless a
+ * value actually needs coercion — the common case passes through reference-equal.
+ */
 const prepare = (o: any) => {
 	if (typeof o === 'undefined') {
-		o = null;
-	} else 
-	if (typeof o === 'object') {
+		return null;
+	};
+	if (!o || (typeof o !== 'object')) {
+		return o;
+	};
+
+	let ret = o;
+
+	if (Array.isArray(o)) {
+		for (let i = 0; i < o.length; i++) {
+			const p = prepare(o[i]);
+			if (p !== o[i]) {
+				if (ret === o) {
+					ret = o.slice();
+				};
+				ret[i] = p;
+			};
+		};
+	} else {
 		for (const k in o) {
-			if (typeof o[k] === 'object') {
-				o[k] = prepare(o[k]);
-			} else 
-			if (typeof o[k] === 'undefined') {
-				o[k] = null;
+			const p = prepare(o[k]);
+			if (p !== o[k]) {
+				if (ret === o) {
+					ret = { ...o };
+				};
+				ret[k] = p;
 			};
 		};
 	};
-	return o;
+	return ret;
 };
 
 export class Encode {
 
 	public static struct (obj: any) {
-		return Struct.Struct.fromJavaScript(prepare(obj));
+		return prepare(obj);
 	};
 
 	public static value (value: any) {
-		return Struct.Value.fromJavaScript(prepare(value));
+		return prepare(value);
 	};
 };
 
 export class Decode {
 
 	public static value (value: any) {
-		let data = null;
-		try { data = value ? value.toJavaScript() : null; } catch (e) { /**/ };
-		return data;
+		return value ?? null;
 	};
 
 	public static struct (struct: any) {
-		let data = {};
-		try { data = struct ? struct.toJavaScript() : {}; } catch (e) { /**/ };
-		return data;
+		return struct ?? {};
 	};
 
 };

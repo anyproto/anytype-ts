@@ -11,13 +11,21 @@
 
 			.icon.edit, .icon.expand { background-color: unset; box-shadow: 0px 0px; }
 
-		    .row { 
-				height: 28px !important; width: 100%; padding-left: 12px; display: block; white-space: nowrap; position: relative; 
+		    .row {
+				height: 42px !important; width: 100%; padding-left: 12px; display: block; white-space: nowrap; position: relative;
 			}
 			.row {
+				.dropTarget { display: flex; align-items: center; height: 100%; }
+				.selectionTarget { display: flex; align-items: center; width: 100%; height: 100%; }
+				.selectionTarget.isSelectionSelected::after,
+				.selectionTarget.isKeyboardFocused::after { border-radius: 8px; }
+
 				.icon.drag { left: 0px; }
 
-				&.isDone * { color: var(--color-text-secondary); }
+				&.isDone { color: var(--color-text-secondary); }
+				&.isDone {
+					.cellContent.isName { color: var(--color-text-secondary); }
+				}
 				&:not(.editModeOn) {
 					.cellWrapper.isEmpty { margin: 0px !important; display: none; }
 					.cellWrapper.isEmpty {
@@ -26,10 +34,12 @@
 				}
 
 				&:hover, &.hover {
-					.icon.drag { opacity: 1; }
+					&::before {
+						content: ''; position: absolute; top: 0px; bottom: 0px; left: 11px; right: 0px;
+						background-color: var(--color-shape-highlight-medium); border-radius: 8px; pointer-events: none;
+					}
 
-					.selectionTarget,
-					.cell.add { background-color: var(--color-shape-highlight-medium); border-radius: 6px; }
+					.icon.drag { opacity: 1; }
 
 					.cellWrapper.isName {
 						.cellContent:not(.isEditing) { max-width: calc(100% - 26px); }
@@ -43,7 +53,7 @@
 					}
 
 					.cellWrapper.isName {
-						.icon.edit { display: block; }
+						.icon.edit { display: flex; }
 						.chatCounter { display: none; }
 					}
 				}
@@ -59,7 +69,7 @@
 			.dropTarget.isOver.top::before { top: -2px; }
 			.dropTarget.isOver.bottom::before { bottom: -2px; }
 
-			.sides { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 0px 12px; }
+			.sides { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 0px 12px; width: 100%; }
 			.sides {
 				.side { display: flex; flex-direction: row; align-items: center; overflow: hidden; }
 				.side.left { flex: 1 1 auto; min-width: 40%; }
@@ -75,10 +85,10 @@
 				> .cellWrapper { flex-grow: 0; }
 			}
 
-			.row.add { height: 28px; padding-top: 0px; margin-top: 2px; }
+			.row.add { margin-top: 2px; }
 			.row.add {
-				.cell.add { padding: 0px; height: 28px; }
-				.btn { height: 100%; width: 100%; padding-top: 4px; padding-left: 4px; }
+				.cell.add { padding: 0px; height: 100%; display: flex; align-items: center; }
+				.btn { display: flex; align-items: center; height: 100%; width: 100%; padding-left: 4px; }
 			}
 
 			.cellWrapper,
@@ -95,11 +105,12 @@
 				.cellContent {
 					.name { width: unset; max-width: 100%; }
 				}
-				.icon.edit { flex-shrink: 0; width: 20px; height: 20px; display: inline-block; display: none; }
+				.icon.edit { width: 20px; height: 20px; display: inline-block; display: none; }
+				.icon.edit:hover { color: var(--color-control-accent); }
 			}
 
 			.cellWrapper:not(.isName) {
-				.cellContent { padding-left: 4px; padding-right: 4px; border-radius: 6px; }
+				.cellContent { padding-left: 4px; padding-right: 4px; border-radius: 20px; }
 				.cellContent.hover,
 				.cellContent:hover { background-color: var(--color-shape-highlight-medium); }
 			}
@@ -119,15 +130,15 @@
 			.cellContent.c-select, 
 			.cellContent.c-object { line-height: 24px; }
 
-			.cellContent.c-select, 
-			.cellContent.c-object, 
+			.cellContent.c-select,
+			.cellContent.c-object,
 			.cellContent.c-file {
 				.wrap { display: inline-block; line-height: 24px; vertical-align: top; }
 				.over { display: inline-block; line-height: 24px; vertical-align: top; overflow: visible; }
 				.tagItem, .element { margin: 0px 6px 0px 0px; max-width: 300px; vertical-align: top; @include text-small; }
-				.more { margin-top: 3px; vertical-align: top; }
+				.more { margin-top: 2px; vertical-align: top; }
 				.element { margin-top: 2px; }
-				.tagItem { margin-top: 3px; }
+				.tagItem { margin-top: 2px; }
 				.tagItem:last-child, .element:last-child { margin-right: 0px; }
 			}
 
@@ -161,8 +172,54 @@
 			.cellContent.isEmpty:not(.editModeOn, .withMenu) { display: none; }
 
 			.loadMore { margin-top: 2px; }
-        }
-    }
+
+			&.isRegular {
+				.row { height: 64px !important; }
+				.iconObject { border-radius: 6px; background-color: var(--color-shape-highlight-medium); }
+				.iconObject {
+					&.isPage {
+						.iconEmoji { line-height: 20px; }
+						.iconCommon,
+						.smileImage { width: 20px; height: 20px; margin: -10px 0px 0px -10px; }
+					}
+					&.isBookmark {
+						.iconCommon { width: 20px; height: 20px; margin: -10px 0px 0px -10px; }
+					}
+					&.isFile,
+					&.isImage,
+					&.isVideo,
+					&.isAudio,
+					&.isPdf,
+					&.isArchive,
+					&.isTask { background-color: unset; }
+				}
+				.row {
+					.dropTarget { display: flex; align-items: center; height: 100%; }
+					.dropTarget.isOver.top::before { top: -3px; }
+					.dropTarget.isOver.bottom::before { bottom: -3px; }
+
+					.selectionTarget { display: flex; align-items: center; width: 100%; height: 100%; }
+
+					.regularContent { display: flex; flex-direction: row; align-items: center; gap: 0px 12px; width: 100%; overflow: hidden; }
+
+					.sides { flex: 1 1 0; flex-direction: column; align-items: stretch; justify-content: center; gap: 0px; overflow: hidden; min-width: 0; }
+
+					.line { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 0px 12px; }
+					.line.first {
+						.side.left { flex: 1 1 auto; min-width: 40%; }
+					}
+					.line.second { overflow: hidden; }
+					.line.second {
+						.description {
+							@include text-small; color: var(--color-text-secondary); @include text-overflow-nw;
+							line-height: 20px; height: 20px;
+						}
+					}
+				}
+
+			}
+		}
+	}
 
 	.block.blockDataview.isInline {
 		.viewContent.viewList { padding: 9px 0px 0px 0px; }
@@ -176,6 +233,10 @@
 			}
 			.row.add:hover {
 				.cell.add { background-color: transparent; }
+			}
+
+			&.isRegular {
+				.row { height: 52px !important; display: flex; align-items: center; }
 			}
 		}
 	}

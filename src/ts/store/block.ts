@@ -1,6 +1,7 @@
-import $ from 'jquery';
 import { observable, action, computed, set, makeObservable } from 'mobx';
-import { I, M, S, U, J, Storage, Mark, translate, keyboard } from 'Lib';
+import * as I from 'Interface';
+import * as M from 'Model';
+import Storage from 'Lib/storage';
 
 /**
  * BlockStore manages the block data structure for all open objects.
@@ -29,10 +30,21 @@ class BlockStore {
 	public spaceviewId = '';
 	public workspaceId = '';
 
+	public toggleVersion = 0;
 	public treeMap: Map<string, Map<string, I.BlockStructure>> = new Map();
 	public blockMap: Map<string, Map<string, I.Block>> = new Map();
-	public restrictionMap: Map<string, Map<string, any>> = new Map();
+	public restrictionMap: Map<string, Map<string, any>> = observable.map();
 	public participantMap: Map<string, Map<string, string>> = new Map();
+
+	public deferredParentUpdates: Set<string> = new Set();
+	public deferredNumberUpdates: Set<string> = new Set();
+	public deferredMarkupUpdates: Set<string> = new Set();
+
+	// Ids of blocks created by this session (BlockCreate/BlockSplit initiated
+	// locally). The trailing "click to type" flow only focus-reuses an empty
+	// last block from this set — converging into a foreign empty block loses
+	// text when two clients type into it concurrently (last-writer-wins)
+	public sessionCreatedIds: Set<string> = new Set();
 
 	constructor() {
 		makeObservable(this, {
@@ -40,6 +52,7 @@ class BlockStore {
 			spaceviewId: observable,
 			widgetsId: observable,
 			workspaceId: observable,
+			toggleVersion: observable,
 
 			profile: computed,
 			spaceview: computed,
@@ -50,6 +63,7 @@ class BlockStore {
 			widgetsSet: action,
 			spaceviewSet: action,
 			workspaceSet: action,
+			incrementToggleVersion: action,
 
 			set: action,
 			clear: action,
@@ -59,6 +73,7 @@ class BlockStore {
 			updateContent: action,
 			updateStructure: action,
 			delete: action,
+			restrictionsSet: action,
 		});
 	};
 
@@ -126,6 +141,25 @@ class BlockStore {
 	};
 
 	/**
+	 * Marks a block id as created by this session.
+	 * @param {string} id - The block ID.
+	 */
+	addSessionCreated (id: string) {
+		if (id) {
+			this.sessionCreatedIds.add(id);
+		};
+	};
+
+	/**
+	 * Checks whether a block id was created by this session.
+	 * @param {string} id - The block ID.
+	 * @returns {boolean} Whether the block was created locally.
+	 */
+	isSessionCreated (id: string): boolean {
+		return this.sessionCreatedIds.has(id);
+	};
+
+	/**
 	 * Adds a block to the block map for a root ID.
 	 * @param {string} rootId - The root ID.
 	 * @param {I.Block} block - The block to add.
@@ -187,6 +221,31 @@ class BlockStore {
 		this.treeMap.clear();
 		this.restrictionMap.clear();
 		this.participantMap.clear();
+	};
+
+	/**
+	 * Flushes deferred parent/number/markup updates that were skipped while the tab was inactive.
+	 */
+	flushDeferredUpdates () {
+		const parents = this.deferredParentUpdates;
+		const numbers = this.deferredNumberUpdates;
+		const markups = this.deferredMarkupUpdates;
+
+		this.deferredParentUpdates = new Set();
+		this.deferredNumberUpdates = new Set();
+		this.deferredMarkupUpdates = new Set();
+
+		for (const rootId of parents) {
+			this.updateStructureParents(rootId);
+		};
+
+		for (const rootId of numbers) {
+			this.updateNumbers(rootId);
+		};
+
+		for (const rootId of markups) {
+			this.updateMarkup(rootId);
+		};
 	};
 
 	/**
@@ -361,6 +420,16 @@ class BlockStore {
 	getChildrenIds (rootId: string, blockId: string): string[] {
 		const element = this.getMapElement(rootId, blockId);
 		return element ? (element.childrenIds || []) : [];
+	};
+
+	isLastChild (rootId: string, blockId: string): boolean {
+		const parentElement = this.getParentMapElement(rootId, blockId);
+		if (!parentElement) {
+			return false;
+		};
+
+		const ids = parentElement.childrenIds || [];
+		return ids.length > 0 && (ids[ids.length - 1] === blockId);
 	};
 
 	getChildren (rootId: string, blockId: string, filter?: (it: any) => boolean): I.Block[] {
@@ -690,7 +759,7 @@ class BlockStore {
 		const unwrap = (list: any) => {
 			list = list || [];
 
-			const ret = [] as any[];
+			const ret: I.Block[] = [];
 			for (const item of list) {
 				item.childBlocks = item.childBlocks || [];
 
@@ -716,7 +785,8 @@ class BlockStore {
 				if (!item.isLayout()) {
 					if (item.isTextNumbered()) {
 						n++;
-						$(`#marker-${item.id}`).text(`${n}.`);
+						const marker = U.Dom.get(`marker-${item.id}`);
+					if (marker) marker.textContent = `${n}.`;
 					} else {
 						n = 0;
 					};
@@ -731,6 +801,7 @@ class BlockStore {
 
 	/**
 	 * Gets the tree structure for a root ID and list of blocks.
+	 * Each item is a copy of the block with a recursive `childBlocks` array; the live store objects are not touched.
 	 * @param {string} rootId - The root ID.
 	 * @param {any[]} list - The list of blocks.
 	 * @returns {any[]} The tree structure.
@@ -738,9 +809,19 @@ class BlockStore {
 	getTree (rootId: string, list: any[]): any[] {
 		list = U.Common.objectCopy(list || []);
 		for (const item of list) {
-			item.childBlocks = this.getTree(item.id, this.getChildren(rootId, item.id));
+			// The structure map is keyed by rootId at every depth, so the recursion must keep the real rootId
+			item.childBlocks = this.getTree(rootId, this.getChildren(rootId, item.id));
 		};
 		return list;
+	};
+
+	/**
+	 * Gets all blocks of a root in document (depth-first) order.
+	 * @param {string} rootId - The root ID.
+	 * @returns {any[]} Flat list of block copies in document order, excluding the root block itself.
+	 */
+	getTreeList (rootId: string): any[] {
+		return this.unwrapTree(this.getTree(rootId, this.getChildren(rootId, rootId)));
 	};
 
 	/**
@@ -889,19 +970,22 @@ class BlockStore {
 	 * @param {string} blockId - The block ID.
 	 * @param {boolean} v - The toggled value.
 	 */
+	incrementToggleVersion () {
+		this.toggleVersion++;
+	};
+
 	toggle (rootId: string, blockId: string, v: boolean) {
-		const element = $(`#block-${blockId}`);
-		if (!element.length) {
+		const element = U.Dom.get(`block-${blockId}`);
+		if (!element) {
 			return;
 		};
 
-		element.toggleClass('isToggled', v);
+		U.Dom.toggleClass(element, 'isToggled', v);
 		Storage.setToggle(rootId, blockId, v);
+		this.incrementToggleVersion();
 
-		U.Common.triggerResizeEditor(keyboard.isPopup());
-		element.find('.resizable').trigger('resizeInit');
+		U.Dom.triggerResizeEditor(keyboard.isPopup());
 	};
-
 
 	/**
 	 * Updates the markup for all text blocks in a root.
@@ -1020,13 +1104,12 @@ class BlockStore {
 	 * @param {string} rootId - The root ID.
 	 */
 	triggerWidgetEvent (code: string, rootId: string) {
-		const win = $(window);
 		const blocks = this.getBlocks(this.widgets, it => it.isWidget());
 
 		blocks.forEach(block => {
 			const children = this.getChildren(this.widgets, block.id, it => it.isLink() && (it.getTargetObjectId() == rootId));
 			if (children.length) {
-				win.trigger(`${code}.${block.id}`);
+				U.Dom.eventDispatch(window, code);
 			};
 		});
 	};
@@ -1036,12 +1119,15 @@ class BlockStore {
 	 */
 	getTableOfContents (rootId: string, withTitle?: boolean) {
 		const list: any[] = [];
-		
+
+		// Read toggleVersion to create MobX dependency for observer components
+		const _tv = this.toggleVersion;
+
 		let hasH1 = false;
 		let hasH2 = false;
 
 		// Optimized: Direct traversal instead of wrapTree/unwrapTree
-		const collectHeaders = (blockId: string) => {
+		const collectHeaders = (blockId: string, isHidden: boolean) => {
 			const block = this.getLeaf(rootId, blockId);
 			if (!block) {
 				return;
@@ -1051,21 +1137,21 @@ class BlockStore {
 			const isHeader = block.isTextHeader();
 			const isTitle = withTitle && block.isTextTitle();
 
-			if (isHeader || isTitle) {
+			if ((isHeader || isTitle) && !isHidden) {
 				let depth = 0;
 
-				if (block.isTextHeader1()) {
+				if (block.isTextHeader1() || block.isTextToggleHeader1()) {
 					depth = 0;
 					hasH1 = true;
 					hasH2 = false;
 				};
 
-				if (block.isTextHeader2()) {
+				if (block.isTextHeader2() || block.isTextToggleHeader2()) {
 					hasH2 = true;
 					if (hasH1) depth++;
 				};
 
-				if (block.isTextHeader3()) {
+				if (block.isTextHeader3() || block.isTextToggleHeader3()) {
 					if (hasH1) depth++;
 					if (hasH2) depth++;
 				};
@@ -1078,15 +1164,16 @@ class BlockStore {
 				});
 			};
 
-			// Recursively process children
+			// Recursively process children — if this block can toggle and is collapsed, children are hidden
+			const childrenHidden = isHidden || (block.canToggle() && !Storage.checkToggle(rootId, block.id));
 			const childrenIds = this.getChildrenIds(rootId, blockId);
 			for (const childId of childrenIds) {
-				collectHeaders(childId);
+				collectHeaders(childId, childrenHidden);
 			};
 		};
 
 		// Start traversal from root
-		collectHeaders(rootId);
+		collectHeaders(rootId, false);
 
 		// Adjust depth if withTitle is true
 		if (withTitle) {
@@ -1101,29 +1188,33 @@ class BlockStore {
 	};
 
 	getWidgetsForTarget (id: string): I.Block[] {
-		const { widgets } = this;
-		const childrenIds = this.getChildrenIds(widgets, widgets); // Subscription
+		return this.getWidgetsForTargetIn(id, this.widgets);
+	};
 
-		const list = this.getBlocks(widgets, (block: I.Block) => {
+	getWidgetsForTargetIn (id: string, rootId: string): I.Block[] {
+		if (!rootId) {
+			return [];
+		};
+
+		this.getChildrenIds(rootId, rootId); // Subscription
+
+		return this.getBlocks(rootId, (block: I.Block) => {
 			if (!block.isWidget()) {
 				return false;
 			};
 
-			const childrenIds = this.getChildrenIds(widgets, block.id);
-			if (!childrenIds.length) {
+			const innerIds = this.getChildrenIds(rootId, block.id);
+			if (!innerIds.length) {
 				return false;
 			};
 
-			const child = this.getLeaf(widgets, childrenIds[0]);
+			const child = this.getLeaf(rootId, innerIds[0]);
 			if (!child) {
 				return false;
 			};
 
-			const target = child.getTargetObjectId();
-			return id == target;
+			return id == child.getTargetObjectId();
 		});
-
-		return list;
 	};
 
 };

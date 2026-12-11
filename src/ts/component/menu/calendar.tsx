@@ -1,14 +1,13 @@
-import React, { forwardRef, useRef } from 'react';
-import { I, S, U, translate } from 'Lib';
+import React, { forwardRef, useRef, MouseEvent } from 'react';
 import { CalendarSelect } from 'Component';
 import { CalendarSelectRefProps, CalendarDay } from 'Component/util/menu/calendarSelect';
-import { observer } from 'mobx-react';
+import * as I from 'Interface';
 
-const MenuCalendar = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
+const MenuCalendar = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 	const { param, position, getId, close } = props;
 	const { data, className, classNameWrap } = param;
-	const { value, isEmpty, relationKey, canEdit, canClear = true, noKeyboard, getDotMap, onChange } = data;
+	const { value, isEmpty, relationKey, canEdit, canClear = true, noKeyboard, includeTime, getDotMap, onChange } = data;
 	const calendarRef = useRef<CalendarSelectRefProps>(null);
 
 	const onDayClick = (item: CalendarDay, ts: number): boolean => {
@@ -32,7 +31,18 @@ const MenuCalendar = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		close();
 	};
 
-	const onDayContextMenu = (e: React.MouseEvent, item: CalendarDay): void => {
+	// Unlike a day click, editing the time must not close the menu, the user is
+	// still typing into it
+	const onTimeChange = (ts: number): void => {
+		if (!canEdit) {
+			return;
+		};
+
+		S.Menu.updateData(props.id, { value: ts });
+		onChange?.(ts);
+	};
+
+	const onDayContextMenu = (e: MouseEvent, item: CalendarDay): void => {
 		e.preventDefault();
 
 		S.Menu.open('select', {
@@ -43,7 +53,7 @@ const MenuCalendar = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			classNameWrap,
 			data: {
 				options: [
-					{ id: 'open', icon: 'expand', name: translate('commonOpenObject') },
+					{ id: 'open', iconParam: { name: 'common/expand' }, name: translate('commonOpenObject') },
 				],
 				onSelect: () => {
 					U.Object.openDateByTimestamp(relationKey, U.Date.timestamp(item.y, item.m, item.d));
@@ -65,12 +75,14 @@ const MenuCalendar = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			enableKeyboard={!noKeyboard}
 			enableHoverState={true}
 			showFooter={canEdit}
+			showTime={!!canEdit && !!includeTime}
+			onTimeChange={onTimeChange}
 			getDotMap={getDotMap}
 			onDayClick={onDayClick}
 			onDayContextMenu={onDayContextMenu}
 		/>
 	);
 
-}));
+});
 
 export default MenuCalendar;

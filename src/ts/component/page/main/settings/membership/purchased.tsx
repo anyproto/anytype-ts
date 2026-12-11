@@ -1,20 +1,29 @@
 import React, { forwardRef, useState } from 'react';
-import { observer } from 'mobx-react';
 import { Title, Label, Button, Icon } from 'Component';
-import { I, S, U, J, C, Action, translate, analytics } from 'Lib';
+import * as I from 'Interface';
 
-const PageMainSettingsMembershipPurchased = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, ref) => {
+interface Props extends I.PageSettingsComponent {
+	isUpdating?: boolean;
+};
 
+const PageMainSettingsMembershipPurchased = forwardRef<I.PageRef, Props>((props, ref) => {
+
+	const { isUpdating } = props;
 	const [ dummy, setDummy ] = useState(0);
 	const { data } = S.Membership;
 	const { account} = S.Auth;
 	const { dateFormat } = S.Common;
 	const { nextInvoice } = data;
-	const purchased = data?.getTopPurchasedProduct();
-	const product = data?.getTopProduct();
-	const { info } = purchased;
+
+	// A purchased product missing from the catalog and without an embedded product gets a fallback
+	const purchased = data.getTopPurchasedProduct() || data.getUnresolvedProducts()[0] || null;
+	const product = data.getTopProduct();
+	const info = purchased?.info || { isAutoRenew: false, dateEnds: 0, period: I.MembershipPeriod.Unlimited };
 	const { isAutoRenew, dateEnds, period } = info;
-	const { name, colorStr } = product;
+	const name = product?.name || translate('popupSettingsMembershipUnknownPlan');
+	const colorStr = product?.colorStr;
+	const iconName = product?.iconName || 'tier/purple';
+	const isElapsed = !!purchased?.isElapsed;
 	const currentCn = [ 'item', 'current', colorStr ? colorStr : 'default' ];
 	const participant = U.Space.getParticipant();
 	const globalName = participant?.globalName;
@@ -28,6 +37,14 @@ const PageMainSettingsMembershipPurchased = observer(forwardRef<I.PageRef, I.Pag
 	let date = '';
 	let button = null;
 
+	if (purchased?.isPending) {
+		membershipText = translate('popupSettingsMembershipPending');
+	} else
+	if (isElapsed) {
+		// An elapsed end date is never shown as active: renewal is confirmed only by a newer status
+		date = U.Date.dateWithFormat(dateFormat, dateEnds);
+		membershipText = U.String.sprintf(translate(isUpdating ? 'popupSettingsMembershipEndedChecking' : 'popupSettingsMembershipEnded'), date);
+	} else
 	if (isAutoRenew && nextInvoice.date) {
 		const price = U.Common.getMembershipPriceString(nextInvoice.total);
 
@@ -50,7 +67,9 @@ const PageMainSettingsMembershipPurchased = observer(forwardRef<I.PageRef, I.Pag
 	};
 
 	const onNameSelect = () => {
-		Action.finalizeMembership(product, analytics.route.settingsMembership, () => setDummy(dummy + 1));
+		if (product) {
+			Action.finalizeMembership(product, analytics.route.settingsMembership, () => setDummy(dummy + 1));
+		};
 	};
 
 	if (data.teamOwnerId && (data.teamOwnerId != account.id)) {
@@ -58,9 +77,6 @@ const PageMainSettingsMembershipPurchased = observer(forwardRef<I.PageRef, I.Pag
 	} else 
 	if ([ I.PaymentProvider.AppStore, I.PaymentProvider.GooglePlay ].includes(data.paymentProvider)) {
 		button = <Label text={U.String.sprintf(translate('popupSettingsMembershipMarketMessage'), translate(`paymentProvider${data.paymentProvider}`))} />;
-	} else
-	if (data.paymentProvider == I.PaymentProvider.Crypto) {
-		button = <Label text={translate('popupSettingsMembershipCryptoMessage')} />;
 	} else {
 		button = <Button onClick={onManage} text={translate('popupSettingsMembershipManage')} color="blank" />;
 	};
@@ -70,7 +86,7 @@ const PageMainSettingsMembershipPurchased = observer(forwardRef<I.PageRef, I.Pag
 			<div className="section">
 				<div className={currentCn.join(' ')}>
 					<div className="top">
-						<Icon />
+						<Icon name={iconName} size={64} />
 						<Title text={U.String.sprintf(translate('popupSettingsMembershipCurrentTier'), name, translate(`membershipPeriod${period}`))} />
 						<Label text={membershipText} />
 					</div>
@@ -79,16 +95,16 @@ const PageMainSettingsMembershipPurchased = observer(forwardRef<I.PageRef, I.Pag
 
 				<div className={nameCn.join(' ')}>
 					<div className="top">
-						<Icon />
+						<Icon name="popup/header/anyId" width={60} height={48} />
 						<Title text={globalName ? globalName : translate('popupSettingsMembershipSelectAnyNameTitle')} />
 						<Label text={translate('popupSettingsMembershipSelectAnyNameText')} />
 					</div>
-					{globalName ? '' : <Button onClick={onNameSelect} text={translate('commonSelect')} color="accent" />}
+					{globalName || !product ? '' : <Button onClick={onNameSelect} text={translate('commonSelect')} color="accent" />}
 				</div>
 			</div>
 		</div>
 	);
 
-}));
+});
 
 export default PageMainSettingsMembershipPurchased;

@@ -1,7 +1,7 @@
-import React, { forwardRef, useState, useEffect, useRef, useImperativeHandle } from 'react';
-import $ from 'jquery';
-import { Filter, Icon, Select, Label, Error } from 'Component';
-import { I, U, J, S, translate, keyboard, Key, Storage, Renderer, Action, Preview, analytics } from 'Lib';
+import React, { forwardRef, useState, useEffect, useRef, } from 'react';
+import { Filter, Icon, Select, Label, } from 'Component';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
 
 const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 
@@ -12,12 +12,15 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 	const [ editingId, setEditingId ] = useState('');
 	const [ errorId, setErrorId ] = useState('');
 	const [ editingKeys, setEditingKeys ] = useState([]);
+	const [ globalStatus, setGlobalStatus ] = useState(null);
 	const filterRef = useRef(null);
 	const bodyRef = useRef(null);
 	const sections = J.Shortcut.getSections();
 	const current = page || sections[0].id;
 	const section = U.Common.objectCopy(sections.find(it => it.id == current));
 	const timeout = useRef(0);
+	const keydownHandler = useRef<any>(null);
+	const keyupHandler = useRef<any>(null);
 	const id = getId();
 
 	const onClick = (item: any) => {
@@ -34,7 +37,7 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 		];
 
 		S.Menu.open('select', {
-			element: `#${getId()} #item-${item.id}`,
+			element: `#${getId()} #item-${U.Common.esc(item.id)}`,
 			horizontal: I.MenuDirection.Right,
 			data: {
 				options,
@@ -185,7 +188,13 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 
 	const Item = (item: any) => {
 		const cn = [ 'item' ];
-		const canEdit = item.id && !item.noEdit;
+
+		// The OS owns global shortcut registration: on Wayland it is not available at
+		// all, and a combo taken by another app fails silently - surface both here
+		const isGlobal = (item.id == 'globalSearch');
+		const isUnavailable = isGlobal && globalStatus?.unavailable;
+		const hasOsConflict = isGlobal && !isUnavailable && globalStatus && !globalStatus.registered && (item.keys || []).length;
+		const canEdit = item.id && !item.noEdit && !isUnavailable;
 		const isEditing = editingId && (editingId == item.id);
 
 		let symbols = item.symbols || [];
@@ -204,13 +213,19 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 
 			if (errorId == item.id) {
 				cn.push('hasError');
-				alert = <Icon className="alert" />;
+				alert = <Icon name="common/alert" color="red" />;
+			} else
+			if (hasOsConflict) {
+				alert = <Icon name="common/alert" color="red" tooltipParam={{ text: translate('popupShortcutGlobalSearchConflict') }} />;
 			};
 
 			onClickHandler = () => onClick(item);
 			onContextHandler = () => onContext(item);
 		};
 
+		if (isUnavailable) {
+			buttons = <Label className="text grey" text={translate('popupShortcutGlobalSearchUnavailable')} />;
+		} else
 		if (isEditing && !symbols.length) {
 			buttons = <Label className="text" text={translate('popupShortcutPress')} />;
 		} else
@@ -286,19 +301,31 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 
 		return () => {
 			clear();
-			$(window).off('keyup.shortcut keydown.shortcut');
+			if (keyupHandler.current) {
+				U.Dom.removeEvent(window, 'keyup', keyupHandler.current);
+			};
+			if (keydownHandler.current) {
+				U.Dom.removeEvent(window, 'keydown', keydownHandler.current);
+			};
 		};
 	}, []);
 
 	useEffect(() => {
-		const win = $(window);
 		const codeChecks = [ 'key', 'digit' ];
 		const codes = new Set();
-		const setTimeout = () => {
+		const skip: string[] = [ Key.meta, Key.ctrl, Key.alt, Key.shift ];
+		const setTimeout = (delay = 1500) => {
 			window.clearTimeout(timeout.current);
 			timeout.current = window.setTimeout(() => {
 				checkConflicts(editingId, pressed, (conflict) => {
 					if (!conflict) {
+						// A bare key registered with the OS would swallow typing system-wide
+						if ((editingId == 'globalSearch') && !pressed.some(k => [ 'cmd', 'ctrl', 'alt', 'shift' ].includes(k))) {
+							Preview.toastShow({ text: translate('popupShortcutGlobalSearchModifier') });
+							clear();
+							return;
+						};
+
 						Storage.updateShortcuts(editingId, pressed);
 						clear();
 
@@ -310,7 +337,7 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 					const item = J.Shortcut.getItems()[editingId];
 
 					let menuLabel = U.String.sprintf(translate('popupShortcutConflict'), conflict.symbols.join(''), conflict.name);
-					let options = [
+					let options: any[] = [
 						{ id: 'override', name: translate('popupShortcutOverride') },
 						{ id: 'reset', name: translate('commonRemove') },
 					];
@@ -332,8 +359,10 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 					keyboard.setShortcutEditing(false);
 					window.clearTimeout(timeout.current);
 
+					options.unshift({ name: menuLabel, isSection: true });
+
 					S.Menu.open('select', {
-						element: `#${getId()} #item-${editingId}`,
+						element: `#${getId()} #item-${U.Common.esc(editingId)}`,
 						horizontal: I.MenuDirection.Center,
 						className: 'shortcutConflict',
 						offsetY: -4,
@@ -344,7 +373,6 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 						},
 						data: {
 							options,
-							menuLabel,
 							noVirtualisation: true,
 							onSelect: (e, item) => {
 								updated = true;
@@ -366,19 +394,24 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 						}
 					});
 				});
-			}, 500);
+			}, delay);
 		};
 
 		let pressed = [];
 
-		win.off('keyup.shortcut keydown.shortcut');
+		if (keydownHandler.current) {
+			U.Dom.removeEvent(window, 'keydown', keydownHandler.current);
+		};
+		if (keyupHandler.current) {
+			U.Dom.removeEvent(window, 'keyup', keyupHandler.current);
+		};
 		keyboard.setShortcutEditing(!!editingId);
 
 		if (!editingId) {
 			return;
 		};
 
-		win.on('keydown.shortcut', (e: any) => {
+		keydownHandler.current = (e: any) => {
 			e.preventDefault();
 			e.stopPropagation();
 
@@ -386,8 +419,9 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 			const key = keyboard.eventKey(e);
 			const which = e.which;
 			const code = String(e.code || '').toLowerCase();
-			const skip = [ Key.meta, Key.ctrl ];
-			const special = [ 'comma' ];
+			// Keys whose e.key is not the canonical name used by J.Shortcut: Space reports a
+			// literal ' ', which would persist an unregisterable accelerator
+			const special = [ 'comma', 'space' ];
 
 			if (key == Key.escape) {
 				clear();
@@ -401,8 +435,12 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 			if (!skip.includes(key)) {
 				let parsedCode = false;
 
+				// At most one non-modifier per chord - `codes` records that one was already
+				// captured. Without this a stray second tap (A then Space inside the 200ms
+				// save window) appends a key the OS happily binds but no in-app matcher can
+				// ever produce, since matching builds its chord from a single keydown
 				codeChecks.forEach(c => {
-					if (codes.has(c)) {
+					if (codes.size) {
 						parsedCode = true;
 						return;
 					};
@@ -415,28 +453,66 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 				});
 
 				for (const s of special) {
+					if (codes.size) {
+						parsedCode = true;
+						break;
+					};
+
 					if (which == J.Key[s]) {
 						pressed.push(s);
+						codes.add(s);
 						parsedCode = true;
 					};
 				};
 
-				if (!parsedCode && code) {
-					pressed.push(code);
+				if (!parsedCode && key) {
+					pressed.push(key);
+					codes.add(key);
 				};
 			};
 
 			pressed = U.Common.arrayUnique(pressed);
 
 			setEditingKeys(pressed);
-			setTimeout();
-		});
 
+			// Save quickly once a non-modifier key completes the chord; otherwise wait
+			// to give the user time to add the final key while only modifiers are held.
+			const hasNonModifier = pressed.some((k: string) => !skip.includes(k));
+			setTimeout(hasNonModifier ? 200 : 1500);
+		};
+		U.Dom.addEvent(window, 'keydown', keydownHandler.current);
+
+		// This handler preventDefaults EVERY key while recording — it must be
+		// torn down by this effect itself, not rely on a sibling effect's cleanup,
+		// or a leak would eat all keys app-wide until restart
+		return () => {
+			if (keydownHandler.current) {
+				U.Dom.removeEvent(window, 'keydown', keydownHandler.current);
+				keydownHandler.current = null;
+			};
+		};
 	}, [ editingId ]);
 
 	useEffect(() => {
-		$(bodyRef.current).scrollTop(0);
+		if (bodyRef.current) {
+			bodyRef.current.scrollTop = 0;
+		};
 	}, [ page ]);
+
+	// OS-level registration state for the global search shortcut. Re-pulled after
+	// every edit (clear() sends initMenu which re-registers); the delay lets the
+	// main process finish re-registration before we read the result
+	useEffect(() => {
+		if (editingId) {
+			return;
+		};
+
+		const t = window.setTimeout(() => {
+			Renderer.send('getGlobalShortcutStatus').then((status: any) => setGlobalStatus(status || null));
+		}, 100);
+
+		return () => window.clearTimeout(t);
+	}, [ editingId, dummy ]);
 
 	if (filter) {
 		const reg = new RegExp(U.String.regexEscape(filter), 'gi');
@@ -482,8 +558,8 @@ const PopupShortcut = forwardRef<{}, I.Popup>((props, ref) => {
 						<Label text={translate('popupShortcutDescription')} />
 					</div>
 					<div className="side right">
-						<Icon id="icon-more" className="more withBackground" onClick={onMenu} />
-						<Icon className="close withBackground" tooltipParam={{ text: translate('commonClose') }} onClick={() => close()} />
+						<Icon id="icon-more" name="common/more" className="more" withBackground={true} onClick={onMenu} />
+						<Icon name="common/close" withBackground={true} tooltipParam={{ text: translate('commonClose') }} onClick={() => close()} />
 					</div>
 				</div>
 				<div className="filterWrap">

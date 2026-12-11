@@ -1,4 +1,5 @@
-import { I, S, U, J, Relation } from 'Lib';
+import { getIconSvg } from 'Component/util/icons';
+import * as I from 'Interface';
 
 /**
  * UtilGraph provides utilities for the graph visualization feature.
@@ -25,7 +26,12 @@ class UtilGraph {
 
 		switch (d.layout) {
 			case I.ObjectLayout.Relation: {
-				src = `img/icon/relation/${Relation.iconName(d.relationKey, d.relationFormat)}.svg`;
+				const name = Relation.registryName(d.relationKey, d.relationFormat);
+				let svg = getIconSvg(name, { style: { width: 100, height: 100 } });
+				if (svg) {
+					svg = svg.replace(/currentColor/g, '#9B9B9B');
+					src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svg)));
+				};
 				break;
 			};
 
@@ -35,7 +41,12 @@ class UtilGraph {
 			};
 
 			case I.ObjectLayout.Date: {
-				src = `img/icon/relation/date.svg`;
+				const name = Relation.registryName('', I.RelationType.Date);
+				let svg = getIconSvg(name, { style: { width: 100, height: 100 } });
+				if (svg) {
+					svg = svg.replace(/currentColor/g, '#9B9B9B');
+					src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svg)));
+				};
 				break;
 			};
 

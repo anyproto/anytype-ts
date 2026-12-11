@@ -1,4 +1,4 @@
-import { U, translate, keyboard, Storage } from 'Lib';
+import Storage from 'Lib/storage';
 
 const getSections = () => {
 	const isMac = U.Common.isPlatformMac();
@@ -33,18 +33,18 @@ const getSections = () => {
 						{ id: 'newTab', name: translate('popupShortcutMainBasics29'), keys: [ cmdKey, 't' ] },
 						{ id: 'prevTab', name: translate('popupShortcutMainBasics31'), keys: [ cmdKey, 'alt', 'arrowleft' ] },
 						{ id: 'nextTab', name: translate('popupShortcutMainBasics30'), keys: [ cmdKey, 'alt', 'arrowright' ] },
+						{ id: 'closeTab', name: translate('popupShortcutMainBasicsCloseTab'), keys: [ cmdKey, 'w' ] },
 						isWin ? { id: 'systemMenu', name: translate('electronMenuShowMenu'), keys: [] } : null,
 						{ id: 'close', name: translate('popupShortcutMainBasics10'), keys: [ cmdKey, 'q' ] },
 						{ id: 'lock', name: translate('popupShortcutMainBasics22'), keys: [ cmdKey, 'alt', 'l' ] },
 						{ id: 'undo', name: translate('popupShortcutMainBasics6'), keys: [ cmdKey, 'z' ] },
 						{ id: 'redo', name: translate('popupShortcutMainBasics7'), keys: [ cmdKey, 'shift', 'z' ] },
 						{ id: 'pin', name: translate('commonTogglePin'), keys: [] },
+						{ id: 'pinTab', name: translate('popupShortcutMainBasicsPinTab'), keys: [] },
 						{ id: 'copyPageLink', name: translate('commonCopyLink'), keys: [] },
 						{ id: 'copyDeepLink', name: translate('commonCopyDeeplink'), keys: [] },
 						{ id: 'moveToBin', name: translate('popupShortcutMainBasics25'), keys: [] },
-						{ id: 'addFavorite', name: translate('popupShortcutMainBasics26'), keys: [] },
 						{ id: 'tableOfContents', name: translate('sidebarToc'), keys: [] },
-						{ id: 'widget', name: translate('popupShortcutMainBasics28'), keys: [] },
 						{ id: 'createSpace', name: translate('commonCreateSpace'), keys: [] },
 						{ id: 'logout', name: translate('commonLogout'), keys: [] },
 					]
@@ -53,6 +53,8 @@ const getSections = () => {
 				{
 					name: translate('popupShortcutInterface'), children: [
 						{ id: 'toggleSidebar', name: translate('popupShortcutMainBasics15'), keys: [ cmdKey, '.' ] },
+						{ id: 'widget', name: translate('popupShortcutMainBasics28'), keys: [] },
+						{ id: 'toggleSidebarAndWidgets', name: translate('popupShortcutMainBasics32'), keys: [] },
 						{ id: 'toggleFullScreen', name: translate('popupShortcutMainBasics5'), keys: [ cmdKey, 'shift', 'f' ] },
 						{ id: 'zoomIn', name: translate('popupShortcutMainBasics16'), keys: [ cmdKey, '=' ] },
 						{ id: 'zoomOut', name: translate('popupShortcutMainBasics17'), keys: [ cmdKey, '-' ] },
@@ -68,6 +70,7 @@ const getSections = () => {
 						{ id: 'navigation', name: translate('popupShortcutNavigationBasics2'), keys: [ cmdKey, 'o' ] },
 						{ id: 'graph', name: translate('popupShortcutNavigationBasics3'), keys: [ cmdKey, 'alt', 'o' ] },
 						{ id: 'search', name: translate('popupShortcutNavigationBasics4'), keys: [ cmdKey, 'k' ] },
+						{ id: 'globalSearch', name: translate('popupShortcutNavigationGlobalSearch'), keys: [ cmdKey, 'shift', 'space' ] },
 						{ id: 'home', name: translate('popupShortcutNavigationBasics6'), keys: [ 'alt', 'h' ] },
 						{ id: 'back', name: translate('popupShortcutNavigationBasics7'), keys: isMac ? [ cmdKey, '[' ] : [ 'alt', 'arrowleft' ] },
 						{ id: 'forward', name: translate('popupShortcutNavigationBasics8'), keys: isMac ? [ cmdKey, ']' ] : [ 'alt', 'arrowright' ] },
@@ -86,6 +89,7 @@ const getSections = () => {
 						{ id: 'space9', name: U.String.sprintf(translate('popupShortcutMainBasics27'), 9), keys: [ cmdKey, '9' ] },
 						{ name: translate('popupShortcutMainBasics12'), keys: [ 'shift', 'click' ] },
 						{ name: translate('popupShortcutMainBasics13'), keys: [ cmdKey, 'click' ] },
+						{ name: translate('popupShortcutMainBasicsOpenInNewWindow'), keys: [ cmdKey, 'shift', 'click' ] },
 					]
 				},
 
@@ -136,8 +140,8 @@ const getSections = () => {
 						{ name: translate('popupShortcutNavigationPage3'), keys: [ 'arrowup' ] },
 						{ name: translate('popupShortcutNavigationPage4'), keys: [ cmdKey, 'arrowleft' ] },
 						{ name: translate('popupShortcutNavigationPage5'), keys: [ cmdKey, 'arrowright' ] },
-						{ name: translate('popupShortcutNavigationPage6'), keys: [ cmdKey, 'arrowup' ] },
-						{ name: translate('popupShortcutNavigationPage7'), keys: [ cmdKey, 'arrowdown' ] },
+						{ name: translate('popupShortcutNavigationPage6'), keys: isMac ? [ cmdKey, 'arrowup' ] : [ 'ctrl', 'home' ] },
+						{ name: translate('popupShortcutNavigationPage7'), keys: isMac ? [ cmdKey, 'arrowdown' ] : [ 'ctrl', 'end' ] },
 						{ id: 'moveSelectionUp', name: translate('popupShortcutNavigationPage8'), keys: [ cmdKey, 'shift', 'arrowup' ] },
 						{ id: 'moveSelectionDown', name: translate('popupShortcutNavigationPage11'), keys: [ cmdKey, 'shift', 'arrowdown' ] },
 						{ name: translate('popupShortcutNavigationPage10'), keys: [ cmdKey, 'enter' ] },
@@ -185,7 +189,7 @@ const getSections = () => {
 				{
 					name: translate('popupShortcutMarkdownWhileTyping'),
 					children: [
-						{ name: translate('popupShortcutMarkdownWhileTyping1'), text: '` `' },
+						{ name: translate('popupShortcutMarkdownWhileTyping1'), text: '`' },
 						{ name: translate('popupShortcutMarkdownWhileTyping2'), text: `_ _ ${or} * *` },
 						{ name: translate('popupShortcutMarkdownWhileTyping3'), text: `_ ${or} *` },
 						{ name: translate('popupShortcutMarkdownWhileTyping4'), text: '~ ~' },
@@ -207,6 +211,9 @@ const getSections = () => {
 						{ name: translate('popupShortcutMarkdownBeginningOfLine1'), text: U.String.sprintf(translate('popupShortcutMarkdownBeginningOfLineKey'), '#') },
 						{ name: translate('popupShortcutMarkdownBeginningOfLine2'), text: U.String.sprintf(translate('popupShortcutMarkdownBeginningOfLineKey'), '##') },
 						{ name: translate('popupShortcutMarkdownBeginningOfLine3'), text: U.String.sprintf(translate('popupShortcutMarkdownBeginningOfLineKey'), '###') },
+						{ name: translate('popupShortcutMarkdownBeginningOfLine12'), text: U.String.sprintf(translate('popupShortcutMarkdownBeginningOfLineKey'), '#>') },
+						{ name: translate('popupShortcutMarkdownBeginningOfLine13'), text: U.String.sprintf(translate('popupShortcutMarkdownBeginningOfLineKey'), '##>') },
+						{ name: translate('popupShortcutMarkdownBeginningOfLine14'), text: U.String.sprintf(translate('popupShortcutMarkdownBeginningOfLineKey'), '###>') },
 						{ name: translate('popupShortcutMarkdownBeginningOfLine4'), text: U.String.sprintf(translate('popupShortcutMarkdownBeginningOfLineKey'), '"') },
 						{ name: translate('popupShortcutMarkdownBeginningOfLine5'), text: U.String.sprintf(translate('popupShortcutMarkdownBeginningOfLineKey'), `* ${or} + ${or} -`) },
 						{ name: translate('popupShortcutMarkdownBeginningOfLine6'), text: U.String.sprintf(translate('popupShortcutMarkdownBeginningOfLineKey'), '[]') },

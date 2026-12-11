@@ -1,4 +1,5 @@
-import { I, S, U, J, Storage, analytics, Action, translate } from 'Lib';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
 
 class Survey {
 
@@ -17,6 +18,14 @@ class Survey {
 		if (this[fn]) {
 			this[fn](type);
 		};
+	};
+
+	checkCommon () {
+		[
+			I.SurveyType.Register,
+			I.SurveyType.Object,
+			I.SurveyType.Pmf,
+		].forEach(it => this.check(it));
 	};
 
 	/**
@@ -47,6 +56,10 @@ class Survey {
 	 * @param {I.SurveyType} type - The survey type.
 	 */
 	onConfirm (type: I.SurveyType) {
+		if (window.isExtension) {
+			return;
+		};
+
 		const { account } = S.Auth;
 		const t = I.SurveyType[type].toLowerCase();
 		const param: any = {};
@@ -72,6 +85,10 @@ class Survey {
 	 * @param {I.SurveyType} type - The survey type.
 	 */
 	onSkip (type: I.SurveyType) {
+		if (window.isExtension) {
+			return;
+		};
+
 		const param: any = {};
 
 		switch (type) {

@@ -1,14 +1,14 @@
 import React, { forwardRef, useEffect, useRef, useImperativeHandle, memo } from 'react';
-import $ from 'jquery';
 import raf from 'raf';
-import { observer } from 'mobx-react';
-import { motion, AnimatePresence, animate } from 'motion/react';
+import { motion, AnimatePresence, } from 'motion/react';
 import { IconObject, Icon, ObjectName, Label } from 'Component';
-import { I, S, U, C, J, Mark, translate, analytics } from 'Lib';
 
 import Attachment from '../attachment';
 import Reply from './reply';
 import Reaction from './reaction';
+import CodeBlock from 'Component/util/codeBlock';
+import Storage from 'Lib/storage';
+import * as I from 'Interface';
 
 interface ChatMessageRefProps {
 	highlight: () => void;
@@ -16,11 +16,11 @@ interface ChatMessageRefProps {
 	getNode: () => HTMLElement;
 };
 
-const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageComponent>((props, ref) => {
+const ChatMessage = forwardRef<ChatMessageRefProps, I.ChatMessageComponent>((props, ref) => {
 
-	const { 
-		rootId, id, isNew, readonly, subId, hasMore, isPopup, style, onContextMenu, onMore, onReplyEdit,
-		renderLinks, renderMentions, renderObjects, renderEmoji, analyticsChatId,
+	const {
+		rootId, id, isNew, readonly, subId, isPopup, style, onContextMenu, onMore, onReplyEdit, onReplyClick,
+		renderLinks, renderMentions, renderObjects, renderEmoji, analyticsChatId, getMessageMenuOptions,
 	} = props;
 	const { space, theme } = S.Common;
 	const { account } = S.Auth;
@@ -30,16 +30,34 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 	const bubbleRef = useRef(null);
 	const message = S.Chat.getMessageById(subId, id);
 
+	// Memoized so re-rendering for a non-content reason (reaction / read-status / grouping)
+	// does not re-run Mark.toHtml + sanitize. Hoisted above the null guard to satisfy rules-of-hooks.
+	const text = React.useMemo(() => {
+		const content = message?.content;
+		return content ? U.String.sanitize(U.String.lbBr(Mark.toHtml(content.text, content.marks))).replace(/​/g, '') : '';
+	}, [ message?.content?.text, message?.content?.marks ]);
+
 	useEffect(() => {
-		const resizeObserver = new ResizeObserver(() => {
-			raf(() => resize());
+		const resizeObserver = new ResizeObserver((entries) => {
+			// Use the size the observer already provides (border-box, == offsetWidth) rather than
+			// reading .offsetWidth, which would force a synchronous layout on every callback.
+			const entry = entries[0];
+			const width = entry?.borderBoxSize?.[0]?.inlineSize ?? entry?.contentRect?.width ?? 0;
+
+			raf(() => {
+				if (!nodeRef.current) {
+					return;
+				};
+
+				U.Dom.selectAll('.attachment.isBookmark', nodeRef.current).forEach((el: HTMLElement) => {
+					U.Dom.toggleClass(el, 'isWide', width > 360);
+				});
+			});
 		});
 
-		if (nodeRef.current) {
-			resizeObserver.observe(nodeRef.current);
+		if (bubbleRef.current) {
+			resizeObserver.observe(bubbleRef.current);
 		};
-
-		resize();
 
 		return () => {
 			resizeObserver.disconnect();
@@ -48,6 +66,9 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 	}, []);
 
 	useEffect(() => {
+		// .isWide on bookmark attachments is owned by the ResizeObserver above (its initial callback
+		// on observe() covers mount), so we no longer read offsetWidth synchronously here — that
+		// per-mount read + class write forced a relayout on each mounting row (~1s in traces).
 		init();
 	});
 
@@ -67,42 +88,54 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 		const { account } = S.Auth;
 		const isSelf = creator == account.id;
 		const isReadonly = readonly || !isSelf;
-		const node = $(nodeRef.current);
-		const et = node.find('.bubbleOuter .text');
-		const er = node.find('.reply .text');
+		const node = nodeRef.current;
+		if (!node) return;
 
-		renderMentions(rootId, et, marks, () => text, { subId });
-		renderObjects(rootId, et, marks, () => text, { readonly: isReadonly }, { subId });
-		renderLinks(rootId, et, marks, () => text, { readonly: isReadonly }, { subId });
-		renderEmoji(et);
+		const er = U.Dom.select('.reply .text', node);
+		const paragraphBlocks = (message.blocks || []).filter(it => it.text && (it.text.style != I.TextStyle.Code));
 
-		renderMentions(rootId, er, marks, () => text, { subId, iconSize: 16 });
+		if (paragraphBlocks.length) {
+			U.Dom.selectAll('.bubbleOuter .text', node).forEach((el: HTMLElement, i: number) => {
+				const bt = paragraphBlocks[i]?.text;
+				if (!bt) {
+					return;
+				};
+
+				renderMentions(rootId, el, bt.marks, () => bt.text, { subId, withPreview: false });
+				renderObjects(rootId, el, bt.marks, () => bt.text, { readonly: isReadonly }, { subId });
+				renderLinks(rootId, el, bt.marks, () => bt.text, { readonly: isReadonly }, { subId });
+				renderEmoji(el);
+			});
+		} else {
+			const et = U.Dom.select('.bubbleOuter .text', node);
+
+			renderMentions(rootId, et, marks, () => text, { subId, withPreview: false });
+			renderObjects(rootId, et, marks, () => text, { readonly: isReadonly }, { subId });
+			renderLinks(rootId, et, marks, () => text, { readonly: isReadonly }, { subId });
+			renderEmoji(et);
+		};
+
+		renderMentions(rootId, er, marks, () => text, { subId, iconSize: 16, withPreview: false });
 		renderObjects(rootId, er, marks, () => text, { readonly: isReadonly }, { subId, iconSize: 16 });
 		renderLinks(rootId, er, marks, () => text, { readonly: isReadonly }, { subId, iconSize: 16 });
 		renderEmoji(er, { iconSize: 16 });
-
-		resize();
 	};
 
 	const onReactionAdd = () => {
-		const node = $(nodeRef.current);
-		const container = U.Common.getScrollContainer(isPopup);
-
+		const node = nodeRef.current;
 		let menuContext = null;
 
-		S.Menu.open('smile', { 
-			element: node.find('#reaction-add'),
+		S.Menu.open('smile', {
+			element: U.Dom.select('#reaction-add', node),
 			classNameWrap: 'fromBlock',
 			horizontal: I.MenuDirection.Center,
 			noFlipX: true,
 			onOpen: context => {
-				node.addClass('hover');
-				container.addClass('over');
+				U.Dom.addClass(node, 'hover');
 				menuContext = context;
 			},
 			onClose: () => {
-				node.removeClass('hover');
-				container.removeClass('over');
+				U.Dom.removeClass(node, 'hover');
 			},
 			data: {
 				noHead: true,
@@ -161,7 +194,7 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 	};
 
 	const getAttachments = (): any[] => {
-		return (message.attachments || []).map(it => S.Detail.get(subId, it.target)).filter(it => !it._empty_);
+		return (message.attachments || []).map(it => S.Detail.get(subId, it.target)).filter(it => !it._empty_ && !it.isDeleted);
 	};
 
 	const getAttachmentsLayout = (): number => {
@@ -188,7 +221,6 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 	};
 
 	const canAddReaction = (): boolean => {
-		const message = S.Chat.getMessageById(subId, id);
 		const reactions = message.reactions || [];
 		const { self, all } = J.Constant.limit.chat.reactions;
 
@@ -204,18 +236,10 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 	};
 
 	const highlight = () => {
-		const node = $(nodeRef.current);
+		const node = nodeRef.current;
 
-		node.addClass('highlight');
-		window.setTimeout(() => node.removeClass('highlight'), J.Constant.delay.highlight);
-	};
-
-	const resize = () => {
-		const node = $(nodeRef.current);
-		const bubble = $(bubbleRef.current);
-		const width = bubble.outerWidth();
-
-		node.find('.attachment.isBookmark').toggleClass('isWide', width > 360);
+		U.Dom.addClass(node, 'highlight');
+		window.setTimeout(() => U.Dom.removeClass(node, 'highlight'), J.Constant.delay.highlight);
 	};
 
 	if (!message) {
@@ -235,9 +259,31 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 	const ct = [ 'textWrapper' ];
 	const cnBubble = [ 'bubble' ];
 	const editedLabel = modifiedAt ? translate('blockChatMessageEdited') : '';
+	const hasMore = !!getMessageMenuOptions(message, true).length;
 	const controls = [];
-	const text = U.String.sanitize(U.String.lbBr(Mark.toHtml(content.text, content.marks)));
 	const cns = [ 'status', 'syncing' ];
+	const textBlocks = (message.blocks || []).filter(it => it.text);
+	const hasBlocks = textBlocks.length > 0;
+	const renderBlocks = () => textBlocks.map((b, i) => {
+		const bt = b.text;
+		if (!bt) {
+			return null;
+		};
+
+		if (bt.style == I.TextStyle.Code) {
+			return <CodeBlock key={i} text={bt.text} lang={bt.lang} />;
+		};
+
+		const html = U.String.sanitize(U.String.lbBr(Mark.toHtml(bt.text, bt.marks))).replace(/\u200B/g, '');
+		return <div key={i} className="text" dangerouslySetInnerHTML={{ __html: html }} />;
+	});
+
+	const codeRuns = U.Chat.splitCodeRuns(content.text, content.marks);
+	const hasCodeMark = codeRuns.some(r => r.code);
+
+	if (!text && !hasAttachments) {
+		return null;
+	};
 
 	if (attachmentsLayout) {
 		ca.push(`withLayout layout-${attachmentsLayout}`);
@@ -253,13 +299,13 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 
 	if (!readonly) {
 		if (!hasReactions && canAddReactionValue) {
-			controls.push({ id: 'reaction-add', className: 'reactionAdd', tooltip: translate('blockChatReactionAdd'), onClick: onReactionAdd });
+			controls.push({ id: 'reaction-add', name: 'chat/buttons/reaction', className: 'reactionAdd', tooltip: translate('blockChatReactionAdd'), onClick: onReactionAdd });
 		};
 
-		controls.push({ id: 'message-reply', className: 'messageReply', tooltip: translate('blockChatReply'), onClick: onReplyEdit });
+		controls.push({ id: 'message-reply', name: 'chat/buttons/reply', className: 'messageReply', tooltip: translate('blockChatReply'), onClick: (e: any) => onReplyEdit(e, id) });
 
 		if (hasMore) {
-			controls.push({ className: 'more', onClick: onMore, tooltip: translate('commonOptions') });
+			controls.push({ name: 'common/more', onClick: (e: any) => onMore(e, id), tooltip: translate('commonOptions') });
 		};
 	};
 
@@ -286,7 +332,10 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 	if (text) {
 		cn.push('withText');
 	};
-	if (U.String.checkRtl(text)) {
+	// For blocks-based messages, base RTL on the actual paragraph text, not the fenced source
+	// (which would start with the LTR ``` marker for a code-led message).
+	const rtlSource = hasBlocks ? textBlocks.map(it => it.text?.text || '').join(' ') : text;
+	if (U.String.checkRtl(rtlSource)) {
 		ct.push('isRtl');
 	};
 	if (!isReadMessage || !isReadMention) {
@@ -331,14 +380,11 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 				ref={nodeRef}
 				id={`item-${id}`}
 				className={cn.join(' ')}
-				onContextMenu={onContextMenu}
+				onContextMenu={e => onContextMenu(e, id)}
 				style={style}
 				{...U.Common.dataProps({ 'order-id': message.orderId })}
-				{...U.Common.animationProps({ 
-					initial: { y: 20 }, 
-					animate: { y: 0 }, 
-					exit: { y: -20 },
-					transition: { duration: 0.3, delay: 0.1 },
+				{...U.Common.animationProps({
+					transition: { duration: 0.2, delay: 0.1 },
 				})}
 			>
 				{isNew ? (
@@ -353,7 +399,7 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 					</div>
 
 					<div className="side right">
-						<Reply {...props} id={replyToMessageId} />
+						<Reply {...props} id={replyToMessageId} onReplyClick={e => onReplyClick(e, id)} />
 
 						{authorNode}
 
@@ -361,13 +407,23 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 							<div className="bubbleInner">
 								<div ref={bubbleRef} className={cnBubble.join(' ')}>
 									<div className={ct.join(' ')}>
-										<div
-											ref={textRef}
-											className="text"
-											dangerouslySetInnerHTML={{ __html: text }}
-										/>
+										{hasBlocks ? renderBlocks() : (hasCodeMark ? (
+											<div ref={textRef} className="text">
+												{codeRuns.map((r, i) => (r.code ? (
+													<div key={i} className="codeMark">{r.text}</div>
+												) : (
+													<span key={i} dangerouslySetInnerHTML={{ __html: U.String.sanitize(U.String.lbBr(Mark.toHtml(r.text, r.marks))).replace(/​/g, '') }} />
+												)))}
+											</div>
+										) : (
+											<div
+												ref={textRef}
+												className="text"
+												dangerouslySetInnerHTML={{ __html: text }}
+											/>
+										))}
 										<div className="time">
-											<Icon className={cns.join(' ')} />
+											<Icon name="chat/messageStatus/syncing" size={12} className={cns.join(' ')} />
 											{editedLabel} {U.Date.date('H:i', createdAt)}
 										</div>
 									</div>
@@ -388,6 +444,7 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 													subId={subId}
 													onRemove={() => onAttachmentRemove(item.id)}
 													onPreview={(preview) => onPreview(preview)}
+													onClick={() => Storage.setChat(rootId, { scrollMessageId: id })}
 													showAsFile={!attachmentsLayout}
 													bookmarkAsDefault={attachments.length > 1}
 													isDownload={!isSelf}
@@ -400,7 +457,7 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 								{controls.length ? (
 									<div className="controls">
 										{controls.map((item, i) => (
-											<Icon key={i} id={item.id} className={item.className} onClick={item.onClick} tooltipParam={{ text: item.tooltip }} />
+											<Icon key={i} id={item.id} name={item.name} className={item.className} onClick={item.onClick} tooltipParam={{ text: item.tooltip }} />
 										))}
 									</div>
 								) : ''}
@@ -412,7 +469,7 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 										<Reaction key={i} {...item} onSelect={onReactionSelect} />
 									))}
 									{!readonly && canAddReactionValue ? (
-										<Icon id="reaction-add" className="reactionAdd" onClick={onReactionAdd} tooltipParam={{ text: translate('blockChatReactionAdd') }} />
+										<Icon id="reaction-add" name="chat/buttons/reaction" className="reactionAdd" onClick={onReactionAdd} tooltipParam={{ text: translate('blockChatReactionAdd') }} />
 									) : ''}
 								</div>
 							) : ''}
@@ -423,6 +480,6 @@ const ChatMessage = observer(forwardRef<ChatMessageRefProps, I.ChatMessageCompon
 		</AnimatePresence>
 	);
 
-}));
+});
 
 export default memo(ChatMessage);

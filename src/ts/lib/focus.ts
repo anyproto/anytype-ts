@@ -1,6 +1,6 @@
-import $ from 'jquery';
 import { setRange } from 'selection-ranges';
-import { I, C, U, J, keyboard } from 'Lib';
+import * as I from 'Interface';
+import { virtualBlock } from './virtualBlock';
 
 /**
  * Focus manages the focus state and text selection within the application.
@@ -38,8 +38,12 @@ class Focus {
 			return;
 		};
 
+		// Stale callbacks may still reference the virtual trailing placeholder
+		// after it has been materialized — resolve to the real block id
+		id = virtualBlock.resolve(String(id || ''));
+
 		this.state = {
-			focused: String(id || ''),
+			focused: id,
 			range: {
 				from: Math.max(0, Number(range.from) || 0),
 				to: Math.max(0, Number(range.to) || 0),
@@ -47,7 +51,11 @@ class Focus {
 		};
 		this.backup = U.Common.objectCopy(this.state);
 
-		C.BlockSetCarriage(keyboard.getRootId(), id, range);
+		// The virtual placeholder has no middleware-side block — focusing it must
+		// not produce any middleware calls
+		if (!virtualBlock.isVirtualId(id)) {
+			C.BlockSetCarriage(keyboard.getRootId(), id, range);
+		};
 		return this;
 	};
 
@@ -81,20 +89,28 @@ class Focus {
 	 */
 	clearRange (withRange: boolean) {
 		const { focused } = this.state;
-		const el = $(`.focusable.c${focused}`);
-		
-		if (!el.length || el.hasClass('value')) {
+		const el = U.Dom.select(`.focusable.c${U.Common.esc(focused)}`);
+
+		if (!el || U.Dom.hasClass(el, 'value')) {
 			keyboard.setFocus(false);
 		};
 
 		if (withRange) {
-			U.Common.clearSelection();
+			U.Dom.clearSelection();
 			keyboard.setFocus(false);
 		};
 
-		$('.focusable.isFocused').removeClass('isFocused');
+		// Clear selection overlay for non-text blocks
+		if (focused) {
+			const target = U.Dom.get(`selectionTarget-${focused}`);
+			if (target) {
+				U.Dom.removeClass(target, 'isKeyboardFocused');
+			};
+		};
+
+		U.Dom.selectAll('.focusable.isFocused').forEach(el => U.Dom.removeClass(el, 'isFocused'));
 	};
-	
+
 	/**
 	 * Applies the current focus state to the DOM.
 	 * @returns {Focus} The Focus instance.
@@ -105,21 +121,31 @@ class Focus {
 			return;
 		};
 
-		$('.focusable.isFocused').removeClass('isFocused');
+		U.Dom.selectAll('.focusable.isFocused').forEach(el => U.Dom.removeClass(el, 'isFocused'));
+		U.Dom.selectAll('.selectionTarget.isKeyboardFocused').forEach(el => U.Dom.removeClass(el, 'isKeyboardFocused'));
 
-		const node = $(`.focusable.c${focused}`);
-		if (!node.length) {
+		const node = U.Dom.select(`.focusable.c${U.Common.esc(focused)}`);
+		if (!node) {
 			return;
 		};
 
-		node.addClass('isFocused');
+		U.Dom.addClass(node, 'isFocused');
 
-		const el = node.get(0);
-		el.focus({ preventScroll: true });
+		node.focus({ preventScroll: true });
 
-		if (node.hasClass('input')) {
+		// Show selection overlay for non-text blocks.
+		// Must be after node.focus() because the previous text block's
+		// blur handler calls focus.clear() which would remove the class.
+		if (!U.Dom.hasClass(node, 'value')) {
+			const target = U.Dom.get(`selectionTarget-${focused}`);
+			if (target) {
+				U.Dom.addClass(target, 'isKeyboardFocused');
+			};
+		};
+
+		if (U.Dom.hasClass(node, 'input')) {
 			window.setTimeout(() => {
-				const input = el as HTMLInputElement;
+				const input = node as HTMLInputElement;
 				input.setSelectionRange(range.from, range.to);
 
 				const style = window.getComputedStyle(input);
@@ -128,9 +154,32 @@ class Focus {
 				};
 			});
 		} else
-		if (node.hasClass('editable')) {
+		if (U.Dom.hasClass(node, 'editable')) {
 			keyboard.setFocus(true);
-			setRange(el, { start: range.from, end: range.to });
+
+			// Convert model offsets to DOM offsets if ZWS cursor anchors are present
+			if (Mark.hasZws(node)) {
+				const domFrom = Mark.modelToDom(range.from, node);
+				const domTo = Mark.modelToDom(range.to, node);
+
+				setRange(node, { start: domFrom, end: domTo });
+			} else {
+				setRange(node, { start: range.from, end: range.to });
+			};
+
+			const style = window.getComputedStyle(node);
+			if (style.direction === 'rtl') {
+				const selection = window.getSelection();
+				if (selection && selection.rangeCount) {
+					const r = selection.getRangeAt(0);
+					const rect = r.getBoundingClientRect();
+					const parentRect = node.getBoundingClientRect();
+
+					if (rect.left < parentRect.left) {
+						node.scrollLeft = node.scrollLeft - (parentRect.left - rect.left);
+					};
+				};
+			};
 		};
 		return this;
 	};
@@ -145,29 +194,34 @@ class Focus {
 			return;
 		};
 
-		const node = $(`.focusable.c${id}`);
-		if (!node.length) {
+		const node = U.Dom.select(`.focusable.c${U.Common.esc(id)}`);
+		if (!node) {
 			return;
 		};
 
-		let rect = U.Common.getSelectionRect();
+		let rect = U.Dom.getSelectionRect();
 		if (!rect) {
-			rect = node.get(0).getBoundingClientRect();
+			rect = U.Dom.getElementRect(node);
 		};
 		if (!rect) {
 			return;
 		};
 
-		const container = U.Common.getScrollContainer(isPopup);
-		const ch = container.height();
-		const st = container.scrollTop();
+		const container = U.Dom.getScrollContainer(isPopup);
+		if (!container) {
+			return;
+		};
+
+		const ch = container.clientHeight;
+		const st = container.scrollTop;
 		const { header } = J.Size;
-		const y = rect.top + st - container.offset().top;
+		const containerRect = container.getBoundingClientRect();
+		const y = rect.top + st - containerRect.top;
 		const top = st + header;
 		const bottom = st + ch;
 
 		if ((y < top) || (y > bottom)) {
-			container.scrollTop(Math.max(0, y - ch / 2));
+			container.scrollTop = Math.max(0, y - ch / 2);
 		};
 	};
 

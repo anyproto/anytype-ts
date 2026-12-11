@@ -1,6 +1,6 @@
 import React, { FC, MouseEvent } from 'react';
 import { Icon } from 'Component';
-import { U, S, translate, Action, analytics } from 'Lib';
+import * as I from 'Interface';
 
 interface Props {
 	object: any;
@@ -30,6 +30,16 @@ const ObjectName: FC<Props> = ({
 	object = object || {};
 
 	const { layout, snippet, isDeleted, globalName } = object;
+	const cn = [ className ];
+
+	if (U.Object.isChatLayout(layout)) {
+		const spaceview = U.Space.getSpaceview();
+		const chatMode = U.Object.getChatNotificationMode(spaceview, object.id);
+
+		if (chatMode == I.NotificationMode.Nothing) {
+			cn.push('isMuted');
+		};
+	};
 
 	let name = String(object.name || '');
 	let empty = null;
@@ -51,7 +61,7 @@ const ObjectName: FC<Props> = ({
 		S.Popup.open('confirm', {
 			className: 'anyId',
 			data: {
-				icon: 'anyId',
+				iconParam: { name: 'popup/header/anyId', width: 60, height: 48 },
 				title: translate('membershipUpsellAnyIdTitle'),
 				text: translate('membershipUpsellAnyIdText'),
 				textConfirm: translate('membershipUpsellAnyIdExplorePlans'),
@@ -76,7 +86,7 @@ const ObjectName: FC<Props> = ({
 		};
 
 		if (withBadge && U.Object.isParticipantLayout(layout)) {
-			badge = globalName ? <Icon className="badge" onClick={onBadgeClick} /> : '';
+			badge = globalName ? <Icon name="membership/badge" className="badge" size={18} color="accent100" onClick={onBadgeClick} /> : '';
 		};
 	};
 
@@ -92,8 +102,8 @@ const ObjectName: FC<Props> = ({
 	};
 
 	return (
-		<div 
-			className={className} 
+		<div
+			className={cn.join(' ')}
 			onClick={onClick}
 			onMouseDown={onMouseDown}
 			onMouseEnter={onMouseEnter} 

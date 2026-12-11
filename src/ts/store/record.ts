@@ -1,5 +1,6 @@
 import { observable, action, set, makeObservable } from 'mobx';
-import { S, I, M, U, J, Dataview, Relation } from 'Lib';
+import * as I from 'Interface';
+import * as M from 'Model';
 
 enum KeyMapType {
 	Relation = 'relation',
@@ -34,6 +35,7 @@ class RecordStore {
 	public metaMap: Map<string, any> = observable.map(new Map());
 	public groupMap: Map<string, any> = observable.map(new Map());
 	public spaceMap: Map<string, string> = new Map();
+	public positionLockMap: Map<string, { id: string; afterId: string; hasPending: boolean }> = new Map();
 
 	constructor() {
 		makeObservable(this, {
@@ -70,6 +72,7 @@ class RecordStore {
 		this.metaMap.clear();
 		this.groupMap.clear();
 		this.spaceMap.clear();
+		this.positionLockMap.clear();
 	};
 
 	/**
@@ -197,14 +200,8 @@ class RecordStore {
 	viewsSort (rootId: string, blockId: string, ids: string[]) {
 		const views = this.getViews(rootId, blockId);
 
-		views.sort((c1: any, c2: any) => {
-			const i1 = ids.indexOf(c1.id);
-			const i2 = ids.indexOf(c2.id);
-
-			if (i1 > i2) return 1; 
-			if (i1 < i2) return -1;
-			return 0;
-		});
+		const orderMap = new Map(ids.map((id, i) => [id, i]));
+		views.sort((c1: any, c2: any) => (orderMap.get(c1.id) ?? Infinity) - (orderMap.get(c2.id) ?? Infinity));
 
 		this.viewsSet(rootId, blockId, views);
 	};
@@ -297,6 +294,52 @@ class RecordStore {
 	};
 
 	/**
+	 * Locks the subscription position of a record: reposition events for it are
+	 * stashed instead of applied until the lock is cleared. Used while the record's
+	 * name is being inline-edited, so the row does not move mid-typing (GO-7387).
+	 * @param {string} rootId - The root ID (subscription ID).
+	 * @param {string} blockId - The block ID.
+	 * @param {string} id - The record ID to lock.
+	 */
+	positionLockSet (rootId: string, blockId: string, id: string) {
+		this.positionLockMap.set(this.getId(rootId, blockId), { id, afterId: '', hasPending: false });
+	};
+
+	/**
+	 * Stashes the latest deferred position for a locked record.
+	 * @param {string} rootId - The root ID (subscription ID).
+	 * @param {string} blockId - The block ID.
+	 * @param {string} afterId - The record ID to place the locked record after; empty string means head.
+	 */
+	positionLockStash (rootId: string, blockId: string, afterId: string) {
+		const lock = this.positionLockMap.get(this.getId(rootId, blockId));
+
+		if (lock) {
+			lock.afterId = afterId;
+			lock.hasPending = true;
+		};
+	};
+
+	/**
+	 * Gets the position lock for a subscription, if any.
+	 * @param {string} rootId - The root ID (subscription ID).
+	 * @param {string} blockId - The block ID.
+	 * @returns {object|null} The lock, or null when the subscription is not locked.
+	 */
+	getPositionLock (rootId: string, blockId: string): { id: string; afterId: string; hasPending: boolean } | null {
+		return this.positionLockMap.get(this.getId(rootId, blockId)) || null;
+	};
+
+	/**
+	 * Clears the position lock for a subscription.
+	 * @param {string} rootId - The root ID (subscription ID).
+	 * @param {string} blockId - The block ID.
+	 */
+	positionLockClear (rootId: string, blockId: string) {
+		this.positionLockMap.delete(this.getId(rootId, blockId));
+	};
+
+	/**
 	 * Sets the record IDs for a block in a root.
 	 * @param {string} rootId - The root ID.
 	 * @param {string} blockId - The block ID.
@@ -358,8 +401,9 @@ class RecordStore {
 	groupsAdd (rootId: string, blockId: string, groups: any[]) {
 		const list = this.getGroups(rootId, blockId);
 
+		const existingIds = new Set(list.map(it => it.id));
 		for (const group of groups) {
-			if (list.find(it => it.id == group.id)) {
+			if (existingIds.has(group.id)) {
 				continue;
 			};
 			list.push(group);
@@ -382,7 +426,8 @@ class RecordStore {
 			this.recordsClear(subId, '');
 		});
 
-		this.groupsSet(rootId, blockId, groups.filter(it => !ids.includes(it.id)));
+		const idsSet = new Set(ids);
+		this.groupsSet(rootId, blockId, groups.filter(it => !idsSet.has(it.id)));
 	};
 
 	/**
@@ -405,7 +450,7 @@ class RecordStore {
 			return null;
 		};
 
-		const object = S.Detail.get(J.Constant.subId.type, id, J.Relation.type);
+		const object = S.Detail.get(U.Subscription.spaceSubId(J.Constant.subId.type), id, J.Relation.type);
 		return object._empty_ ? null : object;
 	};
 
@@ -483,6 +528,15 @@ class RecordStore {
 	};
 
 	/**
+	 * Gets the discussion type object.
+	 * @private
+	 * @returns {any|null} The discussion type object or null.
+	 */
+	getDiscussionType () {
+		return this.getTypeByKey(J.Constant.typeKey.discussion);
+	};
+
+	/**
 	 * Gets the space type object.
 	 * @private
 	 * @returns {any|null} The space type object or null.
@@ -528,13 +582,23 @@ class RecordStore {
 	};
 
 	/**
+	 * Gets the participant type object.
+	 * @private
+	 * @returns {any|null} The participant type object or null.
+	 */
+	getParticipantType () {
+		return this.getTypeByKey(J.Constant.typeKey.participant);
+	};
+
+	/**
 	 * Gets all type objects.
 	 * @private
 	 * @returns {any[]} The type objects.
 	 */
 	getTypes () {
-		return this.sortTypes(this.getRecordIds(J.Constant.subId.type, '').
-			map(id => S.Detail.get(J.Constant.subId.type, id, U.Subscription.typeRelationKeys(true))).
+		const subId = U.Subscription.spaceSubId(J.Constant.subId.type);
+		return this.sortTypes(this.getRecordIds(subId, '').
+			map(id => S.Detail.get(subId, id, U.Subscription.typeRelationKeys(true))).
 			filter(it => it && !it._empty_ && !it.isArchived && !it.isDeleted));
 	};
 
@@ -550,7 +614,7 @@ class RecordStore {
 		return (list || []).sort((c1, c2) => {
 			return (
 				U.Data.sortByOrderId(c1, c2) ||
-				U.Data.sortByTypeKey(c1, c2, spaceview.isChat || spaceview.isOneToOne) ||
+				U.Data.sortByTypeKey(c1, c2, spaceview.isOneToOne) ||
 				U.Data.sortByName(c1, c2)
 			);
 		});
@@ -562,7 +626,7 @@ class RecordStore {
 	 * @returns {any[]} The relation objects.
 	 */
 	getRelations () {
-		return this.getRecordIds(J.Constant.subId.relation, '').map(id => this.getRelationById(id)).
+		return this.getRecordIds(U.Subscription.spaceSubId(J.Constant.subId.relation), '').map(id => this.getRelationById(id)).
 			filter(it => it && !it.isArchived && !it.isDeleted);
 	};
 
@@ -599,7 +663,8 @@ class RecordStore {
 		const type = S.Record.getTypeById(typeId);
 		const recommended = Relation.getArrayValue(type?.recommendedRelations);
 		const typeRelations = recommended.map(it => this.getRelationById(it)).filter(it => it);
-		const objectRelations = S.Detail.getKeys(rootId, rootId).map(it => this.getRelationByKey(it)).filter(it => it && !recommended.includes(it.id));
+		const recommendedSet = new Set(recommended);
+		const objectRelations = S.Detail.getKeys(rootId, rootId).map(it => this.getRelationByKey(it)).filter(it => it && !recommendedSet.has(it.id));
 
 		return this.checkHiddenObjects(typeRelations.concat(objectRelations));
 	};
@@ -661,7 +726,7 @@ class RecordStore {
 			return null;
 		};
 
-		const object = S.Detail.get(J.Constant.subId.relation, id, J.Relation.relation, true);
+		const object = S.Detail.get(U.Subscription.spaceSubId(J.Constant.subId.relation), id, J.Relation.relation, true);
 		return object._empty_ ? null : object;
 	};
 
@@ -672,7 +737,7 @@ class RecordStore {
 	 * @returns {any|null} The option object or null.
 	 */
 	getOption (id: string) {
-		const object = S.Detail.get(J.Constant.subId.option, id, U.Subscription.optionRelationKeys(true), true);
+		const object = S.Detail.get(U.Subscription.spaceSubId(J.Constant.subId.option), id, U.Subscription.optionRelationKeys(true), true);
 		return object._empty_ ? null : object;
 	};
 
@@ -714,6 +779,7 @@ class RecordStore {
 			offset: Number(map.offset) || 0,
 			viewId: String(map.viewId || ''),
 			keys: map.keys || [],
+			isSorted: Boolean(map.isSorted),
 		};
 	};
 

@@ -1,7 +1,13 @@
 import { arrayMove } from '@dnd-kit/sortable';
-import { I, M, C, S, U, J, Relation, translate } from 'Lib';
+import { computed, onBecomeUnobserved, _isComputingDerivation, IComputedValue } from 'mobx';
+import * as I from 'Interface';
+import * as M from 'Model';
+import Storage from 'Lib/storage';
 
 class Dataview {
+
+	// "No value" visibility per group subscription, see isGroupHiddenEmpty
+	private hiddenEmptyMap: Map<string, IComputedValue<boolean>> = new Map();
 
 	/**
 	 * Gets the relations for a dataview, ordered and filtered for visibility.
@@ -28,7 +34,7 @@ class Dataview {
 			};
 		};
 
-		relations = U.Common.objectCopy(relations).filter(it => it);
+		relations = U.Common.objectCopy(relations).filter(it => it && !it.isArchived && !it.isDeleted);
 
 		if (!config.debug.hiddenObject) {
 			relations = relations.filter(it => (it.relationKey == 'name') || !it.isHidden);
@@ -80,9 +86,7 @@ class Dataview {
 	 */
 	relationAdd (rootId: string, blockId: string, relationKey: string, index: number, view: I.View, callBack?: (message: any) => void) {
 		C.BlockDataviewRelationAdd(rootId, blockId, [ relationKey ], (message: any) => {
-			if (!message.error.code) {
-				this.viewRelationAdd(rootId, blockId, relationKey, index, view, callBack);
-			};
+			this.viewRelationAdd(rootId, blockId, relationKey, index, view, callBack);
 		});
 	};
 
@@ -159,11 +163,20 @@ class Dataview {
 		const { viewId } = S.Record.getMeta(subId, '');
 		const viewChange = newViewId != viewId;
 		const meta: any = { offset };
-		const viewFilters = U.Common.objectCopy(view.filters).filter(it => Relation.isFilterActive(it));
-		const filters = viewFilters.concat(param.filters || []);
-		const sorts = U.Common.objectCopy(view.sorts).concat(param.sorts || []);
+		const viewFilters = this.getActiveFilters(view);
+		
+		let filters = viewFilters.concat(param.filters || []).concat([
+			{ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: U.Object.excludeFromSet() },
+		]);
+		let sorts = U.Common.objectCopy(view.sorts).concat(param.sorts || []);
 
-		filters.push({ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: U.Object.excludeFromSet() });
+		const order = block ? block.content.objectOrder.find(it => (it.viewId == view.id) && (it.groupId == '')) : null;
+		const orderIds = order ? order.objectIds || [] : [];
+
+		// The record order is defined by explicit view sorts only when no manual order
+		// overrides them: for such subscriptions the dispatcher lets SubscriptionAdd
+		// reposition optimistically inserted records to the middleware position (GO-7387)
+		meta.isSorted = !orderIds.length && (this.getFilteredSorts(sorts).length > 0);
 
 		if (viewChange) {
 			meta.viewId = newViewId;
@@ -179,21 +192,19 @@ class Dataview {
 
 		S.Record.metaSet(subId, '', meta);
 
-		if (block) {
-			const el = block.content.objectOrder.find(it => (it.viewId == view.id) && (it.groupId == ''));
-			const objectIds = el ? el.objectIds || [] : [];
-
-			if (objectIds.length) {
-				sorts.unshift({ relationKey: 'id', type: I.SortType.Custom, customOrder: objectIds });
-			};
+		if (orderIds.length) {
+			sorts.unshift({ relationKey: 'id', type: I.SortType.Custom, customOrder: orderIds });
 		};
+
+		filters = this.getFilteredFilters(filters).map(it => this.filterMapper({ ...it, includeTime: false }, { rootId }));
+		sorts = this.getFilteredSorts(sorts).map(it => this.sortMapper(it));
 
 		const cb = () => {
 			U.Subscription.subscribe({
 				...param,
 				subId,
-				filters: filters.map(it => this.filterMapper(it, { rootId })),
-				sorts: sorts.map(it => this.sortMapper(it)),
+				filters,
+				sorts,
 				keys,
 				limit,
 				offset,
@@ -209,6 +220,91 @@ class Dataview {
 	};
 
 	/**
+	 * Loads all object IDs matching the current view's query, for export.
+	 * Reconstructs the exact same filters, sorts, sources and collection as the
+	 * live dataview subscription, but fetches every matching record (no page limit)
+	 * via a temporary subscription which is destroyed once the IDs are collected.
+	 * @param {string} rootId - The root object ID.
+	 * @param {string} blockId - The block ID.
+	 * @param {function} callBack - Called with the resulting array of object IDs.
+	 */
+	loadExportIds (rootId: string, blockId: string, callBack: (ids: string[]) => void) {
+		const view = this.getView(rootId, blockId);
+		const block = S.Block.getLeaf(rootId, blockId);
+
+		if (!view || !block) {
+			callBack([]);
+			return;
+		};
+
+		const isCollection = this.isCollection(rootId, blockId);
+		const targetId = block.getTargetObjectId() || rootId;
+		const object = S.Detail.get(rootId, targetId, [ 'setOf' ]);
+		const subId = [ S.Record.getSubId(rootId, blockId), 'export' ].join('-');
+
+		let sources: string[] = [];
+		if (!isCollection) {
+			const types = Relation.getSetOfObjects(rootId, targetId, I.ObjectLayout.Type).map(it => it.id);
+			const relations = Relation.getSetOfObjects(rootId, targetId, I.ObjectLayout.Relation).map(it => it.id);
+
+			sources = [].concat(types).concat(relations);
+
+			if (!sources.length) {
+				callBack([]);
+				return;
+			};
+		};
+
+		let filters = this.getActiveFilters(view).concat([
+			{ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: U.Object.excludeFromSet() },
+		]);
+		let sorts = U.Common.objectCopy(view.sorts);
+
+		if (!sorts.length) {
+			sorts.push({ relationKey: 'createdDate', type: I.SortType.Desc, includeTime: true });
+		};
+
+		const el = block.content.objectOrder.find(it => (it.viewId == view.id) && (it.groupId == ''));
+		const objectIds = el ? el.objectIds || [] : [];
+
+		if (objectIds.length) {
+			sorts.unshift({ relationKey: 'id', type: I.SortType.Custom, customOrder: objectIds });
+		};
+
+		filters = this.getFilteredFilters(filters).map(it => this.filterMapper({ ...it, includeTime: false }, { rootId }));
+		sorts = this.getFilteredSorts(sorts).map(it => this.sortMapper(it));
+
+		U.Subscription.subscribe({
+			subId,
+			filters,
+			sorts,
+			sources,
+			keys: [ 'id' ],
+			collectionId: isCollection ? object.id : '',
+			noDeps: true,
+		}, (message: any) => {
+			const ids = (message.records || []).map(it => it.id).filter(it => it);
+
+			U.Subscription.destroyList([ subId ]);
+			callBack(ids);
+		});
+	};
+
+	/**
+	 * Returns only active filters from given view.
+	 * @param {I.View} view - The dataview view object.
+	 * @returns {I.Filter[]} Array of filter objects.
+	 */
+	getActiveFilters (view: I.View): I.Filter[] {
+		if (!view) {
+			return [];
+		};
+
+		const filters = this.getFilteredFilters(view.filters);
+		return filters.filter(it => Relation.isFilterActive(it));
+	};
+
+	/**
 	 * Maps a filter object for a dataview subscription.
 	 * @param {any} view - The dataview view object.
 	 * @param {any} it - The filter or sort object.
@@ -216,23 +312,31 @@ class Dataview {
 	 * @returns {any} The mapped object.
 	 */
 	filterMapper (it: any, param?: any) {
-		const relation = S.Record.getRelationByKey(it.relationKey);
+		if (it.relationKey) {
+			const relation = S.Record.getRelationByKey(it.relationKey);
+			if (!relation) {
+				return it;
+			};
 
-		if (!relation) {
-			return it;
+			const isArrayType = Relation.isArrayType(relation.format);
+			const mapArray = (v: any, fn: (v: any) => any) => Array.isArray(v) ? v.map(fn) : fn(v);
+
+			it.format = relation.format;
+
+			if (undefined === it.includeTime) {
+				it.includeTime = relation.includeTime;
+			};
+
+			if (isArrayType) {
+				it.value = Relation.formatValue(relation, it.value, false);
+				it.value = mapArray(it.value, v => this.valueTemplateMapper(v, param));
+			} else {
+				it.value = mapArray(it.value, v => Relation.formatValue(relation, v, false));
+			};
 		};
 
-		it.format = relation.format;
-		it.includeTime = relation.includeTime;
-
-		if (Relation.isArrayType(relation.format)) {
-			it.value = Relation.formatValue(relation, it.value, false);
-
-			if (Array.isArray(it.value)) {
-				it.value = it.value.map(it => this.valueTemplateMapper(it, param));
-			} else {
-				it.value = this.valueTemplateMapper(it.value, param);
-			};
+		if (it.nestedFilters && it.nestedFilters.length) {
+			it.nestedFilters = it.nestedFilters.map(child => this.filterMapper({ ...child, includeTime: false }, param));
 		};
 
 		return it;
@@ -277,11 +381,6 @@ class Dataview {
 		switch (option.templateType) {
 			default: {
 				r = value;
-				break;
-			};
-
-			case I.FilterValueTemplate.User: {
-				r = account.id;
 				break;
 			};
 
@@ -379,7 +478,7 @@ class Dataview {
 
 		const groupOrder: any = {};
 		const el = block.content.groupOrder.find(it => it.viewId == view.id);
-		const filters = view.filters.map(it => this.filterMapper(it, { rootId }));
+		const filters = this.getFilteredFilters(view.filters).map(it => this.filterMapper(it, { rootId }));
 
 		if (el) {
 			el.groups.forEach(it => groupOrder[it.groupId] = it);
@@ -399,13 +498,13 @@ class Dataview {
 					case I.RelationType.MultiSelect:
 						value = Relation.getArrayValue(value);
 						if (value.length) {
-							option = S.Detail.get(J.Constant.subId.option, value[0]);
+							option = S.Detail.get(U.Subscription.spaceSubId(J.Constant.subId.option), value[0]);
 							bgColor = option?.color;
 						};
 						break;
 
 					case I.RelationType.Select:
-						option = S.Detail.get(J.Constant.subId.option, value);
+						option = S.Detail.get(U.Subscription.spaceSubId(J.Constant.subId.option), value);
 						bgColor = option?.color;
 						break;
 				};
@@ -435,16 +534,13 @@ class Dataview {
 				break;
 			};
 
+			case I.RelationType.MultiSelect:
 			case I.RelationType.Select: {
-				filter.condition = value ? I.FilterCondition.Equal : I.FilterCondition.Empty;
-				filter.value = value ? value : null;
-				break;
-			};
-
-			case I.RelationType.MultiSelect: {
 				value = Relation.getArrayValue(value);
-				filter.condition = value.length ? I.FilterCondition.ExactIn : I.FilterCondition.Empty;
-				filter.value = value.length ? value : null;
+				const length = value.length;
+
+				filter.condition = length ? I.FilterCondition.ExactIn : I.FilterCondition.Empty;
+				filter.value = length ? value : null;
 				break;
 			};
 		};
@@ -464,6 +560,120 @@ class Dataview {
 		const ret = this.applyGroupOrder(rootId, blockId, viewId, groups);
 
 		return !withHidden ? ret.filter(it => !it.isHidden) : ret;
+	};
+
+	/**
+	 * Checks if a group is the "No value" group: the objects with no value for the group property.
+	 * @param {string} groupId - The group ID.
+	 * @returns {boolean} True if the group is "No value".
+	 */
+	isEmptyGroup (groupId: string): boolean {
+		return groupId == 'empty';
+	};
+
+	/**
+	 * Checks if a group is the "No value" group and has no objects, so boards and widgets don't draw it (GO-7638).
+	 * The group stays in the store and in the saved group order, only rendering skips it.
+	 * Its own record subscription decides, so it must stay subscribed while hidden.
+	 * @param {string} rootId - The root object ID.
+	 * @param {string} blockId - The block ID.
+	 * @param {string} groupId - The group ID.
+	 * @returns {boolean} True if the group is "No value" and has no objects.
+	 */
+	isGroupHiddenEmpty (rootId: string, blockId: string, groupId: string): boolean {
+		if (!this.isEmptyGroup(groupId)) {
+			return false;
+		};
+
+		const subId = S.Record.getGroupSubId(rootId, blockId, groupId);
+
+		// Records count too: an optimistic insert or drop shows the group before the counters arrive
+		const check = () => !S.Record.getMeta(subId, '').total && !S.Record.getRecordIds(subId, '').length;
+
+		// Outside a reactive context a computed would not cache between calls anyway,
+		// so check directly (also leaves no cache entry that nothing would ever evict)
+		if (!_isComputingDerivation()) {
+			return check();
+		};
+
+		let value = this.hiddenEmptyMap.get(subId);
+
+		// A computed value: components that read it re-render only when it flips, not on every count change.
+		// A whole-board re-render would remount a card name that is being edited
+		if (!value) {
+			// Safety bound, as in DetailStore.get: entries created inside a computed with no observers never
+			// fire onBecomeUnobserved. Live observers keep their computed values working after a clear
+			if (this.hiddenEmptyMap.size >= 1000) {
+				this.hiddenEmptyMap.clear();
+			};
+
+			const created = computed(check);
+
+			// Drop it once nothing renders it any more
+			onBecomeUnobserved(created, () => {
+				if (this.hiddenEmptyMap.get(subId) === created) {
+					this.hiddenEmptyMap.delete(subId);
+				};
+			});
+
+			this.hiddenEmptyMap.set(subId, created);
+			value = created;
+		};
+
+		return value.get();
+	};
+
+	/**
+	 * Gets the groups a board draws: no hidden groups and no "No value" group while it has no objects.
+	 * @param {string} rootId - The root object ID.
+	 * @param {string} blockId - The block ID.
+	 * @param {string} viewId - The view ID.
+	 * @returns {any[]} The list of groups.
+	 */
+	getVisibleGroups (rootId: string, blockId: string, viewId: string) {
+		return this.getGroups(rootId, blockId, viewId, false).filter(it => !this.isGroupHiddenEmpty(rootId, blockId, it.id));
+	};
+
+	/**
+	 * Moves a group in the full group list. Groups that aren't drawn, hidden by the user or "No value" with no
+	 * objects, keep their indexes, so they come back where they were; the drawn ones take the other slots
+	 * in their new order (GO-7638).
+	 * @param {any[]} groups - The full group list, as getGroups with hidden groups returns it.
+	 * @param {number} from - The index of the moved group in that list.
+	 * @param {number} to - The index to move it to in that list.
+	 * @param {(group: any) => boolean} isDrawn - Whether a group is drawn.
+	 * @returns {any[]} The new group list.
+	 */
+	moveGroup (groups: any[], from: number, to: number, isDrawn: (group: any) => boolean): any[] {
+		const drawn = arrayMove(groups, from, to).filter(isDrawn);
+
+		let i = 0;
+		return groups.map(it => isDrawn(it) ? drawn[i++] : it);
+	};
+
+	/**
+	 * Gets the rows of a board widget. Drawn: the visible groups, up to the limit. Mounted: the drawn ones plus
+	 * "No value" when it isn't drawn, so its own subscription keeps its count current (GO-7638).
+	 * @param {string} rootId - The root object ID.
+	 * @param {string} blockId - The block ID.
+	 * @param {string} viewId - The view ID.
+	 * @param {number} limit - The most rows to draw, 0 for no limit.
+	 * @returns {{ groups: any[], drawnIds: Set<string> }} The groups to mount, in order, and the IDs of the drawn ones.
+	 */
+	getWidgetGroups (rootId: string, blockId: string, viewId: string, limit: number): { groups: any[], drawnIds: Set<string> } {
+		const groups = this.getGroups(rootId, blockId, viewId, false);
+
+		let drawn = groups.filter(it => !this.isGroupHiddenEmpty(rootId, blockId, it.id));
+		if (limit && (drawn.length > limit)) {
+			drawn = drawn.slice(0, limit);
+		};
+
+		const drawnIds = new Set(drawn.map(it => it.id));
+
+		return {
+			groups: groups.filter(it => drawnIds.has(it.id) || this.isEmptyGroup(it.id)),
+			drawnIds,
+		};
 	};
 
 	/**
@@ -647,23 +857,62 @@ class Dataview {
 			};
 		};
 
-		for (const filter of view.filters) {
+		const filters = this.flattenFilters(view.filters);
+
+		for (const filter of filters) {
 			if (!conditions.includes(filter.condition) || (hasGroupValue && (filter.relationKey == view.groupRelationKey))) {
 				continue;
 			};
 
-			const value = Relation.getTimestampForQuickOption(filter.value, filter.quickOption);
+			const relation = S.Record.getRelationByKey(filter.relationKey);
+			if (!relation) {
+				continue;
+			};
+
+			let value = filter.value;
+
+			if (Relation.isArrayType(relation.format)) {
+				if (Array.isArray(value)) {
+					value = value.map(it => this.valueTemplateMapper(it, { rootId }));
+				} else {
+					value = this.valueTemplateMapper(value, { rootId });
+				};
+			};
+
+			if (Relation.isDate(relation.format)) {
+				value = Relation.getTimestampForQuickOption(filter.value, filter.quickOption);
+			};
+
 			if (!value) {
 				continue;
 			};
 
-			const relation = S.Record.getRelationByKey(filter.relationKey);
 			if (relation && !relation.isReadonlyValue) {
 				details[filter.relationKey] = Relation.formatValue(relation, value, true);
 			};
 		};
 
 		return details;
+	};
+
+	flattenFilters (filters: I.Filter[]): I.Filter[] {
+		filters = this.getFilteredFilters(filters || []);
+
+		const result: I.Filter[] = [];
+
+		for (const filter of filters) {
+			const isAdvanced = (!filter.relationKey && filter.nestedFilters?.length);
+
+			if (isAdvanced) {
+				if (filter.operator == I.FilterOperator.And) {
+					result.push(...this.flattenFilters(filter.nestedFilters));
+				};
+			} else {
+				result.push(filter);
+			};
+		};
+
+		return result;
 	};
 
 	/**
@@ -1040,6 +1289,128 @@ class Dataview {
 	};
 
 	/**
+	 * Creates default filter values from a relation item.
+	 * @param {any} relation - The relation item (must have format).
+	 * @returns {object} The default filter values with condition, value, and quickOption.
+	 */
+	getDefaultFilterValues (relation: any): { condition: I.FilterCondition; value: any; quickOption: I.FilterQuickOption } {
+		const conditions = Relation.filterConditionsByType(relation.format);
+		const condition = conditions.length ? conditions[0].id : I.FilterCondition.None;
+		const quickOption = this.getDefaultQuickOption(relation);
+
+		return {
+			condition: condition as I.FilterCondition,
+			value: Relation.formatValue(relation, null, false),
+			quickOption,
+		};
+	};
+
+	/**
+	 * Returns default quick option for filter item.
+	 * @param {any} item - The relation item (must have format).
+	 * @returns {I.FilterQuickOption} The default quick option for filter item.
+	 */
+	getDefaultQuickOption (item: any): I.FilterQuickOption {
+		const conditions = Relation.filterConditionsByType(item.format);
+		const condition = conditions.length ? conditions[0].id : I.FilterCondition.None;
+		const quickOptions = Relation.filterQuickOptions(item.format, condition);
+
+		if (!quickOptions.length || quickOptions.find(it => it.id == I.FilterQuickOption.ExactDate)) {
+			return I.FilterQuickOption.ExactDate;
+		};
+
+		return quickOptions[0].id;
+	};
+
+	/**
+	 * Checks if a filter is an advanced filter (has And/Or operator).
+	 * @param {I.Filter} filter - The filter to check.
+	 * @returns {boolean} True if the filter is advanced.
+	 */
+	isAdvancedFilter (filter: I.Filter): boolean {
+		return [ I.FilterOperator.And, I.FilterOperator.Or ].includes(filter.operator);
+	};
+
+	/**
+	 * Creates default advanced filter object with nested filters.
+	 * @returns {Partial<I.Filter>} The default advanced filter configuration.
+	 */
+	getDefaultAdvancedFilter (): Partial<I.Filter> {
+		return {
+			operator: I.FilterOperator.And,
+			condition: I.FilterCondition.None,
+			relationKey: '',
+			value: '',
+			nestedFilters: [
+				{
+					relationKey: 'name',
+					condition: I.FilterCondition.Like,
+					value: '',
+				}
+			],
+		};
+	};
+
+	checkDeletedRelation (relationKey: string): boolean {
+		const relation = S.Record.getRelationByKey(relationKey);
+		return relation && !relation.isDeleted && !relation.isArchived;
+	};
+
+	getFilteredFilters (filters: I.Filter[]): I.Filter[] {
+		return (filters || []).filter(it => it && (this.isAdvancedFilter(it) || this.checkDeletedRelation(it.relationKey)));
+	};
+
+	getFilteredSorts (sorts: I.Sort[]): I.Sort[] {
+		return (sorts || []).filter(it => it && this.checkDeletedRelation(it.relationKey));
+	};
+
+	/**
+	 * Clears a filter to its default values.
+	 * @param {string} rootId - The root object ID.
+	 * @param {string} blockId - The block ID.
+	 * @param {string} viewId - The view ID.
+	 * @param {I.Filter} filter - The filter to clear.
+	 * @param {function} [callBack] - Optional callback after clearing.
+	 */
+	clearFilter (rootId: string, blockId: string, viewId: string, filter: I.Filter, callBack?: () => void) {
+		const isAdvanced = this.isAdvancedFilter(filter);
+
+		let updatedFilter: any;
+
+		if (isAdvanced) {
+			updatedFilter = {
+				...filter,
+				...this.getDefaultAdvancedFilter(),
+			};
+		} else {
+			const relation = S.Record.getRelationByKey(filter.relationKey);
+			if (!relation) {
+				return;
+			};
+			updatedFilter = {
+				...filter,
+				...this.getDefaultFilterValues(relation),
+			};
+		};
+
+		C.BlockDataviewFilterReplace(rootId, blockId, viewId, filter.id, updatedFilter, callBack);
+	};
+
+	/**
+	 * Adds a filter to a dataview.
+	 * @param {string} rootId - The root object ID.
+	 * @param {string} blockId - The block ID.
+	 * @param {string} viewId - The view ID.
+	 * @param {any} filter - The filter to add.
+	 * @param {function} [callBack] - Optional callback after adding.
+	 */
+	addFilter (rootId: string, blockId: string, viewId: string, filter: any, callBack?: (message: any) => void) {
+		Storage.toggleViewFilter(rootId, viewId, true);
+
+		C.BlockDataviewFilterAdd(rootId, blockId, viewId, filter, callBack);
+	};
+
+	/**
 	 * Gets the placeholder name for a given layout type.
 	 * @param {I.ObjectLayout} layout - The layout type.
 	 * @returns {string} The placeholder name.
@@ -1083,7 +1454,7 @@ class Dataview {
 					return;
 				};
 
-				S.Detail.update(J.Constant.subId.type, { id: rootId, details: { recommendedRelations: value } }, false);
+				S.Detail.update(U.Subscription.spaceSubId(J.Constant.subId.type), { id: rootId, details: { recommendedRelations: value } }, false);
 				C.BlockDataviewRelationSet(rootId, J.Constant.blockId.dataview, [ 'name', 'description' ].concat(U.Object.getTypeRelationKeys(rootId)), () => {
 					this.viewRelationAdd(rootId, blockId, relation.relationKey, index, view, callBack);
 				});

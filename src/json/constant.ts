@@ -1,4 +1,4 @@
-import storage from 'Lib/storage';
+
 
 export default {
 	sentry:				 'https://44e6df81644c4e36b21b1dbea62b8a1a@sentry.anytype.io/3',
@@ -62,6 +62,9 @@ export default {
 				all:					 12,
 			},
 		},
+		comment: {
+			text:						 8000,
+		},
 
 		relation: {
 			option:						 4,
@@ -69,6 +72,7 @@ export default {
 
 		string: {
 			mention:					 300,
+			fileName:					 24,
 		},
 	},
 
@@ -81,8 +85,8 @@ export default {
 	},
 
 	delay: {
-		menu:			 150,
-		popup:			 150,
+		menu:			 200,
+		popup:			 200,
 		toast:			 2500,
 		route:			 200,
 		keyboard:		 500,
@@ -90,9 +94,14 @@ export default {
 		widget:			 400,
 		widgetItem:		 200,
 		sidebar:		 200,
+		sidebarHover:	 300,
 		highlight:  	 1000,
 		chatHistory:	 500,
 		chatMessage:	 200,
+		spacePreload:	 2000,
+		recoveryStatus:	 5000,
+		cleanupSuggestions: 3000,
+		inviteSecurity:	 3000,
 	},
 
 	fileExtension: {
@@ -101,6 +110,21 @@ export default {
 		cover:			 [ 'jpg', 'jpeg', 'png', 'gif', 'webp' ],
 		audio:			 [ 'mp3', 'm4a', 'flac', 'ogg', 'wav' ],
 		pdf:			 [ 'pdf' ],
+
+		// Handed to the system handler after a download. Everything outside this
+		// list is revealed in the file manager instead: opening an archive
+		// extracts it, opening a script or an installer runs it, and neither is
+		// what a click on a file block asks for
+		autoOpen: [
+			'pdf', 'epub',
+			'doc', 'docx', 'odt', 'rtf', 'txt', 'md',
+			'xls', 'xlsx', 'ods', 'csv',
+			'ppt', 'pptx', 'odp',
+			'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tiff',
+			'mp4', 'm4v', 'mov', 'mkv', 'webm',
+			'mp3', 'm4a', 'flac', 'ogg', 'wav', 'aac', 'opus',
+		],
+
 		import: {
 			1:			 [ 'zip', 'md' ],
 			3:			 [ 'zip', 'pb', 'json' ],
@@ -116,7 +140,6 @@ export default {
 	},
 
 	subId: {
-		search:			 		'search',
 		profile:		 		'profile',
 		deleted:		 		'deleted',
 		archived:		 		'archived',
@@ -139,8 +162,13 @@ export default {
 		chatPreview:	 		'chatPreview',
 		chat:			 		'chat',
 		chatGlobal:	 			'chatGlobal',
+		discussion:				'discussion',
+		discussionGlobal:		'discussionGlobal',
 		recentEditMe:	 		'recentEditMe',
 		recentEditAll:	 		'recentEditAll',
+		treeEdges:		 		'treeEdges',
+		treeParents:	 		'treeParents',
+		treeProbe:		 		'treeProbe',
 	},
 
 	typeKey: {
@@ -165,6 +193,7 @@ export default {
 		profile:		 'ot-profile',
 		chat:			 'ot-chat',
 		chatDerived:	 'ot-chatDerived',
+		discussion:		 'ot-discussion',
 		project:		 'ot-project',
 		human:			 'ot-human',
 		participant:	 'ot-participant',
@@ -182,18 +211,24 @@ export default {
 		type:			 'type',
 		header:			 'header',
 		chat:			 'chat',
+		virtualLast:	 'virtualLastBlock',
 	},
 
 	widgetId: {
-		allObject:		 'allObject',
-		favorite:		 'favorite',
-		recentEdit:		 'recent',
-		recentOpen:		 'recentOpen',
-		space:			 'space',
-		unread:			 'unread',
-		type:			 'type',
-		bin:			 'bin',
-		chat:			 'chat',
+		allObject:			 'allObject',
+		favorite:			 'favorite',
+		recentEdit:			 'recent',
+		recentOpen:			 'recentOpen',
+		space:				 'space',
+		home:				 'home',
+		unread:				 'unread',
+		type:				 'type',
+		bin:				 'bin',
+		tree:				 'tree',
+		chat:				 'chat',
+		pinned:				 'pinned',
+		personalWidgets:	 'personalWidgets',
+		personalWidgetsPrefix: '_personalWidgets_',
 	},
 
 	monthDays: {
@@ -218,7 +253,8 @@ export default {
 					"command": "npx",
 					"args": ["-y", "@anyproto/anytype-mcp"],
 					"env": {
-						"OPENAPI_MCP_HEADERS": "{\\"Authorization\\":\\"Bearer %s\\", \\"Anytype-Version\\":\\"2025-11-08\\"}"
+						"OPENAPI_MCP_HEADERS": "{\\"Authorization\\":\\"Bearer %s\\"}",
+						"ANYTYPE_API_BASE_URL": "http://localhost:%s"
 					}
 				}
 			}

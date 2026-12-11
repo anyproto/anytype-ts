@@ -1,13 +1,17 @@
 import React, { forwardRef } from 'react';
 import { Block } from 'Component';
-import { observer } from 'mobx-react';
-import { I, S } from 'Lib';
+import * as I from 'Interface';
+import { virtualBlock } from 'Lib/virtualBlock';
 
-const Children = observer(forwardRef<{}, I.BlockComponent>((props, ref) => {
+const Children = forwardRef<{}, I.BlockComponent>((props, ref) => {
 
 	const { rootId } = props;
+	// A block materialized from the trailing virtual placeholder is still rendered
+	// by the placeholder slot until the swap completes — skip it here to avoid
+	// rendering it twice
+	const holdId = virtualBlock.getHoldId(rootId);
 	const childrenIds = S.Block.getChildrenIds(rootId, rootId);
-	const children = S.Block.getChildren(rootId, rootId, it => !it.isLayoutHeader());
+	const children = S.Block.getChildren(rootId, rootId, it => !it.isLayoutHeader() && (it.id != holdId));
 	const length = childrenIds.length;
 
 	return (
@@ -18,6 +22,6 @@ const Children = observer(forwardRef<{}, I.BlockComponent>((props, ref) => {
 		</>
 	);
 
-}));
+});
 
 export default Children;

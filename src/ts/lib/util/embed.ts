@@ -1,4 +1,5 @@
-import { I, U, J } from 'Lib';
+import * as I from 'Interface';
+import { getObjectLink } from 'Lib/objectLink';
 
 const DOMAINS: any = {};
 DOMAINS[I.EmbedProcessor.Youtube] = [ 'youtube.com', 'youtu.be', 'youtube-nocookie.com' ];
@@ -19,6 +20,18 @@ DOMAINS[I.EmbedProcessor.Bandcamp] = [ 'bandcamp.com' ];
 DOMAINS[I.EmbedProcessor.AppleMusic] = [ 'music.apple.com'];
 
 const IFRAME_PARAM = 'frameborder="0" scrolling="no" allowfullscreen';
+
+let DOMAIN_REGEXPS: Map<number, RegExp> = null;
+const getDomainRegexps = (): Map<number, RegExp> => {
+	if (!DOMAIN_REGEXPS) {
+		DOMAIN_REGEXPS = new Map();
+		for (const i in DOMAINS) {
+			const domains = DOMAINS[i].map(U.String.regexEscape);
+			DOMAIN_REGEXPS.set(Number(i), new RegExp(`:\/\/([^.]*\\.)?(${domains.join('|')})([\/\\?#:]|$)`, 'gi'));
+		};
+	};
+	return DOMAIN_REGEXPS;
+};
 
 class UtilEmbed {
 
@@ -115,8 +128,8 @@ class UtilEmbed {
 			const a = new URL(content);
 
 			p = a.pathname.split('/');
-		} catch (e) { /**/ };
-		
+		} catch (e) { console.warn('[Embed] invalid URL:', e); };
+
 		if (!p.length) {
 			return '';
 		};
@@ -173,7 +186,7 @@ class UtilEmbed {
 			// Apple Music embeds use the query parameter 'i' to point to specific song in an album.
 			// in this case the height of the embed should be smaller since it only shows on single song.
 			if (a.pathname.toLowerCase().includes('album') && a.searchParams.has('i')) height = 150;
-		} catch (e) { /**/ };
+		} catch (e) { console.warn('[Embed] invalid URL:', e); };
 
 		return `<iframe src="${content}" ${IFRAME_PARAM} height=${height} style="background: transparent; width: 100%" allow="autoplay *; encrypted-media *"></iframe>`;
 	};
@@ -194,9 +207,8 @@ class UtilEmbed {
 	 */
 	getProcessorByUrl (url: string): I.EmbedProcessor {
 		let p = null;
-		for (const i in DOMAINS) {
-			const domains = DOMAINS[i].map(U.String.regexEscape);
-			const reg = new RegExp(`:\/\/([^.]*\\.)?(${domains.join('|')})([\/\\?#:]|$)`, 'gi');
+		for (const [ i, reg ] of getDomainRegexps()) {
+			reg.lastIndex = 0;
 
 			if (!url.match(reg)) {
 				continue;
@@ -249,7 +261,7 @@ class UtilEmbed {
 				try {
 					const a = new URL(url);
 					url = `https://player.vimeo.com/video${a.pathname}`;
-				} catch (e) { /**/ };
+				} catch (e) { console.warn('[Embed] invalid Vimeo URL:', e); };
 				break;
 			};
 
@@ -315,7 +327,7 @@ class UtilEmbed {
 
 					pathname = a.pathname;
 					searchParam = a.searchParams;
-				} catch (e) { /**/ };
+				} catch (e) { console.warn('[Embed] invalid URL:', e); };
 
 				if (!pathname) {
 					break;
@@ -366,7 +378,7 @@ class UtilEmbed {
 						u.searchParams.delete('edit');
 						url = u.toString();
 					};
-				} catch (e) { /**/ };
+				} catch (e) { console.warn('[Embed] invalid URL:', e); };
 				break;
 			};
 
@@ -376,7 +388,7 @@ class UtilEmbed {
 					a.pathname = a.pathname.replace(/^\/(track|album|playlist)/, '/embed/$1');
 					a.searchParams.set('utm_source', 'generator');
 					url = a.toString();
-				} catch (e) { /**/ };
+				} catch (e) { console.warn('[Embed] invalid Spotify URL:', e); };
 				break;
 			};
 
@@ -387,7 +399,7 @@ class UtilEmbed {
 
 					const trackId = a.searchParams.get('i');
 					if (trackId) url += `?i=${trackId}`;
-				} catch (e) { /**/ };
+				} catch (e) { console.warn('[Embed] invalid Apple Music URL:', e); };
 				break;
 			};
 
@@ -479,6 +491,51 @@ class UtilEmbed {
 		return '';
 	};
 
+	// Embeds run untrusted code, the desktop app serves them from a separate origin so they cannot reach the app window
+	getIframeUrl (theme?: string): string {
+		const { embedOrigin } = U.Common.getElectron();
+		const url = embedOrigin ? `${embedOrigin}/embed/iframe.html` : './embed/iframe.html';
+
+		return url + (theme ? `?theme=${theme}` : '');
+	};
+
+	// Target origin for messages to the embed frame, so content never reaches a frame that navigated elsewhere
+	getIframeOrigin (): string {
+		return U.Common.getElectron().embedOrigin || '*';
+	};
+
+	/**
+	 * What a link inside an embed may open, empty when nothing. Embed scripts can send links without a click, so only web pages
+	 * and objects open: other app routes act on arrival (invites, new chats) and other schemes reach native handlers.
+	 * Links without a scheme are taken as web links.
+	 */
+	getLinkTarget (url: string): string {
+		url = String(url || '');
+		if (!url || (url.length > 2048)) {
+			return '';
+		};
+
+		const target = U.String.urlScheme(url) ? url : `https://${url}`;
+
+		if (U.Common.getRouteFromUrl(target)) {
+			return getObjectLink(target);
+		};
+
+		return J.Constant.allowedSchemes.includes(U.String.urlScheme(target)) ? target : '';
+	};
+
+	// Permissions nested players ask for, a cross-origin embed frame has to delegate them explicitly
+	getIframeAllow (processor?: I.EmbedProcessor): string {
+		const list = [ 'accelerometer', 'autoplay', 'clipboard-write', 'encrypted-media', 'fullscreen', 'gyroscope', 'picture-in-picture', 'web-share' ];
+
+		// Reading the clipboard is only delegated to boards that paste from it
+		if (processor == I.EmbedProcessor.Miro) {
+			list.push('clipboard-read');
+		};
+
+		return list.join('; ');
+	};
+
 	// Allow to use presentation mode in iframe sandbox
 	allowPresentation (p: I.EmbedProcessor) {
 		return [ 
@@ -541,6 +598,7 @@ class UtilEmbed {
 			I.EmbedProcessor.Spotify,
 			I.EmbedProcessor.AppleMusic,
 			I.EmbedProcessor.Bandcamp,
+			I.EmbedProcessor.AnytypeMiniApp,
 		].includes(p);
 	};
 
@@ -560,6 +618,7 @@ class UtilEmbed {
 			I.EmbedProcessor.Kroki,
 			I.EmbedProcessor.Drawio,
 			I.EmbedProcessor.Image,
+			I.EmbedProcessor.AnytypeMiniApp,
 		].includes(p);
 	};
 
@@ -591,9 +650,23 @@ class UtilEmbed {
 	};
 
 	allowEmptyContent (p: I.EmbedProcessor) {
-		return [ 
+		return [
 			I.EmbedProcessor.Excalidraw,
+			I.EmbedProcessor.AnytypeMiniApp,
 		].includes(p);
+	};
+
+	/**
+	 * Prunes the Excalidraw files map down to entries referenced by non-deleted elements.
+	 * Excalidraw's onChange keeps files of deleted images for the whole session, and pasted
+	 * images are base64 dataURLs — persisting the full map bloats the block payload.
+	 * @param {any[]} elements - The Excalidraw elements.
+	 * @param {any} files - The BinaryFiles map.
+	 * @returns {any} The pruned files map.
+	 */
+	pruneExcalidrawFiles (elements: any[], files: any): any {
+		const used = new Set((elements || []).filter(el => el && !el.isDeleted && el.fileId).map(el => el.fileId));
+		return Object.fromEntries(Object.entries(files || {}).filter(([ id ]) => used.has(id)));
 	};
 
 };

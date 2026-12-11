@@ -1,8 +1,8 @@
-import React, { forwardRef } from 'react';
+import React, { forwardRef, Fragment } from 'react';
 import { Block } from 'Component';
-import { observer } from 'mobx-react';
 import { DropTarget } from 'Component';
-import { I, C, S, focus, translate } from 'Lib';
+import * as I from 'Interface';
+import { focus } from 'Lib/focus';
 
 interface Props extends I.BlockComponent {
 	onMouseMove? (e: any): void;
@@ -10,7 +10,7 @@ interface Props extends I.BlockComponent {
 	onResizeStart? (e: any, index: number): void;
 };
 
-const ListChildren = observer(forwardRef<{}, Props>((props, ref) => {
+const ListChildren = forwardRef<{}, Props>((props, ref) => {
 	const {
 		rootId = '',
 		block,
@@ -36,7 +36,7 @@ const ListChildren = observer(forwardRef<{}, Props>((props, ref) => {
 	};
 
 	if (!length) {
-		if (block.isTextToggle() && !readonly) {
+		if ((block.canToggle()) && !readonly) {
 			return (
 				<DropTarget 
 					{...props}
@@ -59,7 +59,7 @@ const ListChildren = observer(forwardRef<{}, Props>((props, ref) => {
 	};
 	
 	const c = String(className || '').replace(/first|last/g, '');
-	const cn = [ 'children', (block.isTextToggle() ? 'canToggle' : '') ];
+	const cn = [ 'children', ((block.canToggle()) ? 'canToggle' : '') ];
 	const isRow = block.isLayoutRow();
 
 	let ColResize: any = (): any => null;
@@ -97,7 +97,7 @@ const ListChildren = observer(forwardRef<{}, Props>((props, ref) => {
 				};
 
 				return (
-					<React.Fragment key={`block-child-${item.id}`}>
+					<Fragment key={`block-child-${item.id}`}>
 						{(i > 0) && isRow ? <ColResize index={i} /> : ''}
 						<Block 
 							key={`block-${item.id}`} 
@@ -107,12 +107,12 @@ const ListChildren = observer(forwardRef<{}, Props>((props, ref) => {
 							className={cn.join(' ')} 
 							index={[ index, i ].join('-')} 
 						/>
-					</React.Fragment>
+					</Fragment>
 				);
 			})}
 		</div>
 	);
 
-}));
+});
 
 export default ListChildren;

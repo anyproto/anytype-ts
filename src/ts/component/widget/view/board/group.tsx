@@ -1,8 +1,8 @@
 import React, { forwardRef, useRef, useEffect } from 'react';
-import { observer } from 'mobx-react';
 import { Icon, Cell } from 'Component';
-import { I, S, U, J, translate, Dataview, Storage } from 'Lib';
 import Item from './item';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
 
 const ANIMATION = 200;
 
@@ -10,19 +10,26 @@ interface Props extends I.WidgetViewComponent {
 	id: string;
 	value: any;
 	searchIds: string[];
+	isHiddenRow?: boolean;
 };
 
-const Group = observer(forwardRef<{}, Props>((props, ref) => {
+const Group = forwardRef<{}, Props>((props, ref) => {
 
 	const nodeRef = useRef(null);
-	const { rootId, block, id, value, canCreate, searchIds, onCreate, getView, getViewLimit, getObject, getContentParam } = props;
+	const { rootId, block, id, value, canCreate, searchIds, isHiddenRow, onCreate, getView, getViewLimit, getObject, getContentParam } = props;
 	const { viewId } = getContentParam();
 	const view = getView();
 	const subId = S.Record.getGroupSubId(rootId, J.Constant.blockId.dataview, id);
 	const object = getObject();
 	const limit = getViewLimit();
-	const { total } = S.Record.getMeta(subId, '');
 	const head = { [view.groupRelationKey]: value };
+	const loadedLimit = useRef(limit);
+	const cn = [ 'group' ];
+
+	// "No value" stays mounted to keep its subscription, see Dataview.isGroupHiddenEmpty
+	if (isHiddenRow) {
+		cn.push('dn');
+	};
 
 	const load = () => {
 		if (!view || !object) {
@@ -35,11 +42,13 @@ const Group = observer(forwardRef<{}, Props>((props, ref) => {
 		};
 
 		const isCollection = U.Object.isCollectionLayout(object.layout);
+		// Same filters as the board column: the "No value" row hides when this subscription finds nothing,
+		// so a filter the user never filled in must not narrow it (GO-7638)
 		const filters: I.Filter[] = [
 			{ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: U.Object.excludeFromSet() },
 			Dataview.getGroupFilter(relation, value),
-		].concat(view.filters);
-		const sorts: I.Sort[] = [].concat(view.sorts);
+		].concat(Dataview.getActiveFilters(view)).map(it => Dataview.filterMapper(it, { rootId }));
+		const sorts: I.Sort[] = Dataview.getFilteredSorts(view.sorts).map(it => Dataview.sortMapper(it));
 
 		if (searchIds) {
 			filters.push({ relationKey: 'id', condition: I.FilterCondition.In, value: searchIds || [] });
@@ -48,8 +57,8 @@ const Group = observer(forwardRef<{}, Props>((props, ref) => {
 		U.Subscription.destroyList([ subId ], false, () => {
 			U.Subscription.subscribe({
 				subId,
-				filters: filters.map(it => Dataview.filterMapper(it)),
-				sorts: sorts.map(it => Dataview.sortMapper(it)),
+				filters,
+				sorts,
 				keys: J.Relation.sidebar,
 				sources: object.setOf || [],
 				limit,
@@ -79,41 +88,47 @@ const Group = observer(forwardRef<{}, Props>((props, ref) => {
 			return;
 		};
 
-		const node = $(nodeRef.current);
-		const item = node.find(`#item-${id}`);
-		const children = node.find(`#item-${id}-children`);
+		const node = nodeRef.current;
+		const item = U.Dom.select(`#item-${U.Common.esc(id)}`, node);
+		const children = U.Dom.select(`#item-${U.Common.esc(id)}-children`, node);
 
-		item.addClass('isExpanded');
-		children.show();
+		U.Dom.addClass(item, 'isExpanded');
+		if (children) {
+			U.Dom.css(children, { display: 'block' });
+		};
 	};
 
 	const onToggle = () => {
 		const subKey = getToggleKey();
 		const isOpen = Storage.checkToggle(subKey, id);
-		const node = $(nodeRef.current);
-		const item = node.find(`#item-${id}`);
-		const children = node.find(`#item-${id}-children`);
+		const node = nodeRef.current;
+		const item = U.Dom.select(`#item-${U.Common.esc(id)}`, node);
+		const children = U.Dom.select(`#item-${U.Common.esc(id)}-children`, node);
+
+		if (!children) {
+			return;
+		};
 
 		let height = 0;
 		if (isOpen) {
-			item.removeClass('isExpanded');
+			U.Dom.removeClass(item, 'isExpanded');
 
-			children.css({ overflow: 'visible', height: 'auto' });
-			height = children.height();
-			children.css({ overflow: 'hidden', height: height });
+			U.Dom.css(children, { overflow: 'visible', height: 'auto' });
+			height = children.offsetHeight;
+			U.Dom.css(children, { overflow: 'hidden', height: `${height}px` });
 
-			window.setTimeout(() => children.css({ height: 0 }), 15);
-			window.setTimeout(() => children.hide(), ANIMATION + 15);
+			window.setTimeout(() => U.Dom.css(children, { height: '0px' }), 15);
+			window.setTimeout(() => { U.Dom.css(children, { display: 'none' }); }, ANIMATION + 15);
 		} else {
-			item.addClass('isExpanded');
+			U.Dom.addClass(item, 'isExpanded');
 
-			children.show();
-			children.css({ overflow: 'visible', height: 'auto' });
-			height = children.height();
+			U.Dom.css(children, { display: 'block' });
+			U.Dom.css(children, { overflow: 'visible', height: 'auto' });
+			height = children.offsetHeight;
 
-			children.css({ overflow: 'hidden', height: 0 });
-			window.setTimeout(() => children.css({ height: height }), 15);
-			window.setTimeout(() => children.css({ overflow: 'visible', height: 'auto' }), ANIMATION + 15);
+			U.Dom.css(children, { overflow: 'hidden', height: '0px' });
+			window.setTimeout(() => U.Dom.css(children, { height: `${height}px` }), 15);
+			window.setTimeout(() => U.Dom.css(children, { overflow: 'visible', height: 'auto' }), ANIMATION + 15);
 		};
 
 		Storage.setToggle(subKey, id, !isOpen);
@@ -146,7 +161,17 @@ const Group = observer(forwardRef<{}, Props>((props, ref) => {
 		};
 	}, []);
 
-	const items = getItems();
+	// Load again with the new limit, keeping the rows on screen until it answers
+	useEffect(() => {
+		if (loadedLimit.current != limit) {
+			loadedLimit.current = limit;
+			load();
+		};
+	}, [ limit ]);
+
+	// A hidden row reads nothing it would draw: the board widget observes when it shows again
+	const items = isHiddenRow ? [] : getItems();
+	const total = isHiddenRow ? 0 : S.Record.getMeta(subId, '').total;
 
 	// Subscriptions
 	items.forEach(id => {
@@ -155,29 +180,29 @@ const Group = observer(forwardRef<{}, Props>((props, ref) => {
 
 	return (
 		<div
-			ref={nodeRef} 
-			className="group"
+			ref={nodeRef}
+			className={cn.join(' ')}
 		>
 			<div id={`item-${id}`} className="clickable" onClick={onToggle}>
-				<Icon className="arrow" />
+				<Icon name="arrow/button" size={8} className="arrow" />
 				<Cell 
 					id={`board-head-${id}`} 
 					rootId={rootId}
 					subId={subId}
 					block={S.Block.getLeaf(rootId, J.Constant.blockId.dataview)}
 					relationKey={view.groupRelationKey} 
-					viewType={I.ViewType.Board}
+					viewType={I.ViewType.Grid}
 					getRecord={() => head}
 					readonly={true} 
 					arrayLimit={2}
 					withName={true}
 					placeholder={translate('commonUncategorized')}
 				/>
-				{canCreate ? <Icon className="plus" tooltipParam={{ text: translate('commonCreateNewObject') }} onClick={onCreateHandler} /> : ''}
+				{canCreate ? <Icon name="plus/menu" className="plus" tooltipParam={{ text: translate('commonCreateNewObject') }} onClick={onCreateHandler} /> : ''}
 			</div>
 
 			<div id={`item-${id}-children`} className="items">
-				{!items.length ? (
+				{isHiddenRow ? '' : !items.length ? (
 					<div className="item empty">{translate('commonNoObjects')}</div>
 				) : (
 					<>
@@ -197,6 +222,6 @@ const Group = observer(forwardRef<{}, Props>((props, ref) => {
 		</div>
 	);
 	
-}));
+});
 
 export default Group;

@@ -1,8 +1,5 @@
-import React, { forwardRef, useEffect, useRef, useState } from 'react';
-import $ from 'jquery';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Header, Footer } from 'Component';
-import { observer } from 'mobx-react';
-import { I, S, U, analytics, Action, translate, Preview, sidebar, Storage, keyboard } from 'Lib';
 
 import PageAccount from './account';
 import PageDelete from './delete';
@@ -10,6 +7,7 @@ import PagePersonal from './personal';
 import PagePhrase from './phrase';
 import PageLanguage from './language';
 import PageApi from './api';
+import PageAiApps from './aiApps';
 
 import PageDataIndex from './data/index';
 import PageDataPublish from './data/publish';
@@ -20,7 +18,6 @@ import PagePinConfirm from './pin/confirm';
 
 import PageImportIndex from './import/index';
 import PageImportNotion from './import/notion';
-import PageImportNotionHelp from './import/notion/help';
 import PageImportNotionWarning from './import/notion/warning';
 import PageImportCsv from './import/csv';
 import PageImportObsidian from './import/obsidian';
@@ -28,18 +25,22 @@ import PageImportObsidian from './import/obsidian';
 import PageExportIndex from './export/index';
 import PageExportProtobuf from './export/protobuf';
 import PageExportMarkdown from './export/markdown';
+import PageExportAnyBlockV2 from './export/anyBlockV2';
 
 import PageSpaceIndex from './space/index';
 import PageSpaceStorage from './space/storage';
 import PageSpaceShare from './space/share';
 import PageSpaceList from './space/list';
 import PageSpaceNotifications from './space/notifications';
+import PageSpaceDeletionAudit from './space/deletionAudit';
 
 import PageMainSet from '../set';
 import PageMainRelation from '../relation';
 import PageMainArchive from '../archive';
 
 import PageMembership from './membership/index';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
 
 const Components: any = {
 	index: 				 PageAccount,
@@ -50,6 +51,7 @@ const Components: any = {
 	membership:			 PageMembership,
 	language:			 PageLanguage,
 	api:				 PageApi,
+	aiApps:				 PageAiApps,
 
 	pinIndex:			 PagePinIndex,
 	pinSelect:			 PagePinSelect,
@@ -60,7 +62,6 @@ const Components: any = {
 
 	importIndex:		 PageImportIndex,
 	importNotion:		 PageImportNotion,
-	importNotionHelp:	 PageImportNotionHelp,
 	importNotionWarning: PageImportNotionWarning,
 	importCsv:			 PageImportCsv,
 	importObsidian:		 PageImportObsidian,
@@ -68,29 +69,25 @@ const Components: any = {
 	exportIndex:		 PageExportIndex,
 	exportProtobuf:		 PageExportProtobuf,
 	exportMarkdown:		 PageExportMarkdown,
+	exportAnyBlockV2:	 PageExportAnyBlockV2,
 
 	spaceIndex:			 PageSpaceIndex,
-	spaceIndexEmpty:	 PageSpaceIndex,
 	spaceStorage:		 PageSpaceStorage,
 	spaceShare:			 PageSpaceShare,
 	spaceList:			 PageSpaceList,
 	spaceNotifications:	 PageSpaceNotifications,
+	spaceDeletionAudit:	 PageSpaceDeletionAudit,
 
 	set:				 PageMainSet,
 	relation:			 PageMainRelation,
 	archive: 			 PageMainArchive,
 };
 
-const SPACE_PAGES = [
-	'spaceIndex', 'spaceIndexEmpty', 'spaceStorage', 'spaceShare', 'spaceNotifications',
-	'importIndex', 'importNotion', 'importNotionHelp', 'importNotionWarning', 'importCsv', 'importObsidian',
-	'exportIndex', 'exportProtobuf', 'exportMarkdown',
-	'set', 'relation', 'archive',
-];
+// These render their own Header/Footer and full-width wrapper instead of sitting in
+// .settingsPageContainer's 640px column.
+const SKIP_CONTAINER = [ 'set', 'relation', 'archive', 'spaceDeletionAudit' ];
 
-const SKIP_CONTAINER = [ 'set', 'relation', 'archive' ];
-
-const PageMainSettingsIndex = observer(forwardRef<{}, I.PageComponent>((props, ref) => {
+const PageMainSettingsIndex = forwardRef<{}, I.PageComponent>((props, ref) => {
 
 	const { isPopup } = props;
 	const { id = 'account' } = keyboard.getMatch(isPopup).params;
@@ -103,7 +100,7 @@ const PageMainSettingsIndex = observer(forwardRef<{}, I.PageComponent>((props, r
 	const init = () => {
 		let page = '';
 
-		if (!SPACE_PAGES.includes(id)) {
+		if (!U.Common.getSpaceSettingsPages().includes(id)) {
 			page = 'settings';
 		} else {
 			if (!U.Space.canMyParticipantWrite()) {
@@ -111,11 +108,6 @@ const PageMainSettingsIndex = observer(forwardRef<{}, I.PageComponent>((props, r
 			};
 
 			switch (id) {
-				case 'spaceIndexEmpty': {
-					page = 'widget';
-					break;
-				};
-
 				case 'set': {
 					page = 'settings/types';
 					break;
@@ -155,13 +147,21 @@ const PageMainSettingsIndex = observer(forwardRef<{}, I.PageComponent>((props, r
 			title: translate('popupSettingsSpaceIndexSpaceTypePersonalTooltipTitle'),
 			text: translate('popupSettingsSpaceIndexSpaceTypePersonalTooltipText'),
 			className: 'big',
-			element: $(e.currentTarget),
+			element: e.currentTarget as HTMLElement,
 			typeY: I.MenuDirection.Bottom,
 			typeX: I.MenuDirection.Left,
 		});
 	};
 
 	useEffect(() => init(), [ id ]);
+
+	const resize = () => {
+		childRef.current?.resize?.();
+	};
+
+	useImperativeHandle(ref, () => ({
+		resize,
+	}));
 
 	if (!Components[id]) {
 		return null;
@@ -198,6 +198,6 @@ const PageMainSettingsIndex = observer(forwardRef<{}, I.PageComponent>((props, r
 
 	return content;
 
-}));
+});
 
 export default PageMainSettingsIndex;

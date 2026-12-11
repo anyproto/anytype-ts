@@ -1,4 +1,3 @@
-import { S, U, C, dispatcher } from 'Lib';
 
 const INDEX_POPUP = '/popup/index.html';
 const INDEX_IFRAME = '/iframe/index.html';
@@ -49,6 +48,8 @@ class Util {
 	};
 
 	authorize (appKey: string, onSuccess?: () => void, onError?: (error) => void) {
+		appKey = String(appKey || '');
+
 		S.Auth.appKeySet(appKey);
 		U.Data.createSession('', appKey, '', (message: any) => {
 			if (message.error.code) {

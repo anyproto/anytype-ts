@@ -1,8 +1,9 @@
 import React, { forwardRef, useRef, useEffect, useState } from 'react';
-import { observer } from 'mobx-react';
-import { I, keyboard, S, translate, U, Onboarding, Action, analytics, sidebar } from 'Lib';
 import { Icon, IconObject, Label } from 'Component';
 import { AutoSizer, CellMeasurer, InfiniteLoader, List, CellMeasurerCache } from 'react-virtualized';
+import * as I from 'Interface';
+import { aiAppsIsNew, aiAppsMarkSeen } from 'Lib/apiKey';
+import Storage from 'Lib/storage';
 
 const LIMIT = 30;
 const HEIGHT_ITEM = 28;
@@ -11,25 +12,37 @@ const HEIGHT_SECTION_FIRST = 28;
 const HEIGHT_ACCOUNT = 56;
 const HEIGHT_DIV = 12;
 
-const SidebarPageSettingsIndex = observer(forwardRef<{}, I.SidebarPageComponent>((props, ref) => {
+const SidebarPageSettingsIndex = forwardRef<{}, I.SidebarPageComponent>((props, ref) => {
 
 	const { page } = props;
 	const { data } = S.Membership;
 	const product = data?.getTopProduct();
 	const { space, isOnline } = S.Common;
-	const [ dummy, setDummy ] = useState(0);
+	const [ activeId, setActiveId ] = useState('');
 	const profile = U.Space.getProfile();
 	const participant = U.Space.getParticipant() || profile;
 	const param = keyboard.getMatch().params;
+	const currentId = activeId || param.id;
 	const isSpace = page == 'settingsSpace';
 	const spaceview = U.Space.getSpaceview();
 	const canWrite = U.Space.canMyParticipantWrite();
+	const canSeeDeletionAudit = U.Space.canMyParticipantSeeDeletionAudit();
 	const withMembership = isOnline && U.Data.isAnytypeNetwork();
 	const listRef = useRef(null);
 	const cache = useRef(new CellMeasurerCache({ fixedHeight: true, defaultHeight: HEIGHT_ITEM }));
 
 	useEffect(() => {
-		if (!isSpace) {
+		if (isSpace) {
+			return;
+		};
+
+		// The hint points at the Membership item: opened right on that page (e.g. from Upgrade), it has nothing left to show
+		if (param.id == 'membership') {
+			Storage.setOnboarding('membership');
+		} else
+		// Opened on AI apps (the discovery nudge's Connect, a Connect link): its sheet opens on top, so the hint waits
+		// for the next time Settings opens
+		if ((param.id != 'aiApps') && !S.Popup.isOpen('aiConnect')) {
 			Onboarding.start('membership', false);
 		};
 	}, []);
@@ -42,32 +55,45 @@ const SidebarPageSettingsIndex = observer(forwardRef<{}, I.SidebarPageComponent>
 		const map = U.Menu.settingsSectionsMap();
 		const { notSyncedCounter } = S.Auth.getSyncStatus();
 		const importExport = [
-			{ id: 'exportIndex', icon: 'export', subPages: [ 'exportProtobuf', 'exportMarkdown' ] },
+			{ id: 'exportIndex', iconParam: { name: 'menu/action/download' }, subPages: [ 'exportProtobuf', 'exportMarkdown', 'exportAnyBlockV2' ] },
 		];
 
 		if (canWrite) {
-			importExport.unshift({ id: 'importIndex', icon: 'import', subPages: [ 'importNotion', 'importNotionHelp', 'importNotionWarning', 'importCsv' ] });
+			importExport.unshift({ id: 'importIndex', iconParam: { name: 'menu/action/import' }, subPages: [ 'importNotion', 'importNotionWarning', 'importCsv' ] });
 		};
+
+		// AI apps is an app-wide page: it leaves the channel's settings, hence the arrow
+		const integrations: any[] = [ ...importExport, { id: 'aiApps', iconParam: { name: 'settings/aiApps' }, isExternal: true } ];
+
+		const isOwner = U.Space.isMyOwner();
+		const leaveOrRemove = !spaceview.isPersonal ? {
+			id: 'remove',
+			iconParam: isOwner ? { name: 'menu/action/remove', color: 'destructive' } : { name: 'menu/action/leave', color: 'destructive' },
+			name: isOwner ? translate('pageSettingsSpaceDeleteSpace') : translate('commonLeaveSpace'),
+			color: 'destructive',
+		} : null;
 
 		return [
 			{
 				id: 'common', name: translate('commonPreferences'), children: [
-					{ id: 'spaceIndex', icon: 'space' },
-					spaceview.isPersonal ? null : { id: 'spaceShare', icon: 'members' },
-					{ id: 'spaceNotifications', icon: 'notifications' },
-					{ id: 'spaceStorage', icon: 'storage', alert: notSyncedCounter },
-					{ id: 'archive', icon: 'bin' },
+					{ id: 'spaceIndex', iconParam: { name: 'settings/space/space' } },
+					spaceview.isPersonal ? null : { id: 'spaceShare', iconParam: { name: 'menu/action/members' } },
+					spaceview.isOneToOne ? null : { id: 'spaceNotifications', iconParam: { name: 'settings/pushOn' } },
+					{ id: 'spaceStorage', iconParam: { name: 'settings/storage' }, alert: notSyncedCounter },
+					{ id: 'archive', iconParam: { name: 'common/bin' } },
+					canSeeDeletionAudit ? { id: 'spaceDeletionAudit', iconParam: { name: 'common/clock' } } : null,
 				],
 			},
 			{ id: 'contentModel', name: translate('pageSettingsSpaceManageContent'), children: [
-					{ id: 'types', icon: 'type' },
-					{ id: 'relations', icon: 'relation' },
+					{ id: 'types', iconParam: { name: 'settings/type' } },
+					{ id: 'relations', iconParam: { name: 'settings/relation' } },
 				],
 			},
-			{ id: 'integrations', name: translate('pageSettingsSpaceIntegrations'), children: importExport },
-		].map(s => {
+			{ id: 'integrations', name: translate('pageSettingsSpaceIntegrations'), children: integrations },
+			leaveOrRemove ? { id: 'delete', isDiv: true, children: [ leaveOrRemove ] } : null,
+		].filter(it => it).map(s => {
 			s.children = s.children.filter(it => it).map((c: any) => {
-				c.name = map[c.id];
+				c.name = map[c.id] || c.name;
 				return c;
 			});
 			return s;
@@ -87,21 +113,22 @@ const SidebarPageSettingsIndex = observer(forwardRef<{}, I.SidebarPageComponent>
 				id: 'basicSettings', name: translate('popupSettingsApplicationTitle'), children: [
 					{ id: 'personal' },
 					{ id: 'language' },
-					{ id: 'pinIndex', icon: 'pin', subPages: [ 'pinSelect', 'pinConfirm' ] },
+					{ id: 'pinIndex', iconParam: { name: 'settings/pin' }, subPages: [ 'pinSelect', 'pinConfirm' ] },
 				],
 			},
 			{
 				id: 'vaultSettings', name: translate('popupSettingsAccountAndKeyTitle'), children: [
 					{ id: 'phrase', subPages: [ 'delete' ] },
-					withMembership ? { id: 'membership', icon: 'membership' } : null,
+					withMembership ? { id: 'membership', iconParam: { name: 'settings/membership' } } : null,
 				],
 			},
 			{
 				id: 'dataManagement', name: translate('popupSettingsDataManagementTitle'), children: [
-					{ id: 'dataIndex', icon: 'storage' },
-					{ id: 'spaceList', icon: 'spaces' },
-					{ id: 'dataPublish', icon: 'sites' },
-					{ id: 'api', icon: 'api' },
+					{ id: 'dataIndex', iconParam: { name: 'settings/storage' } },
+					{ id: 'spaceList', iconParam: { name: 'settings/spaces' } },
+					{ id: 'dataPublish', iconParam: { name: 'settings/sites' } },
+					{ id: 'aiApps', iconParam: { name: 'settings/aiApps' } },
+					{ id: 'api', iconParam: { name: 'settings/api' } },
 				],
 			},
 		].map(s => {
@@ -151,15 +178,41 @@ const SidebarPageSettingsIndex = observer(forwardRef<{}, I.SidebarPageComponent>
 	};
 
 	const onClick = (item) => {
+		if (item.id == 'remove') {
+			Action.removeSpace(S.Common.space, analytics.route.settings);
+		} else
 		if ([ 'types', 'relations' ].includes(item.id)) {
 			S.Common.setLeftSidebarState('vault', `settings/${item.id}`);
 		} else {
-			Action.openSettings(item.id, analytics.route.settings);
-			setDummy(dummy + 1);
+			// Before the re-render below, so the "New" badge goes with the click
+			// rather than lingering until the page mounts and clears it
+			if (item.id == 'aiApps') {
+				aiAppsMarkSeen();
+			};
+
+			setActiveId(item.id);
+			Action.openSettings(item.id, (item.isExternal ? analytics.route.settingsSpace : analytics.route.settings));
 		};
 	};
 
+	// AI apps opened from a channel's settings (its Integrations link): Back returns there, one history step as
+	// keyboard Back takes, rather than to the dashboard
+	const isBackToSpaceSettings = (): boolean => {
+		const history = U.Router.history;
+		if (isSpace || !history || (U.Router.getParam(history.location.pathname).id != 'aiApps')) {
+			return false;
+		};
+
+		const prev = U.Router.getParam(history.entries[keyboard.getAiAppsBackIndex()]?.pathname);
+		return (prev.page == 'main') && (prev.action == 'settings') && U.Common.getSpaceSettingsPages().includes(prev.id);
+	};
+
 	const onBack = () => {
+		if (isBackToSpaceSettings()) {
+			keyboard.onBack(false);
+			return;
+		};
+
 		if (space) {
 			U.Space.openDashboard();
 			S.Common.setLeftSidebarState('vault', 'widget');
@@ -196,12 +249,16 @@ const SidebarPageSettingsIndex = observer(forwardRef<{}, I.SidebarPageComponent>
 			let name = null;
 			let caption = '';
 
-			if (item.id == param.id || (item.subPages && item.subPages.includes(param.id))) {
+			if (item.id == currentId || (item.subPages && item.subPages.includes(currentId))) {
 				cn.push('active');
 			};
 
+			if (item.color) {
+				cn.push(`textColor-${item.color}`);
+			};
+
 			if (item.id == 'account') {
-				if ('index' == param.id) {
+				if ('index' == currentId) {
 					cn.push('active');
 				};
 
@@ -224,7 +281,16 @@ const SidebarPageSettingsIndex = observer(forwardRef<{}, I.SidebarPageComponent>
 
 				cn.push('itemAccount');
 			} else {
-				icon = <Icon className={`settings-${item.icon || item.id}`} />;
+				if (item.iconParam) {
+					icon = <Icon {...item.iconParam} className={`settings-${item.icon || item.id}`} />;
+				} else {
+					const iconKey = item.icon || item.id;
+					const iconNameMap = {
+						space: 'settings/overview',
+					};
+
+					icon = <Icon name={iconNameMap[iconKey] || `settings/${iconKey}`} className={`settings-${iconKey}`} />;
+				};
 				name = item.name;
 			};
 
@@ -239,6 +305,10 @@ const SidebarPageSettingsIndex = observer(forwardRef<{}, I.SidebarPageComponent>
 			if (item.alert) {
 				caption = item.alert;
 				ccn.push('alert');
+			} else
+			if ((item.id == 'aiApps') && aiAppsIsNew()) {
+				caption = translate('commonNew');
+				ccn.push('new');
 			};
 
 			content = (
@@ -251,6 +321,7 @@ const SidebarPageSettingsIndex = observer(forwardRef<{}, I.SidebarPageComponent>
 					{icon}
 					<div className="name">{name}</div>
 					{caption ? <div className={ccn.join(' ')}>{caption}</div> : ''}
+					{item.isExternal ? <Icon name="arrow/upRight" className="external" /> : ''}
 				</div>
 			);
 		};
@@ -278,7 +349,7 @@ const SidebarPageSettingsIndex = observer(forwardRef<{}, I.SidebarPageComponent>
 		<>
 			<div className="head">
 				<div className="side left">
-					<Icon className="back withBackground" onClick={onBack} />
+					<Icon name="common/back" className="back" withBackground={true} onClick={onBack} />
 				</div>
 				<div className="side center" />
 			</div>
@@ -315,7 +386,7 @@ const SidebarPageSettingsIndex = observer(forwardRef<{}, I.SidebarPageComponent>
 
 					{!isSpace ? (
 						<div className="logout" onClick={() => S.Popup.open('logout', {})}>
-							<Icon />
+							<Icon name="header/logout" />
 							{translate('commonLogout')}
 						</div>
 					) : ''}
@@ -324,6 +395,6 @@ const SidebarPageSettingsIndex = observer(forwardRef<{}, I.SidebarPageComponent>
 		</>
 	);
 
-}));
+});
 
 export default SidebarPageSettingsIndex;

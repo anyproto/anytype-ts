@@ -1,4 +1,4 @@
-import { I } from 'Lib';
+import * as I from 'Interface';
 
 export enum NotificationType {
 	None		 = '',
@@ -11,6 +11,8 @@ export enum NotificationType {
 	Remove		 = 'participantRemove',
 	Decline		 = 'participantRequestDecline',
 	Permission	 = 'participantPermissionsChange',
+	/** Local only: the AI apps discovery nudge */
+	AiConnect	 = 'aiConnect',
 };
 
 export enum NotificationStatus {
@@ -41,6 +43,8 @@ export interface NotificationPayloadImport {
 	importType: I.ImportType;
 	spaceId: string;
 	name: string;
+	reportObjectId: string;
+	issuesCount: number;
 };
 
 export interface NotificationComponent {

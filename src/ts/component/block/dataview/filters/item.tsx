@@ -1,7 +1,6 @@
-import React, { forwardRef } from 'react';
-import { observer } from 'mobx-react';
-import { I, S, U, Relation, translate } from 'Lib';
-import { Icon, Tag, IconObject, Label } from 'Component';
+import React, { forwardRef, MouseEvent } from 'react';
+import { Icon, Label } from 'Component';
+import * as I from 'Interface';
 
 interface FilterWithRelation extends I.Filter {
 	relation: any;
@@ -14,12 +13,12 @@ interface Props {
 	onOver?: (e: any) => void;
 	onClick?: (e: any) => void;
 	onRemove?: (e: any) => void;
-	onContextMenu?: (e: React.MouseEvent) => void;
+	onContextMenu?: (e: MouseEvent) => void;
 };
 
-const DataviewFilterItem = observer(forwardRef<{}, Props>((props, ref) => {
+const DataviewFilterItem = forwardRef<{}, Props>((props, ref) => {
 
-	const { subId, filter, readonly, onOver, onClick, onRemove, onContextMenu } = props;
+	const { subId, filter, readonly, onOver, onClick, onContextMenu } = props;
 	const { id, condition, quickOption, relation } = filter;
 
 	if (!relation) {
@@ -37,14 +36,14 @@ const DataviewFilterItem = observer(forwardRef<{}, Props>((props, ref) => {
 	if (isDictionary) {
 		conditionOptions = Relation.filterConditionsDictionary();
 	} else {
-		conditionOptions = Relation.filterConditionsByType(relation.format);
+		conditionOptions = Relation.filterConditionsByType(relation.format, filter.value);
 	};
 
 	const conditionOption: any = conditionOptions.find(it => it.id == condition) || {};
 	const filterOptions = Relation.filterQuickOptions(relation.format, conditionOption.id);
 	const filterOption: any = filterOptions.find(it => it.id == quickOption) || {};
-
 	const name = relation.name;
+
 	let value = filter.value;
 	let v: any = null;
 	let list = [];
@@ -67,7 +66,7 @@ const DataviewFilterItem = observer(forwardRef<{}, Props>((props, ref) => {
 			let filterName = String(filterOption.name || '').toLowerCase();
 
 			if (quickOption == I.FilterQuickOption.ExactDate) {
-				v.push(value !== null ? U.Date.date('d.m.Y', value) : '');
+				v.push(value !== null ? U.Date.dateWithFormat(S.Common.dateFormat, value) : '');
 			} else
 			if ([ I.FilterQuickOption.NumberOfDaysAgo, I.FilterQuickOption.NumberOfDaysNow ].includes(quickOption)) {
 				value = Number(value) || 0;
@@ -101,7 +100,12 @@ const DataviewFilterItem = observer(forwardRef<{}, Props>((props, ref) => {
 
 		case I.RelationType.File:
 		case I.RelationType.Object: {
-			list = Relation.getArrayValue(value).map(it => S.Detail.get(subId, it, []));
+			const isObject = Relation.isObject(relation.format);
+
+			list = Relation.getArrayValue(value).map(it => {
+				const template = isObject ? Relation.getFilterTemplateOption(it) : null;
+				return template ? { ...template, isSystem: true } : S.Detail.get(subId, it, []);
+			});
 			list = list.filter(it => !it._empty_);
 
 			v = list.map(it => it.name).join(', ');
@@ -125,8 +129,12 @@ const DataviewFilterItem = observer(forwardRef<{}, Props>((props, ref) => {
 	let withValue = false;
 	if (Relation.isFilterActive(filter)) {
 		withValue = true;
-		cn.push('withValue');
+		cn.push('isActive');
 	};
+
+	const hasShort = conditionOption.short !== undefined;
+	const displayName = (withValue && hasShort && conditionOption.colon) ? `${name}:` : name;
+	const conditionText = (withValue && hasShort) ? conditionOption.short : conditionOption.name;
 
 	return (
 		<div
@@ -136,23 +144,23 @@ const DataviewFilterItem = observer(forwardRef<{}, Props>((props, ref) => {
 			onClick={onClick}
 			onContextMenu={onContextMenu}
 		>
-			<IconObject size={20} object={{ relationFormat: relation.format, layout: I.ObjectLayout.Relation }} />
+			<Icon name={Relation.registryName(relation.relationKey, relation.format)} />
 
 			<div className="content">
-				<Label className="name" text={name} />
+				<Label className="name" text={displayName} />
 
 				{withValue ? (
 					<>
-						<Label className="condition" text={conditionOption.name} />
-						<div className="value">{v}</div>
+						{conditionText ? <Label className="condition" text={conditionText} /> : null}
+						{v !== null ? <div className="value">{v}</div> : null}
 					</>
 				) : ''}
 			</div>
 
-			<Icon className="delete" onClick={onRemove} />
+			<Icon name="arrow/button" size={8} className="arrow" />
 		</div>
 	);
 
-}));
+});
 
 export default DataviewFilterItem;

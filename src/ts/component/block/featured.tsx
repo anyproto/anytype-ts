@@ -1,9 +1,9 @@
 import React, { forwardRef, useRef, useEffect, MouseEvent } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
 import { observable } from 'mobx';
 import { ObjectType, Cell, Block } from 'Component';
-import { I, C, S, U, J, M, Preview, analytics, Relation, Onboarding, history as historyPopup, keyboard, translate } from 'Lib';
+import { history as historyPopup } from 'Lib/history';
+import * as I from 'Interface';
+import * as M from 'Model';
 
 interface Props extends I.BlockComponent {
 	size?: number;
@@ -13,7 +13,7 @@ interface Props extends I.BlockComponent {
 const PREFIX = 'blockFeatured';
 const SOURCE_LIMIT = 1;
 
-const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
+const BlockFeatured = forwardRef<I.BlockRef, Props>((props, ref) => {
 
 	const { rootId, traceId, block, size = 18, iconSize = 18, isPopup, readonly, isInsidePreview, onKeyDown, onKeyUp } = props;
 	const allowedValue = S.Block.checkFlags(rootId, rootId, [ I.RestrictionObject.Details ]);
@@ -44,14 +44,17 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 	const init = () => {
 		const items = getItems().filter(it => it.relationKey != 'description');
-		const node = $(nodeRef.current);
-		const obj = $(`#block-${block.id}`);
+		const node = nodeRef.current;
+		const obj = U.Dom.get(`block-${block.id}`);
 
-		obj.toggleClass('isHidden', !items.length);
+		U.Dom.toggleClass(obj, 'isHidden', !items.length);
 
 		if (node) {
-			node.find('.cell.first').removeClass('first');
-			node.find('.cell').first().addClass('first');
+			U.Dom.selectAll('.cell.first', node).forEach(el => U.Dom.removeClass(el, 'first'));
+			const firstCell = U.Dom.select('.cell', node);
+			if (firstCell) {
+				U.Dom.addClass(firstCell, 'first');
+			};
 		};
 	};
 
@@ -109,14 +112,14 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 
 		if (tl) {
-			setOfString.push(U.String.sprintf('%s: %s', U.Common.plural(tl, translate('pluralObjectType')), types.slice(0, SOURCE_LIMIT).join(', ')));
+			setOfString.push(U.String.sprintf(translate('commonObjectTypeList'), U.Common.plural(tl, translate('pluralObjectType')), types.slice(0, SOURCE_LIMIT).join(', ')));
 
 			if (tl > SOURCE_LIMIT) {
 				setOfString.push(<div className="more">+{tl - SOURCE_LIMIT}</div>);
 			};
 		};
 		if (rl) {
-			setOfString.push(`${U.Common.plural(rl, translate('pluralProperty'))}: ${relations.slice(0, SOURCE_LIMIT).join(', ')}`);
+			setOfString.push(U.String.sprintf(translate('commonPropertyList'), U.Common.plural(rl, translate('pluralProperty')), relations.slice(0, SOURCE_LIMIT).join(', ')));
 
 			if (rl > SOURCE_LIMIT) {
 				setOfString.push(<div className="more">+{rl - SOURCE_LIMIT}</div>);
@@ -197,7 +200,7 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 					className="cellContent"
 					onClick={e => onLinks(e, relationKey)}
 				>
-					{`${l} ${U.Common.plural(l, translate(U.String.toCamelCase([ 'plural', relationKey ].join('-'))))}`}
+					{U.String.sprintf(translate('commonCountRelation'), l, U.Common.plural(l, translate(U.String.toCamelCase([ 'plural', relationKey ].join('-')))))}
 				</div>
 				<div className="bullet" />
 			</span>
@@ -250,10 +253,12 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	};
 
 	const onMouseEnter = (e: any, relationKey: string, text?: string) => {
-		const cell = $(`#${Relation.cellId(PREFIX, relationKey, rootId)}`);
+		const cell = U.Dom.get(Relation.cellId(PREFIX, relationKey, rootId));
 		const relation = S.Record.getRelationByKey(relationKey);
 		const show = (text: string) => {
-			Preview.tooltipShow({ text, element: cell });
+			if (cell) {
+				Preview.tooltipShow({ text, element: cell });
+			};
 		};
 
 		if (text) {
@@ -295,7 +300,7 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			};
 		};
 
-		const element = [ `#block-${block.id}`, `#${Relation.cellId(PREFIX, 'type', rootId)}` ];
+		const element = [ `#block-${U.Common.esc(block.id)}`, `#${U.Common.esc(Relation.cellId(PREFIX, 'type', rootId))}` ];
 
 		if (headerRelationsLayout == I.FeaturedRelationLayout.Column) {
 			element.push('.cell');
@@ -329,7 +334,7 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		const object = S.Detail.get(rootId, rootId, [ 'setOf', 'internalFlags' ]);
 		const menuParam = {
 			menuId: item.id,
-			element: `#${menuContext.current.getId()} #item-${item.id}`,
+			element: `#${menuContext.current.getId()} #item-${U.Common.esc(item.id)}`,
 			classNameWrap: 'fromBlock',
 			offsetX: menuContext.current.getSize().width,
 			vertical: I.MenuDirection.Center,
@@ -444,7 +449,7 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		S.Menu.closeAll(null, () => {
 			S.Menu.open('dataviewSource', {
-				element: `#block-${block.id} #${Relation.cellId(PREFIX, 'setOf', rootId)}`,
+				element: `#block-${U.Common.esc(block.id)} #${U.Common.esc(Relation.cellId(PREFIX, 'setOf', rootId))}`,
 				classNameWrap: 'fromBlock',
 				noFlipX: true,
 				offsetY: 4,
@@ -476,7 +481,7 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		const storeId = getStoreId();
 		const object = S.Detail.get(rootId, storeId, [ relationKey ]);
 		const relation = S.Record.getRelationByKey(relationKey);
-		const elementId = `#block-${block.id} #${Relation.cellId(PREFIX, relationKey, object.id)}`;
+		const elementId = `#block-${U.Common.esc(block.id)} #${U.Common.esc(Relation.cellId(PREFIX, relationKey, object.id))}`;
 
 		if (!relation) {
 			return;
@@ -484,7 +489,7 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		let menuParam = {
 			element: elementId,
-			className: 'fromBlockFeatured',
+			className: 'withTitle',
 			offsetY: 4,
 			noFlipX: true,
 			title: relation.name,
@@ -523,7 +528,7 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		const storeId = getStoreId();
 		const object = S.Detail.get(rootId, storeId);
 		const value = Relation.getArrayValue(object[relationKey]);
-		const elementId = `#block-${block.id} #${Relation.cellId(PREFIX, relationKey, object.id)}`;
+		const elementId = `#block-${U.Common.esc(block.id)} #${U.Common.esc(Relation.cellId(PREFIX, relationKey, object.id))}`;
 		const options = value.map(it => S.Detail.get(rootId, it, [])).filter(it => !it._empty_).map(it => ({
 			...it,
 			withDescription: true,
@@ -542,7 +547,23 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				noFlipY: true,
 				data: {
 					options,
-					onSelect: (e: any, item: any) => U.Object.openAuto(item),
+					onSelect: (e: any, item: any) => U.Object.openEvent(e, item),
+					onContext: (e: any, item: any) => {
+						e.preventDefault();
+						e.stopPropagation();
+
+						S.Menu.open('objectContext', {
+							classNameWrap: 'fromBlock',
+							recalcRect: () => {
+								const { x, y } = keyboard.mouse.page;
+								return { width: 0, height: 0, x: x + 4, y };
+							},
+							data: {
+								objectIds: [ item.id ],
+								allowedNewTab: true,
+							},
+						});
+					},
 				}
 			});
 		});
@@ -691,7 +712,6 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 									relationKey={relation.relationKey}
 									getRecord={() => object}
 									viewType={I.ViewType.Grid}
-									pageContainer={U.Common.getCellContainer(isPopup ? 'popup' : 'page')}
 									size={size}
 									iconSize={iconSize}
 									readonly={!canEdit}
@@ -706,7 +726,10 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 									withName={true}
 									noInplace={true}
 									onCellChange={onCellChange}
-									menuParam={{ className: 'fromBlockFeatured', classNameWrap: 'fromBlock' }}
+									menuParam={{ 
+										className: 'withTitle', 
+										classNameWrap: 'fromBlock',
+									}}
 								/>
 								<div className="bullet" />
 							</span>
@@ -717,6 +740,6 @@ const BlockFeatured = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		</div>
 	);
 
-}));
+});
 
 export default BlockFeatured;

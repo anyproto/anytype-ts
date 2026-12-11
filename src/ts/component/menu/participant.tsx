@@ -1,18 +1,22 @@
-import React, { forwardRef, useEffect } from 'react';
-import { observer } from 'mobx-react';
-import { ObjectName, ObjectDescription, Label, IconObject, EmptySearch, Button } from 'Component';
-import { I, U, S, translate, Action, analytics } from 'Lib';
+import React, { forwardRef, useRef, useState, useEffect } from 'react';
+import { ObjectName, ObjectDescription, Label, IconObject, EmptySearch, Button, Loader } from 'Component';
+import * as I from 'Interface';
 
-const MenuParticipant = observer(forwardRef<I.MenuRef, I.Menu>((props: I.Menu, ref: any) => {
-	
+const MenuParticipant = forwardRef<I.MenuRef, I.Menu>((props: I.Menu, ref: any) => {
+
 	const { param, close } = props;
 	const { data } = param;
 	const { object } = data;
 	const { space } = S.Common;
 	const { account } = S.Auth;
+	const iconRef = useRef(null);
+	const [ isLoaded, setIsLoaded ] = useState(!object?.iconImage);
 	const oneToOne = U.Space.getList().filter(it => it.isOneToOne && (it.oneToOneIdentity == object.identity))[0];
 	const showButton = (oneToOne && oneToOne.targetSpaceId != space) || !oneToOne || (object.identity == account.id);
 	const globalName = object.globalName || U.String.shortMask(object.identity, 6);
+	const member = U.Space.getParticipant(U.Space.getParticipantId(space, object.identity));
+	const canRemove = member && member.isActive && (object.identity != account.id) &&
+		U.Space.canMyParticipantModerate() && U.Space.canManageParticipant(member);
 
 	let text = '';
 	let color = 'blank';
@@ -45,7 +49,43 @@ const MenuParticipant = observer(forwardRef<I.MenuRef, I.Menu>((props: I.Menu, r
 		};
 	};
 
+	const onRemove = () => {
+		Action.memberRemove(space, member, () => close());
+	};
+
 	useEffect(() => load(), []);
+
+	useEffect(() => {
+		if (isLoaded) {
+			return;
+		};
+
+		const node = iconRef.current;
+		const img = U.Dom.select('.iconImage', node) as HTMLImageElement;
+
+		if (!img) {
+			setIsLoaded(true);
+			return;
+		};
+
+		const onImageLoad = () => setIsLoaded(true);
+
+		U.Dom.addEvents(img, [
+			[ 'load', onImageLoad ],
+			[ 'error', onImageLoad ],
+		]);
+
+		if (img.complete) {
+			setIsLoaded(true);
+		};
+
+		return () => {
+			U.Dom.removeEvents(img, [
+				[ 'load', onImageLoad ],
+				[ 'error', onImageLoad ],
+			]);
+		};
+	});
 
 	return object ? (
 		<>
@@ -55,20 +95,24 @@ const MenuParticipant = observer(forwardRef<I.MenuRef, I.Menu>((props: I.Menu, r
 					onClick={() => U.Common.copyToast(translate('blockFeaturedIdentity'), object.identity)}
 				/>
 			</div>
-			<IconObject object={object} size={128} />
+			<div ref={iconRef} className={[ 'iconWrapper', (isLoaded ? 'isLoaded' : '') ].join(' ')}>
+				<Loader type={I.LoaderType.Loader} />
+				<IconObject object={object} size={128} />
+			</div>
 			<div className="nameWrapper">
 				<ObjectName object={object} withBadge={true} />
 			</div>
 			<ObjectDescription object={object} />
 
-			{showButton ? (
+			{(showButton || canRemove) ? (
 				<div className="buttonsWrapper">
-					<Button color={color} text={text} onClick={onClick} />
+					{showButton ? <Button color={color} text={text} onClick={onClick} /> : ''}
+					{canRemove ? <Button color="red" text={translate('menuParticipantRemove')} onClick={onRemove} /> : ''}
 				</div>
 			) : ''}
 		</>
 	) : <EmptySearch text={translate('commonNotFound')} />;
 
-}));
+});
 
 export default MenuParticipant;

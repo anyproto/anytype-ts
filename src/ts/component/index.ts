@@ -12,6 +12,7 @@ import SelectionProvider from './selection/provider';
 import SelectionTarget from './selection/target';
 
 import GraphProvider from './graph/provider';
+import GraphTimeline from './graph/timeline';
 
 import ListPopup from './list/popup';
 import ListMenu from './list/menu';
@@ -25,9 +26,12 @@ import Header from './header';
 import HeaderBanner from './header/banner';
 import Footer from './footer';
 import Widget from './widget';
+import WidgetHome from './widget/home';
 
 import SidebarLeft from './sidebar/left';
 import SidebarRight from './sidebar/right';
+import SidebarProgress, { ProgressItem } from './sidebar/progress';
+import SpaceName from './sidebar/spaceName';
 
 import Menu from './menu';
 import MenuItemVertical from './menu/item/vertical';
@@ -46,7 +50,8 @@ import Label from './util/label';
 import Tag from './util/tag';
 import Loader from './util/loader';
 import Deleted from './util/deleted';
-import Progress from './util/progress';
+import MediaState from './util/mediaState';
+import MediaPlaceholder from './util/mediaPlaceholder';
 import DotIndicator from './util/dotIndicator';
 import EmptySearch from './util/emptySearch';
 import EmptyState from './util/emptyState';
@@ -73,6 +78,7 @@ import EditorControls from './page/elements/head/controls';
 import Pager from './util/pager';
 import Dimmer from './util/dimmer';
 import Error from './util/error';
+import ErrorBoundary from './util/errorBoundary';
 import Toast from './util/toast';
 import Marker from './util/marker';
 import Sync from './util/sync';
@@ -87,6 +93,7 @@ import Preview from './preview';
 import PreviewLink from './preview/link';
 import PreviewObject from './preview/object';
 import PreviewDefault from './preview/default';
+import PreviewTab from './preview/tab';
 
 import Cell from './cell';
 
@@ -94,21 +101,22 @@ import ObjectName from './util/object/name';
 import ObjectDescription from './util/object/description';
 import ObjectType from './util/object/type';
 import ObjectCover from './util/object/cover';
+import ObjectCreatedIn from './util/object/createdIn';
 
 import MediaAudio from './util/media/audio';
 import MediaVideo from './util/media/video';
-import MediaPdf from './util/media/pdf';
-import MediaMermaid from './util/media/mermaid';
-import MediaExcalidraw from './util/media/excalidraw';
 
 import ProgressBar from './util/progressBar';
 import ProgressText from './util/progressText';
+import RecoveryStatus from './util/recoveryStatus';
+import RecoveryProgress from './util/recoveryProgress';
 import ShareTooltip from './util/share/tooltip';
 import FooterAuthDisclaimer from './footer/auth/disclaimer';
 
 import EmptyNodes from './util/emptyNodes';
 import LayoutPlug from './util/layoutPlug';
 
+import { CommentSection } from './comment';
 import OptionSelect from './util/menu/optionSelect';
 import CalendarSelect from './util/menu/calendarSelect';
 
@@ -126,6 +134,7 @@ export {
 	SelectionTarget,
 
 	GraphProvider,
+	GraphTimeline,
 
 	ListPopup,
 	ListMenu,
@@ -160,7 +169,8 @@ export {
 	Tag,
 	Loader,
 	Deleted,
-	Progress,
+	MediaState,
+	MediaPlaceholder,
 	DotIndicator,
 	Phrase,
 	TabSwitch,
@@ -175,6 +185,7 @@ export {
 	Title,
 	Label,
 	Error,
+	ErrorBoundary,
 	Notification,
 	Banner,
 	UpdateBanner,
@@ -189,30 +200,35 @@ export {
 	PreviewLink,
 	PreviewObject,
 	PreviewDefault,
+	PreviewTab,
 
 	Cell,
 
 	SidebarLeft,
 	SidebarRight,
+	SidebarProgress,
+	ProgressItem,
+	SpaceName,
 
 	Widget,
+	WidgetHome,
 
 	ObjectName,
 	ObjectDescription,
 	ObjectType,
 	ObjectCover,
+	ObjectCreatedIn,
 
 	Menu,
 	MenuItemVertical,
 
 	MediaAudio,
 	MediaVideo,
-	MediaPdf,
-	MediaMermaid,
-	MediaExcalidraw,
 
 	ProgressBar,
 	ProgressText,
+	RecoveryStatus,
+	RecoveryProgress,
 	ShareTooltip,
 	FooterAuthDisclaimer,
 
@@ -224,4 +240,6 @@ export {
 
 	OptionSelect,
 	CalendarSelect,
+
+	CommentSection,
 };

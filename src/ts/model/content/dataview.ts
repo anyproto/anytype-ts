@@ -1,6 +1,6 @@
-import { observable, intercept, makeObservable } from 'mobx';
-import { I, U } from 'Lib';
+import { observable, makeObservable } from 'mobx';
 import View from '../view';
+import * as I from 'Interface';
 
 class BlockContentDataview implements I.ContentDataview {
 	
@@ -37,7 +37,7 @@ class BlockContentDataview implements I.ContentDataview {
 			isCollection: observable,
 		});
 
-		intercept(this as any, change => U.Common.intercept(this, change));
+		return this;
 	};
 
 };

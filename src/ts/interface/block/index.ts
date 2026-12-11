@@ -1,4 +1,4 @@
-import { I } from 'Lib';
+import * as I from 'Interface';
 
 export interface BlockRef {
 };
@@ -87,7 +87,7 @@ export interface BlockComponent {
 	onFocus?(e: any): void;
 	onBlur?(e: any): void;
 	onCopy?(e: any, mode: I.ClipboardMode): void;
-	onPaste?(e: any, props: any): void;
+	onPaste?(e: any, props: any, data?: any): void;
 	onUpdate?(): void;
 	getWrapperWidth?(): number;
 	blockRemove?(focused?: I.Block): void;
@@ -135,6 +135,7 @@ export interface Block {
 	canTurnPage?(): boolean;
 	canTurnList?(): boolean;
 	canTurnObject?(): boolean;
+	canToggle?(): boolean;
 	canCreateBlock?(): boolean;
 	canBecomeWidget?(): boolean;
 	canContextMenu?(): boolean;
@@ -210,6 +211,10 @@ export interface Block {
 	isTextHeader3?(): boolean;
 	isTextList?(): boolean;
 	isTextToggle?(): boolean;
+	isTextToggleHeader?(): boolean;
+	isTextToggleHeader1?(): boolean;
+	isTextToggleHeader2?(): boolean;
+	isTextToggleHeader3?(): boolean;
 	isTextNumbered?(): boolean;
 	isTextBulleted?(): boolean;
 	isTextCheckbox?(): boolean;

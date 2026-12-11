@@ -1,5 +1,7 @@
-import $ from 'jquery';
-import { I, C, S, U, J, Preview, analytics, Storage, sidebar, translate, focus, Renderer } from 'Lib';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
+import { focus } from 'Lib/focus';
+import { allowAiParam, canonicalAiRoute, isAiParam, parseAiConnectRoute } from 'Lib/aiConnect/deeplink';
 
 interface RouteParam {
 	page: string;
@@ -9,6 +11,7 @@ interface RouteParam {
 	viewId?: string;
 	relationKey?: string;
 	messageId?: string;
+	revealRef?: string;
 	objectId?: string;
 	additional?: { key: string, value: string }[];
 };
@@ -18,7 +21,7 @@ interface RouteParam {
  *
  * Key responsibilities:
  * - Building and parsing route URLs
- * - Navigating between pages with optional animations
+ * - Navigating between pages
  * - Managing browser history
  * - Switching between spaces with proper state management
  *
@@ -28,7 +31,6 @@ interface RouteParam {
 class UtilRouter {
 
 	history: any = null;
-	isOpening = false;
 
 	/**
 	 * Initializes the router with a history object.
@@ -36,7 +38,6 @@ class UtilRouter {
 	 */
 	init (history: any) {
 		this.history = history;
-		this.isOpening = false; // Reset flag on init to prevent stuck state
 	};
 
 	/**
@@ -45,7 +46,13 @@ class UtilRouter {
 	 * @returns {RouteParam} The parsed route parameters.
 	 */
 	getParam (route: string): any {
-		route = String(route || '');
+		// AI routes keep only their allowed fields: a link only its catalog id, the AI apps page its target
+		route = canonicalAiRoute(String(route || '')) ?? String(route || '');
+
+		const ai = parseAiConnectRoute(route);
+		if (ai) {
+			return { page: 'main', action: 'aiConnect', id: '', app: ai.app };
+		};
 
 		const parts = route.split('?');
 		if (!parts.length) {
@@ -95,7 +102,8 @@ class UtilRouter {
 			out[U.Common.safeDecodeUri(k)] = U.Common.safeDecodeUri(ret[k]);
 		};
 
-		return out;
+		// An AI page keeps only its allowed fields, whatever alias led here (B1)
+		return allowAiParam(out);
 	};
 
 	/**
@@ -128,7 +136,7 @@ class UtilRouter {
 	};
 
 	/**
-	 * Navigates to a route with optional parameters and animation.
+	 * Navigates to a route with optional parameters.
 	 * @param {string} route - The route string.
 	 * @param {Partial<I.RouteParam>} param - Additional navigation parameters.
 	 */
@@ -140,7 +148,7 @@ class UtilRouter {
 		param = param || {};
 
 		const { space } = S.Common;
-		const { replace, animate, delay, onFadeOut, onFadeIn, onRouteChange } = param;
+		const { replace, onRouteChange } = param;
 		const routeParam = this.getParam(route);
 		const newRoute = this.build(routeParam);
 
@@ -158,57 +166,41 @@ class UtilRouter {
 		S.Popup.closeAll();
 		focus.clear(true);
 
-		if (routeParam.spaceId && (routeParam.spaceId != space) && ![ 'object', 'invite' ].includes(routeParam.action)) {
+		if (S.Common.getRightSidebarState(false).page == 'object/tableOfContents') {
+			sidebar.rightPanelClose(false, false);
+		};
+
+		// If route explicitly targets another space, switch before navigating.
+		// NOTE: Universal object routes (`/object?objectId=...&spaceId=...`) are normalized to
+		// `{ page: 'main', action: 'object', id: objectId, spaceId }` in `getParam()`.
+		// They must also trigger a space switch; otherwise we try to open the object in the
+		// previous space (stale `S.Common.space`) when switching spaces quickly.
+		if (routeParam.spaceId && (routeParam.spaceId != space) && ![ 'invite' ].includes(routeParam.action)) {
 			this.switchSpace(routeParam.spaceId, newRoute, false, param, false);
 			return;
 		};
 
 		const change = () => {
+			Preview.hideAll();
+
+			if (replace) {
+				this.history = this.history || {};
+				this.history.entries = [];
+				this.history.index = -1;
+			};
+
 			this.history.push(newRoute);
 
-			if (updateTabRoute) {
+			const isTransientMain = (routeParam.page == 'main') && [ 'blank', 'void' ].includes(routeParam.action);
+
+			if (updateTabRoute && ![ 'index', 'auth' ].includes(routeParam.page) && !isTransientMain) {
 				Renderer.send('updateTab', U.Common.getElectron().tabId(), { route: newRoute });
 			};
 
 			onRouteChange?.();
 		};
 
-		const onTimeout = () => {
-			Preview.hideAll();
-
-			if (replace) {
-				this.history.entries = [];
-				this.history.index = -1;
-			};
-
-			if (!animate) {
-				onFadeOut?.();
-				change();
-				onFadeIn?.();
-				return;
-			};
-
-			const fade = $('#globalFade');
-			const t = delay || J.Constant.delay.route;
-			const wait = t;
-
-			fade.css({ transitionDuration: `${t / 1000}s` }).show();
-				
-			window.setTimeout(() => fade.addClass('show'), 15);
-
-			window.setTimeout(() => {
-				onFadeOut?.();
-				change();
-			}, t);
-
-			window.setTimeout(() => {
-				onFadeIn?.();
-				fade.removeClass('show');
-				window.setTimeout(() => fade.hide(), t);
-			}, wait + t);
-		};
-
-		timeout ? window.setTimeout(() => onTimeout(), timeout) : onTimeout();
+		timeout ? window.setTimeout(() => change(), timeout) : change();
 	};
 
 	/**
@@ -222,17 +214,16 @@ class UtilRouter {
 	switchSpace (id: string, route: string, sendEvent: boolean, routeParam: any, useFallback: boolean) {
 		routeParam = routeParam || {};
 
-		if (this.isOpening) {
-			return;
-		};
-
 		if (!id) {
 			console.log('[UtilRouter].swithSpace: id is empty');
 			return;
 		};
 
+		if (route) {
+			S.Common.redirectSet(route);
+		};
+
 		S.Menu.closeAllForced();
-		S.Progress.showSet(false);
 
 		if (sendEvent) {
 			const counters = S.Chat.getSpaceCounters(id);
@@ -241,18 +232,16 @@ class UtilRouter {
 			analytics.event('SwitchSpace', { unreadMessageCount: messageCounter, hasMentions: !!mentionCounter });
 		};
 
-		this.isOpening = true;
+		U.Subscription.destroyTypeCheck();
 
 		C.WorkspaceOpen(id, (message: any) => {
 			if (message.error.code) {
-				this.isOpening = false;
-
 				if (!useFallback) {
-					U.Space.openDashboard();
+					U.Space.openDashboard(routeParam);
 					window.setTimeout(() => {
 						S.Popup.open('confirm', {
 							data: {
-								icon: 'error',
+								iconParam: { name: 'popup/header/error', color: 'orange' },
 								title: translate('commonError'),
 								text: message.error.description,
 								canCancel: true,
@@ -260,12 +249,19 @@ class UtilRouter {
 						});
 					}, J.Constant.delay.popup);
 				} else {
-					U.Space.openFirstSpaceOrVoid(it => (it.targetSpaceId != id) && it.isLocalOk);
+					// The middleware already waited up to 10 s for this one ("space is not ready");
+					// rather than hold the user for it, open whichever channel is ready and let this
+					// one show up in the vault when it lands. Remembering the failure is what keeps
+					// two unopenable channels from picking each other in turn
+					U.Space.openErrorAdd(id);
+					U.Space.openFirstSpaceOrVoid(null, routeParam);
 				};
 				return;
 			};
 
-			this.go('/main/blank', { 
+			U.Space.openErrorClear(id);
+
+			this.go('/main/blank', {
 				updateTabRoute: false,
 				onRouteChange: () => {
 					Storage.set('spaceId', id);
@@ -278,10 +274,17 @@ class UtilRouter {
 					this.rightSidebarCheck(false);
 
 					const onStartingIdCheck = () => {
-						U.Data.onAuth({ route, routeParam }, () => {
-							this.isOpening = false;
+						U.Data.onSpaceSwitch({ route, routeParam }, () => {
 							S.Common.setLeftSidebarState('vault', 'widget');
-							sidebar.leftPanelSubPageOpen('widget', false, true);
+
+							const dataLeft = sidebar.getData(I.SidebarPanel.Left);
+							const dataSubLeft = sidebar.getData(I.SidebarPanel.SubLeft);
+
+							if (!S.Common.hideSidebar && !((dataLeft.isClosed && dataLeft.savedClosed) || dataSubLeft.savedClosed)) {
+								sidebar.leftPanelSubPageOpen('widget', false, true);
+							};
+
+							routeParam?.onRouteChange?.();
 						});
 					};
 
@@ -329,8 +332,34 @@ class UtilRouter {
 		return String(this.history?.location?.search || '');
 	};
 
+	/**
+	 * Replaces only the current history entry, and the tab's saved route with it: no push, no history reset,
+	 * popups stay open. Drops a one-shot route parameter once it was used, so Back / Forward and a restored
+	 * tab don't replay it.
+	 * @param {string} route - The route string.
+	 */
+	replaceCurrent (route: string) {
+		if (!route || !this.history?.replace) {
+			return;
+		};
+
+		const routeParam = this.getParam(route);
+
+		// An AI page: rebuilt from its allowed fields only (B1)
+		if (isAiParam(routeParam)) {
+			route = this.build(routeParam);
+		};
+		this.history.replace(route);
+
+		const isTransientMain = (routeParam.page == 'main') && [ 'blank', 'void' ].includes(routeParam.action);
+
+		if (![ 'index', 'auth' ].includes(routeParam.page) && !isTransientMain) {
+			Renderer.send('updateTab', U.Common.getElectron().tabId(), { route });
+		};
+	};
+
 	isDoubleRedirect (page: string, action: string): boolean {
-		if ((page == 'main') && [ 'object', 'invite', 'membership', 'blank' ].includes(action)) {
+		if ((page == 'main') && [ 'object', 'invite', 'membership', 'blank', 'aiConnect' ].includes(action)) {
 			return true;
 		};
 

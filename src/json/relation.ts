@@ -25,6 +25,7 @@ export default {
 		'createdDate',
 		'timestamp',
 		'resolvedLayout',
+		'discussionId',
 	],
 
 	sidebar: [
@@ -137,6 +138,8 @@ export default {
 		'isArchived',
 		'restrictions',
 		'timestamp',
+		'createdDate',
+		'createdInContext',
 	],
 
 	template: [
@@ -144,11 +147,11 @@ export default {
 		'type',
 		'targetObjectType',
 		'internalFlags',
-		'sourceObject'
+		'sourceObject',
 	],
 
 	space: [
-		'spaceDashboardId',
+		'homepage',
 		'spaceAccountStatus',
 		'spaceLocalStatus',
 		'spaceAccessType',
@@ -158,7 +161,7 @@ export default {
 		'creator',
 		'createdDate',
 		'chatId',
-		'spaceUxType',
+		'spaceType',
 		'spacePushNotificationMode',
 		'spacePushNotificationForceAllIds',
 		'spacePushNotificationForceMuteIds',
@@ -185,6 +188,14 @@ export default {
 	chatGlobal: [
 		'id',
 		'name',
+		'spaceId',
+		'isArchived',
+		'layout',
+		'resolvedLayout',
+		'iconEmoji',
+		'iconImage',
+		'iconOption',
+		'iconName',
 	],
 
 	pageCover: 'pageCover',

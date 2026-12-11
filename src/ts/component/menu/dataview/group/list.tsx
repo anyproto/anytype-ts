@@ -1,18 +1,16 @@
 import React, { forwardRef, useRef, useEffect, useImperativeHandle } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
 import { AutoSizer, CellMeasurer, InfiniteLoader, List, CellMeasurerCache } from 'react-virtualized';
 import { DndContext, closestCenter, useSensors, useSensor, PointerSensor, KeyboardSensor } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy, sortableKeyboardCoordinates, arrayMove, useSortable } from '@dnd-kit/sortable';
 import { restrictToVerticalAxis, restrictToFirstScrollableAncestor } from '@dnd-kit/modifiers';
 import { CSS } from '@dnd-kit/utilities';
 import { Icon, Switch, Cell } from 'Component';
-import { I, C, S, J, Dataview, keyboard, translate } from 'Lib';
+import * as I from 'Interface';
 
 const HEIGHT = 28;
 const LIMIT = 20;
 
-const MenuGroupList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
+const MenuGroupList = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 	const { param, getId, setActive, onKeyDown, position } = props;
 	const { data } = param;
@@ -20,10 +18,11 @@ const MenuGroupList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	const view = getView();
 	const block = S.Block.getLeaf(rootId, blockId);
 	const allowedView = S.Block.checkFlags(rootId, blockId, [ I.RestrictionDataview.View ]);
-	const cache = useRef({});
+	const cache = useRef(null);
 	const listRef = useRef(null);
 	const top = useRef(0);
 	const n = useRef(-1);
+	const isUnmountedRef = useRef(false);
 	const sensors = useSensors(
 		useSensor(PointerSensor, { activationConstraint: { distance: 10 } }),
 		useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
@@ -35,15 +34,21 @@ const MenuGroupList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 	const rebind = () => {
 		unbind();
-		$(window).on('keydown.menu', e => onKeyDownHandler(e));
+		U.Dom.addEvent(window, 'keydown', onKeyDownHandler);
 		window.setTimeout(() => setActive(), 15);
 	};
 	
 	const unbind = () => {
-		$(window).off('keydown.menu');
+		U.Dom.removeEvent(window, 'keydown', onKeyDownHandler);
 	};
 
 	const onKeyDownHandler = (e: any) => {
+		// A leaked window listener must never act for a dead menu — bail before
+		// any preventDefault or it silently eats the key app-wide until restart
+		if (isUnmountedRef.current) {
+			return;
+		};
+
 		const items = getItems();
 		const item = items[n.current];
 
@@ -52,7 +57,9 @@ const MenuGroupList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		keyboard.shortcut('space', e, (pressed: string) => {
 			e.preventDefault();
 
-			onSwitch(e, item, !item.isVisible);
+			if (item) {
+				onSwitch(e, item, !item.isVisible);
+			};
 			ret = true;
 		});
 
@@ -121,13 +128,12 @@ const MenuGroupList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		};
 	};
 
-	const resize = () => {
+	const beforePosition = () => {
 		const items = getItems();
-		const obj = $(`#${getId()} .content`);
+		const obj = U.Dom.select('.content', U.Dom.get(getId()));
 		const height = Math.max(HEIGHT * 2, Math.min(360, items.length * HEIGHT + 16));
 
-		obj.css({ height });
-		position();
+		U.Dom.css(obj, { height: `${height}px` });
 	};
 
 	const Item = (item: any) => {
@@ -159,7 +165,7 @@ const MenuGroupList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 				{...listeners}
 				style={style}
 			>
-				{allowedView ? <Icon className="dnd" /> : ''}
+				{allowedView ? <Icon name="common/dnd" /> : ''}
 				<span className="clickable">
 					<Cell 
 						id={`menu-group-${item.id}`} 
@@ -185,6 +191,14 @@ const MenuGroupList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		);
 	};
 	
+	if (!cache.current) {
+		cache.current = new CellMeasurerCache({
+			fixedWidth: true,
+			defaultHeight: HEIGHT,
+			keyMapper: i => (items[i] || {}).id,
+		});
+	};
+
 	const rowRenderer = (param: any) => {
 		const item: any = items[param.index];
 
@@ -205,7 +219,6 @@ const MenuGroupList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		const items = getItems();
 
 		rebind();
-		resize();
 
 		cache.current = new CellMeasurerCache({
 			fixedWidth: true,
@@ -214,14 +227,14 @@ const MenuGroupList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		});
 
 		return () => {
+			isUnmountedRef.current = true;
+
 			unbind();
 			S.Menu.closeAll(J.Menu.cell);
 		};
 	}, []);
 
 	useEffect(() => {
-		resize();
-		rebind();
 		setActive(null, true);
 		position();
 
@@ -233,6 +246,7 @@ const MenuGroupList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	useImperativeHandle(ref, () => ({
 		rebind,
 		unbind,
+		beforePosition,
 		getItems,
 		getIndex: () => n.current,
 		setIndex: (i: number) => n.current = i,
@@ -289,6 +303,6 @@ const MenuGroupList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		</div>
 	);
 
-}));
+});
 
 export default MenuGroupList;

@@ -1,8 +1,5 @@
 import React, { forwardRef, useRef, useEffect, useImperativeHandle } from 'react';
 import { createRoot, Root } from 'react-dom/client';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
-import { I, C, S, U, J, keyboard, focus, Storage, Preview, Mark, translate, Action } from 'Lib';
 import { DropTarget, ListChildren, Icon, SelectionTarget, IconObject, Loader } from 'Component';
 
 import BlockDataview from './dataview';
@@ -27,6 +24,9 @@ import BlockPdf from './media/pdf';
 import BlockLoader from './media/loader';
 
 import BlockEmbed from './embed';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
+import { focus } from 'Lib/focus';
 
 interface Props extends I.BlockComponent {
 	css?: any;
@@ -40,15 +40,17 @@ interface Ref {
 
 const SNAP = 0.01;
 
-const Block = observer(forwardRef<Ref, Props>((props, ref) => {
+const Block = forwardRef<Ref, Props>((props, ref) => {
 
 	const { 
-		rootId, css, className, block, readonly, isInsideTable, isSelectionDisabled, contextParam, onMouseEnter, onMouseLeave,
+		rootId, css, className, block, index, readonly, isInsideTable, isSelectionDisabled, contextParam, onMouseEnter, onMouseLeave,
 		isContextMenuDisabled, blockRemove, getWrapperWidth,
 	} = props;
 	const nodeRef = useRef(null);
 	const childRef = useRef(null);
 	const idsRef = useRef<string[]>([]);
+	const mouseMoveHandlerRef = useRef<((e: globalThis.MouseEvent) => void) | null>(null);
+	const mouseUpHandlerRef = useRef<((e: globalThis.MouseEvent) => void) | null>(null);
 
 	useEffect(() => {
 		const { focused } = focus.state;
@@ -61,7 +63,7 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 	});
 
 	const initToggle = () => {
-		if (block && block.id && block.isTextToggle()) {
+		if (block && block.id && block.canToggle()) {
 			S.Block.toggle(rootId, block.id, Storage.checkToggle(rootId, block.id));
 		};
 	};
@@ -69,8 +71,21 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 	const onToggle = (e: any) => {
 		e.stopPropagation();
 
-		S.Block.toggle(rootId, block.id, !$(nodeRef.current).hasClass('isToggled'));
-		focus.apply();
+		const value = !Storage.checkToggle(rootId, block.id);
+		const selection = S.Common.getRef('selectionProvider');
+		const ids = selection?.get(I.SelectType.Block, false) || [];
+
+		ids.push(block.id);
+
+		const toggles = S.Block.getBlocks(rootId).filter(it => ids.includes(it.id) && it.canToggle());
+
+		toggles.forEach(it => {
+			S.Block.toggle(rootId, it.id, value);
+		});
+
+		if (ids.length == 1) {
+			focus.apply();
+		};
 	};
 
 	const onDragStart = (e: any) => {
@@ -115,20 +130,20 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 	
 	const onMenuClick = () => {
 		const selection = S.Common.getRef('selectionProvider');
-		const element = $(`#button-block-menu-${block.id}`);
+		const element = U.Dom.get(`button-block-menu-${block.id}`);
 
-		if (!element.length) {
+		if (!element) {
 			return;
 		};
 
-		const offset = element.offset();
+		const rect = element.getBoundingClientRect();
 
 		selection.set(I.SelectType.Block, idsRef.current);
 
 		menuOpen({
 			horizontal: I.MenuDirection.Right,
-			offsetX: element.outerWidth(),
-			rect: { x: offset.left, y: keyboard.mouse.page.y, width: element.width(), height: 0 },
+			offsetX: element.offsetWidth,
+			rect: { x: rect.left, y: keyboard.mouse.page.y, width: U.Dom.contentWidth(element), height: 0 },
 		});
 	};
 
@@ -142,8 +157,17 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 			return;
 		};
 
+		// Cross-block text selection gets its own minimal context menu
+		if (selection?.getTextSelection()) {
+			e.preventDefault();
+			e.stopPropagation();
+
+			onContextMenuTextSelection();
+			return;
+		};
+
 		// Allow native context menu (spellcheck) when clicking on links
-		if ($(e.target).closest('.markupLink').length) {
+		if ((e.target as HTMLElement)?.closest('.markupLink')) {
 			return;
 		};
 
@@ -180,11 +204,118 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 				};
 			};
 
+			// The focus range describes the caret in whichever block holds it — forward it only when
+			// that is this block, otherwise menu actions (e.g. paste) would land at a foreign offset (JS-8598)
 			menuOpen({
 				rect: { x: keyboard.mouse.page.x, y: keyboard.mouse.page.y, width: 0, height: 0 },
-				data: { range: U.Common.objectCopy(range) },
+				data: { range: (focused == block.id) ? U.Common.objectCopy(range) : null },
 			});
 		});
+	};
+
+	// Minimal context menu for a cross-block text selection: copy / cut / quote in discussion
+	const onContextMenuTextSelection = () => {
+		const selection = S.Common.getRef('selectionProvider');
+		const textSel = selection?.getTextSelection();
+
+		if (!textSel) {
+			return;
+		};
+
+		const object = S.Detail.get(rootId, rootId, [ 'type' ], true);
+		const canQuote = !U.Object.isTemplateType(object?.type);
+		const cmd = keyboard.cmdSymbol();
+		const options: any[] = [
+			{ id: 'copy', iconParam: { name: 'menu/action/copy' }, name: translate('commonCopy'), caption: `${cmd} + C` },
+			(!readonly ? { id: 'cut', iconParam: { name: 'menu/action/cut' }, name: translate('commonCut'), caption: `${cmd} + X` } : null),
+			(canQuote ? { id: 'quote', iconParam: { name: 'menu/action/quote' }, name: translate('commonQuoteInComment') } : null),
+		].filter(it => it);
+
+		S.Menu.closeAll([], () => {
+			S.Menu.open('select', {
+				rect: { x: keyboard.mouse.page.x, y: keyboard.mouse.page.y, width: 0, height: 0 },
+				classNameWrap: 'fromBlock',
+				data: {
+					options,
+					onSelect: (e: any, item: any) => {
+						switch (item.id) {
+							case 'copy': {
+								Action.copyTextSelection(rootId, I.ClipboardMode.Copy);
+								break;
+							};
+
+							case 'cut': {
+								Action.copyTextSelection(rootId, I.ClipboardMode.Cut);
+								break;
+							};
+
+							case 'quote': {
+								quoteTextSelection(textSel);
+								break;
+							};
+						};
+					},
+				},
+			});
+		});
+	};
+
+	// Sends the selected text (with marks) to the discussion composer as a quote
+	const quoteTextSelection = (textSel: any) => {
+		const selection = S.Common.getRef('selectionProvider');
+		const ids = selection?.getTextSelectionIds() || [];
+		const parts = [];
+
+		ids.forEach((id: string) => {
+			const b = S.Block.getLeaf(rootId, id);
+			if (!b || !b.isText()) {
+				return;
+			};
+
+			const bt = String(b.content.text || '');
+			const r = { from: 0, to: bt.length };
+
+			if (id == textSel.from.id) {
+				r.from = Math.min(textSel.from.range.from, bt.length);
+			};
+			if (id == textSel.to.id) {
+				r.to = Math.min(textSel.to.range.to, bt.length);
+			};
+
+			parts.push({
+				text: bt.slice(r.from, r.to),
+				marks: Mark.cutRange(b.content.marks || [], r.from, r.to),
+			});
+		});
+
+		if (!parts.length) {
+			return;
+		};
+
+		let text = '';
+		let marks: I.Mark[] = [];
+
+		parts.forEach((it, i) => {
+			if (i) {
+				text += '\n';
+			};
+
+			marks = marks.concat(Mark.adjust(it.marks, 0, text.length));
+			text += it.text;
+		});
+
+		const part: I.CommentContentPart = {
+			style: I.TextStyle.Quote,
+			type: I.BlockType.Text,
+			text,
+			marks,
+			editorQuote: { blockId: textSel.from.id },
+		};
+
+		// Defer dispatch so the menu close stack unwinds before the section reacts
+		window.setTimeout(() => {
+			window.dispatchEvent(new CustomEvent(`commentQuote.${rootId}`, { detail: part }));
+		}, 0);
 	};
 
 	const menuOpen = (param?: Partial<I.MenuParam>) => {
@@ -192,9 +323,15 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 		const data = param?.data || {};
 
 		// Hide block menus and plus button
-		$('#button-block-add').removeClass('show');
-		$('.block.showMenu').removeClass('showMenu');
-		$('.block.isAdding').removeClass('isAdding top bottom');
+		const pageContainer = U.Dom.getPageFlexContainer(keyboard.isPopup());
+		const addBtn = U.Dom.get('button-block-add');
+		if (addBtn) U.Dom.removeClass(addBtn, 'show');
+		U.Dom.selectAll('.block.showMenu', pageContainer).forEach(el => U.Dom.removeClass(el, 'showMenu'));
+		U.Dom.selectAll('.block.isAdding', pageContainer).forEach(el => {
+			U.Dom.removeClass(el, 'isAdding');
+			U.Dom.removeClass(el, 'top');
+			U.Dom.removeClass(el, 'bottom');
+		});
 
 		const menuParam: Partial<I.MenuParam> = {
 			classNameWrap: 'fromBlock',
@@ -231,75 +368,80 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 		};
 
 		const selection = S.Common.getRef('selectionProvider');
-		const win = $(window);
-		const node = $(nodeRef.current);
+		const node = nodeRef.current;
 		const prevBlockId = childrenIds[index - 1];
-		const offset = (prevBlockId ? node.find(`#block-${prevBlockId}`).offset().left : 0) + J.Size.blockMenu;
-		
+		const prevBlockEl = prevBlockId && node ? U.Dom.select(`#block-${U.Common.esc(prevBlockId)}`, node) : null;
+		const offset = (prevBlockEl ? prevBlockEl.getBoundingClientRect().left : 0) + J.Size.blockMenu;
+
 		selection?.clear();
 
 		unbind();
-		node.addClass('isResizing');
-		$('body').addClass('colResize');
-		
+		U.Dom.addClass(node, 'isResizing');
+		U.Dom.addClass(document.body, 'colResize');
+
 		keyboard.setResize(true);
 		keyboard.disableSelection(true);
-		
-		node.find('.colResize.active').removeClass('active');
-		node.find(`.colResize.c${index}`).addClass('active');
-		
-		win.on('mousemove.block', e => onResize(e, index, offset));
-		win.on('mouseup.block', e => onResizeEnd(e, index, offset));
-		
-		node.find('.resizable').trigger('resizeStart', [ e ]);
+
+		if (node) {
+			U.Dom.selectAll('.colResize.active', node).forEach(el => U.Dom.removeClass(el, 'active'));
+			const colResize = U.Dom.select(`.colResize.c${index}`, node);
+			if (colResize) U.Dom.addClass(colResize, 'active');
+		};
+
+		mouseMoveHandlerRef.current = (e: globalThis.MouseEvent) => onResize(e, index, offset);
+		mouseUpHandlerRef.current = (e: globalThis.MouseEvent) => onResizeEnd(e, index, offset);
+		U.Dom.addEvents(window, [
+			['mousemove', mouseMoveHandlerRef.current],
+			['mouseup', mouseUpHandlerRef.current],
+		]);
 	};
 
 	const onResize = (e: any, index: number, offset: number) => {
 		e.preventDefault();
 		e.stopPropagation();
-		
+
 		const childrenIds = S.Block.getChildrenIds(rootId, block.id);
 
 		if (childrenIds.length < 2) {
 			return;
 		};
-		
-		const node = $(nodeRef.current);
+
+		const node = nodeRef.current;
 		const prevBlockId = childrenIds[index - 1];
 		const currentBlockId = childrenIds[index];
-		
-		const prevNode = node.find(`#block-${prevBlockId}`);
-		const currentNode = node.find(`#block-${currentBlockId}`);
+
+		const prevNode = node ? U.Dom.select(`#block-${U.Common.esc(prevBlockId)}`, node) : null;
+		const currentNode = node ? U.Dom.select(`#block-${U.Common.esc(currentBlockId)}`, node) : null;
 		const res = calcWidth(e.pageX - offset, index);
 
 		if (!res) {
 			return;
 		};
-		
+
 		const w1 = res.percent * res.sum;
 		const w2 = (1 - res.percent) * res.sum;
-		
-		prevNode.css({ width: w1 * 100 + '%' });
-		currentNode.css({ width: w2 * 100 + '%' });
-		
-		node.find('.resizable').trigger('resizeMove', [ e ]);
+
+		if (prevNode) U.Dom.css(prevNode, { width: w1 * 100 + '%' });
+		if (currentNode) U.Dom.css(currentNode, { width: w2 * 100 + '%' });
 	};
 
 	const onResizeEnd = (e: any, index: number, offset: number) => {
 		const childrenIds = S.Block.getChildrenIds(rootId, block.id);
-		const node = $(nodeRef.current);
+		const node = nodeRef.current;
 		const prevBlockId = childrenIds[index - 1];
 		const currentBlockId = childrenIds[index];
 		const res = calcWidth(e.pageX - offset, index);
 
 		unbind();
-		node.removeClass('isResizing');
-		$('body').removeClass('colResize');
+		U.Dom.removeClass(node, 'isResizing');
+		U.Dom.removeClass(document.body, 'colResize');
 
 		keyboard.setResize(false);
-		keyboard.disableSelection(false);	
-		
-		node.find('.colResize.active').removeClass('active');
+		keyboard.disableSelection(false);
+
+		if (node) {
+			U.Dom.selectAll('.colResize.active', node).forEach(el => U.Dom.removeClass(el, 'active'));
+		};
 
 		if (res) {
 			C.BlockListSetFields(rootId, [
@@ -307,8 +449,6 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 				{ blockId: currentBlockId, fields: { width: (1 - res.percent) * res.sum } },
 			]);
 		};
-		
-		node.find('.resizable').trigger('resizeEnd', [ e ]);
 	};
 	
 	const calcWidth = (x: number, index: number) => {
@@ -348,43 +488,53 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 		if (keyboard.isDragging || keyboard.isResizing || readonly || !block.isLayoutRow()) {
 			return;
 		};
-		
+
 		const sm = J.Size.blockMenu;
-		const node = $(nodeRef.current);
+		const node = nodeRef.current;
 		const childrenIds = S.Block.getChildrenIds(rootId, block.id);
 		const length = childrenIds.length;
 		const children = S.Block.getChildren(rootId, block.id);
-		const rect = (node.get(0) as Element).getBoundingClientRect();
+		const rect = U.Dom.getElementRect(node);
 		const { x, width } = rect;
 		const p = e.pageX - x - sm;
 
 		let c = 0;
 		let num = 0;
 
-		for (const i in children) {
+		for (let i = 0; i < children.length; i++) {
 			const child = children[i];
 
 			c += child.fields.width || 1 / length;
 			if ((p >= c * width - sm / 2) && (p <= c * width + sm / 2)) {
-				num = Number(i) + 1;
+				num = i + 1;
 				break;
 			};
 		};
 
-		node.find('.colResize.active').removeClass('active');
-		if (num) {
-			node.find(`.colResize.c${num}`).addClass('active');
+		if (node) {
+			U.Dom.selectAll('.colResize.active', node).forEach(el => U.Dom.removeClass(el, 'active'));
+			if (num) {
+				const colResize = U.Dom.select(`.colResize.c${num}`, node);
+				if (colResize) U.Dom.addClass(colResize, 'active');
+			};
 		};
 	};
 	
 	const onMouseLeaveHandler = (e: any) => {
 		if (!keyboard.isResizing) {
-			$('.colResize.active').removeClass('active');
+			U.Dom.selectAll('.colResize.active', nodeRef.current).forEach(el => U.Dom.removeClass(el, 'active'));
 		};
 	};
 	
 	const unbind = () => {
-		$(window).off('mousemove.block mouseup.block');
+		if (mouseMoveHandlerRef.current) {
+			U.Dom.removeEvent(window, 'mousemove', mouseMoveHandlerRef.current);
+			mouseMoveHandlerRef.current = null;
+		};
+		if (mouseUpHandlerRef.current) {
+			U.Dom.removeEvent(window, 'mouseup', mouseUpHandlerRef.current);
+			mouseUpHandlerRef.current = null;
+		};
 	};
 	
 	const onEmptyColumn = () => {
@@ -406,52 +556,94 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 	};
 
 	const renderLinks = (rootId: string, node: any, marks: I.Mark[], getValue: () => string, props: any, param?: any) => {
-		node = $(node);
+		if (!node) return;
 		param = param || {};
 
 		const { readonly } = props;
-		const items = node.find(Mark.getTag(I.MarkType.Link));
+		const items = U.Dom.selectAll(Mark.getTag(I.MarkType.Link), node);
 		const subId = param.subId || rootId;
 
 		if (!items.length) {
 			return;
 		};
 
-		items.each((i: number, item: any) => {
-			item = $(item);
-
-			item.off('click.link').on('click.link', e => {
+		items.forEach((item: HTMLElement) => {
+			item.onclick = (e: Event) => {
 				e.preventDefault();
-			});
+			};
 
-			item.off('mousedown.link').on('mousedown.link', e => {
-				if (e.button) {
+			item.onmousedown = (e: MouseEvent) => {
+				if (e.button == 2) {
 					return;
 				};
 
 				e.preventDefault();
 
-				const item = $(e.currentTarget);
-				const url = String(item.attr('href') || '');
-				const { isInside, route, target } = U.Common.getLinkParamFromUrl(url);
+				const el = e.currentTarget as HTMLElement;
+				const url = String(el.getAttribute('href') || '');
+				const { isInside, target, spaceId, messageId } = U.Common.getLinkParamFromUrl(url);
 
-				isInside ? U.Router.go(route, {}) : Action.openUrl(target);
-			});
+				const openObject = (id: string, spaceId: string) => {
+					// Cross-space: delegate to PageMainObject which handles space switching before resolution
+					if (spaceId && (spaceId != S.Common.space)) {
+						const param: any = { page: 'main', action: 'object', id, spaceId };
+						if (messageId) {
+							param.messageId = messageId;
+						};
+						U.Router.go(U.Router.build(param), {});
+						return;
+					};
 
-			item.off('mouseenter.link').on('mouseenter.link', e => {
-				const sr = U.Common.getSelectionRange();
+					// Same-space: resolve directly (preserves modifier key handling)
+					const cb = (object) => {
+						if (object) {
+							if (messageId) {
+								object = { ...object, _routeParam_: { messageId } };
+							};
+							U.Object.openEvent(e, object);
+						};
+					};
+
+					if (spaceId) {
+						U.Object.getById(id, { spaceId }, cb);
+					} else {
+						cb(S.Detail.get(subId, id, []));
+					};
+				};
+
+				if (isInside) {
+					openObject(target, spaceId);
+					return;
+				};
+
+				// Handle external URLs that resolve to internal routes (e.g. object.any.coop)
+				const route = U.Common.getRouteFromUrl(url);
+				if (route) {
+					const routeParam = U.Router.getParam(route);
+
+					if (routeParam.id) {
+						openObject(routeParam.id, routeParam.spaceId);
+						return;
+					};
+				};
+
+				Action.openUrl(target);
+			};
+
+			item.onmouseenter = (e: MouseEvent) => {
+				const sr = U.Dom.getSelectionRange();
 				if (sr && !sr.collapsed) {
 					return;
 				};
 
-				const item = $(e.currentTarget);
-				const url = String(item.attr('href') || '');
+				const item = e.currentTarget as HTMLElement;
+				const url = String(item.getAttribute('href') || '');
 
 				if (!url) {
 					return;
 				};
 
-				const range = String(item.attr('data-range') || '').split('-');
+				const range = String(item.getAttribute('data-range') || '').split('-');
 				const { target, spaceId, isInside } = U.Common.getLinkParamFromUrl(url);
 
 				const cb = (object) => {
@@ -485,36 +677,34 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 					type = I.PreviewType.Link;
 					cb(object);
 				};
-			});
+			};
 		});
 	};
 
 	const renderMentions = (rootId: string, node: any, marks: I.Mark[], getValue: () => string, param?: any) => {
-		node = $(node);
+		if (!node) return;
 		param = param || {};
 
 		const size = param.iconSize || U.Data.emojiParam(block.content.style);
-		const items = node.find(Mark.getTag(I.MarkType.Mention));
+		const items = U.Dom.selectAll(Mark.getTag(I.MarkType.Mention), node);
 		const subId = param.subId || rootId;
 
 		if (!items.length) {
 			return;
 		};
 
-		items.each((i: number, item: any) => {
-			item = $(item);
-			
-			const smile = item.find('smile');
-			if (!smile.length) {
+		items.forEach((item: HTMLElement, i: number) => {
+			const smile = U.Dom.select('smile', item);
+			if (!smile) {
 				return;
 			};
 
-			const range = String(item.attr('data-range') || '').split('-');
-			const target = String(item.attr('data-param') || '');
+			const range = String(item.getAttribute('data-range') || '').split('-');
+			const target = String(item.getAttribute('data-param') || '');
 			const object = S.Detail.get(subId, target, []);
 			const { id, _empty_, layout, done, isDeleted, isArchived } = object;
 			const isTask = U.Object.isTaskLayout(layout);
-			const name = item.find('name');
+			const name = U.Dom.select('name', item);
 			const clickable = isTask ? name : item;
 
 			let icon = null;
@@ -535,99 +725,105 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 				);
 			};
 
-			item.removeClass('disabled isDone');
+			U.Dom.removeClass(item, 'disabled');
+			U.Dom.removeClass(item, 'isDone');
 
 			if (_empty_ || isDeleted) {
-				item.addClass('disabled');
+				U.Dom.addClass(item, 'disabled');
 			};
 
 			if ((layout == I.ObjectLayout.Task) && done) {
-				item.addClass('isDone');
+				U.Dom.addClass(item, 'isDone');
 			};
 
 
-			const container = smile.get(0) as HTMLElement & { _reactRoot?: Root };
+			const container = smile as HTMLElement & { _reactRoot?: Root };
 			const root = container._reactRoot || createRoot(container);
 
 			container._reactRoot = root;
 			root.render(icon);
 
-			item.addClass(`withImage c${size}`);
+			U.Dom.addClass(item, `withImage`);
+			U.Dom.addClass(item, `c${size}`);
 
-			if (!target || item.hasClass('disabled')) {
+			if (!target || U.Dom.hasClass(item, 'disabled')) {
 				return;
 			};
 
-			clickable.off('mousedown.mention').on('mousedown.mention', e => {
-				e.preventDefault();
-				U.Object.openEvent(e, object);
-			});
+			if (clickable) {
+				clickable.onmousedown = (e: Event) => {
+					e.preventDefault();
+					U.Object.openEvent(e, object);
+				};
 
-			clickable.off('mouseenter.mention').on('mouseenter.mention', e => {
-				const sr = U.Common.getSelectionRange();
-				if (sr && !sr.collapsed) {
+				if (param.withPreview === false) {
 					return;
 				};
 
-				Preview.previewShow({
-					target: object.id,
-					markType: I.MarkType.Mention,
-					object,
-					element: name,
-					range: { 
-						from: Number(range[0]) || 0,
-						to: Number(range[1]) || 0, 
-					},
-					noUnlink: true,
-					withPlural: true,
-					marks,
-					onChange: marks => setMarksCallback(getValue(), marks, param.onChange),
-				});
-			});
+				clickable.onmouseenter = (e: Event) => {
+					const sr = U.Dom.getSelectionRange();
+					if (sr && !sr.collapsed) {
+						return;
+					};
+
+					Preview.previewShow({
+						target: object.id,
+						markType: I.MarkType.Mention,
+						object,
+						element: name,
+						range: {
+							from: Number(range[0]) || 0,
+							to: Number(range[1]) || 0,
+						},
+						noUnlink: true,
+						withPlural: true,
+						marks,
+						onChange: marks => setMarksCallback(getValue(), marks, param.onChange),
+					});
+				};
+			};
 		});
 	};
 
 	const renderObjects = (rootId: string, node: any, marks: I.Mark[], getValue: () => string, props: any, param?: any) => {
-		node = $(node);
+		if (!node) return;
 		param = param || {};
 
 		const { readonly } = props;
-		const items = node.find(Mark.getTag(I.MarkType.Object));
+		const items = U.Dom.selectAll(Mark.getTag(I.MarkType.Object), node);
 		const subId = param.subId || rootId;
 
 		if (!items.length) {
 			return;
 		};
 
-		items.each((i: number, item: any) => {
-			item = $(item);
-
-			const param = item.attr('data-param');
-			const scheme = U.String.urlScheme(param);
+		items.forEach((item: HTMLElement) => {
+			const dataParam = item.getAttribute('data-param');
+			const scheme = U.String.urlScheme(dataParam);
 			const isRoute = scheme && (scheme == J.Constant.protocol);
-			
-			let id = param;
+
+			let id = dataParam;
 			let routeParam = null;
 
 			if (isRoute) {
-				routeParam = U.Router.getParam(param.replace(`${J.Constant.protocol}://`, ''));
+				routeParam = U.Router.getParam(dataParam.replace(`${J.Constant.protocol}://`, ''));
 				id = routeParam.id;
 			};
 
 			const object = S.Detail.get(subId, id, []);
-			const range = String(item.attr('data-range') || '').split('-');
+			const range = String(item.getAttribute('data-range') || '').split('-');
 
 			if (!id) {
 				return;
 			};
 
-			item.removeClass('disabled');
+			U.Dom.removeClass(item, 'disabled');
 
 			if (object._empty_ || object.isDeleted) {
-				item.addClass('disabled');
+				U.Dom.addClass(item, 'disabled');
 			};
 
-			item.off('mousedown.object').on('mousedown.object', e => {
+			item.onmousedown = (e: Event) => {
 				e.preventDefault();
 
 				object._routeParam_ = {};
@@ -636,12 +832,12 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 				};
 
 				U.Object.openEvent(e, object);
-			});
+			};
 
-			item.off('mouseleave.object').on('mouseleave.object', () => Preview.tooltipHide(false));
+			item.onmouseleave = () => Preview.tooltipHide(false);
 
-			item.off('mouseenter.object').on('mouseenter.object', () => {
-				const sr = U.Common.getSelectionRange();
+			item.onmouseenter = () => {
+				const sr = U.Dom.getSelectionRange();
 				const tt = object.isDeleted ? translate('commonDeletedObject') : '';
 
 				if (sr && !sr.collapsed) {
@@ -668,29 +864,27 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 					withPlural: true,
 					onChange: marks => setMarksCallback(getValue(), marks, param.onChange),
 				});
-			});
+			};
 		});
 	};
 
 	const renderEmoji = (node: any, param?: any) => {
-		node = $(node);
+		if (!node) return;
 		param = param || {};
 
-		const items = node.find(Mark.getTag(I.MarkType.Emoji));
+		const items = U.Dom.selectAll(Mark.getTag(I.MarkType.Emoji), node);
 		if (!items.length) {
 			return;
 		};
 
 		const size = param.iconSize || U.Data.emojiParam(block.content.style);
 
-		items.each((i: number, item: any) => {
-			item = $(item);
+		items.forEach((item: HTMLElement) => {
+			const id = item.getAttribute('data-param');
+			const smile = U.Dom.select('smile', item);
 
-			const id = item.attr('data-param');
-			const smile = item.find('smile');
-
-			if (smile.length) {
-				const container = smile.get(0) as HTMLElement & { _reactRoot?: Root };
+			if (smile) {
+				const container = smile as HTMLElement & { _reactRoot?: Root };
 				const root = container._reactRoot || createRoot(container);
 
 				container._reactRoot = root;
@@ -742,7 +936,6 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 	};
 
 	const { id, type, fields, content, bgColor } = block;
-	const index = props.index || '';
 
 	if (!id) {
 		return null;
@@ -759,8 +952,13 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 
 	const { style, checked } = content;
 	const root = S.Block.getLeaf(rootId, rootId);
-	const cn: string[] = [ 'block', U.Data.blockClass(block), `align${hAlign}`, `index${index}` ];
-	const cd: string[] = [ 'wrapContent' ];
+	const cn = [ 'block', U.Data.blockClass(block), `align${hAlign}` ];
+
+	if (undefined !== index) {
+		cn.push(`index${index}`);
+	};
+
+	const cd = [ 'wrapContent' ];
 	const key = [ 'block', block.id, 'component' ].join(' ');
 	const participantId = S.Block.getParticipantId(rootId, block.id);
 
@@ -768,6 +966,13 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 	if (participantId) {
 		participant = U.Space.getParticipant(participantId);
 	};
+
+	// live presence: who is typing / holds focus in this block right now (via pubsub);
+	// the block is soft-locked for everyone but the one editing it
+	const blockTypers = S.Presence.getBlockTypers(rootId, block.id).map(it => {
+		return U.Space.getParticipant(U.Space.getParticipantId(S.Common.space, it.identity));
+	}).filter(it => it && !it._empty_);
+	const isPresenceLocked = !!blockTypers.length && (focus.state.focused != block.id);
 
 	let canSelect = !isInsideTable && !isSelectionDisabled;
 	let canDrop = !readonly && !isInsideTable;
@@ -784,6 +989,9 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 	};
 	if (readonly) {
 		cn.push('isReadonly');
+	};
+	if (isPresenceLocked) {
+		cn.push('isPresenceLocked');
 	};
 
 	if (bgColor && !block.isLink() && !block.isBookmark()) {
@@ -812,6 +1020,7 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 					key={key}
 					ref={childRef}
 					{...props}
+					readonly={readonly || isPresenceLocked}
 					onToggle={onToggle}
 					renderLinks={renderLinks}
 					renderMentions={renderMentions}
@@ -857,7 +1066,7 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 			};
 
 			let hasContent = false;
-			if (!object.isDeleted && (content.state == I.FileState.Done)) {
+			if (!object.isDeleted && !object.isArchived && (content.state == I.FileState.Done)) {
 				cn.push('withContent');
 				hasContent = true;
 			};
@@ -1056,7 +1265,7 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 		);
 	} else {
 		object = (
-			<div id={`selectionTarget-${id}`} className="selectionTarget">
+			<div id={(isSelectionDisabled || !canSelect) ? undefined : `selectionTarget-${id}`} className="selectionTarget">
 				{object}
 			</div>
 		);
@@ -1078,16 +1287,27 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 			{...U.Common.dataProps({ id })}
 		>
 			<div className="wrapMenu">
-				<Icon 
-					id={`button-block-menu-${id}`} 
-					className="dnd" 
-					draggable={true} 
-					onDragStart={onDragStart} 
-					onMouseDown={onMenuDown} 
-					onClick={onMenuClick} 
+				<Icon
+					id={`button-block-menu-${id}`}
+					name="block/menu"
+					className="commonDnd"
+					draggable={true}
+					onDragStart={onDragStart}
+					onMouseDown={onMenuDown}
+					onClick={onMenuClick}
 				/>
 				{participant ? <IconObject object={participant} size={24} iconSize={18} /> : ''}
 			</div>
+
+			{blockTypers.length ? (
+				<div className="blockPresence">
+					{blockTypers.map((p: any) => (
+						<div className="chip" key={p.id}>
+							<div className="name">{U.String.shorten(p.name, 24)}</div>
+						</div>
+					))}
+				</div>
+			) : ''}
 			
 			<div className={cd.join(' ')}>
 				{targetTop}
@@ -1110,6 +1330,6 @@ const Block = observer(forwardRef<Ref, Props>((props, ref) => {
 		</div>
 	);
 	
-}));
+});
 
 export default Block;

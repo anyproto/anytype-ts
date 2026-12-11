@@ -1,18 +1,17 @@
-import React, { forwardRef, useRef, useEffect, useImperativeHandle } from 'react';
-import $, { get } from 'jquery';
+import React, { forwardRef, useRef, useEffect, useImperativeHandle, ReactNode } from 'react';
 import raf from 'raf';
-import { observer } from 'mobx-react';
 import { DragLayer } from 'Component';
-import { I, C, S, U, J, focus, keyboard, scrollOnMove, Action, Preview, analytics, Relation } from 'Lib';
-import { init } from 'emoji-mart';
+import * as I from 'Interface';
+import { focus } from 'Lib/focus';
 
 interface Props {
-	children?: React.ReactNode;
+	children?: ReactNode;
 };
 
 const OFFSET = 100;
+const COLUMN_LATCH_TIMEOUT = 1000;
 
-const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, ref: any) => {
+const DragProvider = forwardRef<I.DragProviderRefProps, Props>((props, ref: any) => {
 
 	const { children } = props;
 	const nodeRef = useRef(null);
@@ -27,10 +26,19 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 	const dragActive = useRef(false);
 	const timeoutDragOver = useRef(0);
 	const prevTargetKey = useRef<string | null>(null);
+	const lastKnownCoords = useRef({ x: 0, y: 0 });
+	const lastValidTarget = useRef<{ data: any, position: I.BlockPosition } | null>(null);
+	const lastColumnTarget = useRef<{ data: any, position: I.BlockPosition, time: number } | null>(null);
+	const positionFromRealCoords = useRef(false);
+	const dragData = useRef<any>(null);
+
+	const dragHandler = useRef<((e: any) => void) | null>(null);
+	const dragEndHandler = useRef<((e: any) => void) | null>(null);
+	const dragOverHandler = useRef<((e: any) => void) | null>(null);
 
 	const getContainer = () => {
 		const isPopup = keyboard.isPopup();
-		return $(isPopup ? '#popupPage-innerWrap' : '#dragProvider');
+		return isPopup ? U.Dom.get('popupPage-innerWrap') : U.Dom.get('dragProvider');
 	};
 
 	const initData = () => {
@@ -41,18 +49,19 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		clearState();
 		isInitialised.current = true;
 
-		getContainer().find('.dropTarget.isDroppable').each((i: number, el: any) => {
-			const data = initNode(el, i);
-			if (data) {
-				objectData.current.set(data.cacheKey, data);
-			};
-		});
+		const cnt = getContainer();
+		if (cnt) {
+			U.Dom.selectAll('.dropTarget.isDroppable', cnt).forEach((el: HTMLElement, i: number) => {
+				const data = initNode(el, i);
+				if (data) {
+					objectData.current.set(data.cacheKey, data);
+				};
+			});
+		};
 	};
 
 	const initNode = (el: any, index: number) => {
-		const item = $(el);
-
-		if (!item.length) {
+		if (!el) {
 			return null;
 		};
 
@@ -70,35 +79,35 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		const data: any = {};
 
 		keys.forEach(key => {
-			data[U.String.toCamelCase(key)] = item.attr(`data-${key}`);
+			data[U.String.toCamelCase(key)] = el.getAttribute(`data-${key}`);
 		});
 
 		return {
 			...data,
-			obj: item,
+			obj: el,
 			index,
-			...getNodeRect(item, data),
-			isTargetTop: item.hasClass('targetTop'),
-			isTargetBot: item.hasClass('targetBot'),
-			isTargetCol: item.hasClass('targetCol'),
-			isEmptyToggle: item.hasClass('emptyToggle'),
+			...getNodeRect(el, data),
+			isTargetTop: U.Dom.hasClass(el, 'targetTop'),
+			isTargetBot: U.Dom.hasClass(el, 'targetBot'),
+			isTargetCol: U.Dom.hasClass(el, 'targetCol'),
+			isEmptyToggle: U.Dom.hasClass(el, 'emptyToggle'),
 		};
 	};
 
 	const getNodeRect = (el: any, data: any): { x: number, y: number, width: number, height: number } => {
-		const { left, top } = el.offset();
-		const x = left;
-		const width = el.width();
+		const elRect = el.getBoundingClientRect();
+		const x = elRect.left + window.scrollX;
+		const width = U.Dom.contentWidth(el);
 
-		let y = top;
-		let height = el.height();
+		let y = elRect.top + window.scrollY;
+		let height = U.Dom.contentHeight(el);
 
 		// Add block's paddings to height
 		if ((data.dropType == I.DropType.Block) && (data.type != I.BlockType.Layout)) {
-			const block = $(`#block-${data.id}`);
-			if (block.length) {
-				const top = parseInt(block.css('paddingTop'));
-				const bot = parseInt(block.css('paddingBottom'));
+			const block = U.Dom.get(`block-${data.id}`);
+			if (block) {
+				const top = parseInt(getComputedStyle(block).paddingTop);
+				const bot = parseInt(getComputedStyle(block).paddingBottom);
 
 				y -= top + 2;
 				height += top + bot + 2;
@@ -110,6 +119,7 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 
 	const onDropCommon = (e: any) => {
 		e.preventDefault();
+		dragData.current = null;
 
 		if (keyboard.isCommonDropDisabled) {
 			clearState();
@@ -133,12 +143,67 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		let targetId = '';
 		let target: any = null;
 
+		const hasCoords = e.pageX || e.pageY || e.clientX || e.clientY;
+
 		if (hoverData.current && (position.current != I.BlockPosition.None)) {
 			data = hoverData.current;
-		} else 
+
+			// On Linux the drop event carries no coordinates — if a late dragover
+			// flipped a freshly shown column indicator to Top/Bottom for the same
+			// target, restore the column position the user saw (JS-9377)
+			if (!hasCoords) {
+				const latched = getLatchedColumnPosition(data, position.current);
+				if (latched != I.BlockPosition.None) {
+					position.current = latched;
+				};
+			};
+		} else
+		if (lastValidTarget.current) {
+			data = lastValidTarget.current.data;
+			position.current = lastValidTarget.current.position;
+
+			// Same restoration for the fallback path: hoverData was cleared by a
+			// late bogus dragover right before the drop (JS-9377)
+			if (!hasCoords) {
+				const latched = getLatchedColumnPosition(data, position.current);
+				if (latched != I.BlockPosition.None) {
+					position.current = latched;
+				};
+			};
+		} else
 		if (last && isFileDrop) {
 			data = objectData.current.get([ I.DropType.Block, last.id ].join('-'));
 			position.current = I.BlockPosition.Bottom;
+		};
+
+		// DOM-based fallback for Linux where coordinate tracking may fail
+		if (!data && !isFileDrop) {
+			const dropEl = (e.target as HTMLElement).closest('.dropTarget.isDroppable');
+			if (dropEl) {
+				data = initNode(dropEl, 0);
+				if (data) {
+					const dropX = e.pageX || e.clientX || lastKnownCoords.current.x || 0;
+					const dropY = e.pageY || e.clientY || lastKnownCoords.current.y || 0;
+					const col1 = data.x - J.Size.blockMenu / 4;
+					const col2 = data.x + data.width;
+
+					if (dropX && (dropX <= col1)) {
+						position.current = I.BlockPosition.Left;
+					} else
+					if (dropX && (dropX > col2)) {
+						position.current = I.BlockPosition.Right;
+					} else
+					if (dropY && data.height) {
+						position.current = (dropY <= data.y + data.height * 0.5) ? I.BlockPosition.Top : I.BlockPosition.Bottom;
+					} else {
+						position.current = I.BlockPosition.Bottom;
+					};
+				};
+			};
+		};
+
+		if (!data && !isFileDrop) {
+			console.log('[DragProvider].onDropCommon no valid drop target');
 		};
 
 		if (data) {
@@ -163,21 +228,75 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		};
 
 		if (isFileDrop) {
-			const paths: string[] = [];
+			const filePaths: string[] = [];
+			const dirPaths: string[] = [];
+
 			for (const file of dataTransfer.files) {
 				const path = electron.webFilePath(file);
-				if (path) {
-					paths.push(path);
+				if (!path) {
+					continue;
+				};
+
+				if (electron.isDirectory(path)) {
+					dirPaths.push(path);
+				} else {
+					filePaths.push(path);
 				};
 			};
 
-			console.log('[DragProvider].onDrop paths', paths);
+			console.log('[DragProvider].onDrop filePaths', filePaths, 'dirPaths', dirPaths);
 
-			C.FileDrop(rootId, targetId, position.current, paths, () => {
-				if (target && target.isTextToggle() && (position.current == I.BlockPosition.InnerFirst)) {
-					S.Block.toggle(rootId, targetId, true);
+			const allPaths = filePaths.concat(dirPaths);
+			let contextId = rootId;
+
+			if (data && (data.dropType == I.DropType.Menu)) {
+				contextId = targetId;
+				targetId = '';
+				position.current = I.BlockPosition.Bottom;
+			};
+
+			if (data && (data.dropType == I.DropType.Widget)) {
+				const { widgets } = S.Block;
+				const childrenIds = S.Block.getChildrenIds(widgets, targetId);
+				const child = childrenIds.length ? S.Block.getLeaf(widgets, childrenIds[0]) : null;
+				const widgetTargetId = child?.getTargetObjectId();
+
+				if (widgetTargetId) {
+					contextId = widgetTargetId;
+					targetId = '';
+					position.current = I.BlockPosition.Bottom;
 				};
-			});
+			};
+
+			const detailsId = (data && (data.dropType == I.DropType.Widget)) ? S.Block.widgets : rootId;
+			const contextObject = S.Detail.get(detailsId, contextId, [ 'layout' ], true);
+			const isSetLayout = U.Object.isInSetLayouts(contextObject.layout);
+
+			if (allPaths.length && isSetLayout) {
+				Preview.toastShow({ text: translate('toastSetFileDrop') });
+			} else
+			if (allPaths.length && !isSetLayout) {
+				C.FileDrop(contextId, targetId, position.current, allPaths, (message: any) => {
+					U.File.showFileDropError(message);
+
+					if (!message.error.code) {
+						const isWidget = data && (data.dropType == I.DropType.Widget);
+						const route = isWidget ? analytics.route.uploadDnDWidget : analytics.route.uploadDnDEditor;
+
+						if (filePaths.length) {
+							analytics.event('UploadFile', { route, count: filePaths.length });
+						};
+
+						if (dirPaths.length) {
+							analytics.event('CreateCollectionFromFolder', { route, filesCount: filePaths.length });
+						};
+					};
+
+					if (target && (target.canToggle()) && (position.current == I.BlockPosition.InnerFirst)) {
+						S.Block.toggle(rootId, targetId, true);
+					};
+				});
+			};
 		} else
 		if (data && canDrop && (position.current != I.BlockPosition.None)) {
 			onDrop(e, data.dropType, targetId, position.current);
@@ -190,15 +309,14 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		const rootId = keyboard.getRootId();
 		const isPopup = keyboard.isPopup();
 		const selection = S.Common.getRef('selectionProvider');
-		const win = $(window);
-		const node = $(nodeRef.current);
-		const container = U.Common.getScrollContainer(isPopup);
-		const sidebar = $(S.Common.getRef('sidebarLeft')?.getNode());
-		const layer = $('#dragLayer');
-		const body = $('body');
+		const node = nodeRef.current;
+		const containerEl = U.Dom.getScrollContainer(isPopup);
+		const sidebarEl = S.Common.getRef('sidebarLeft')?.getNode();
+		const layer = U.Dom.get('dragLayer');
 		const dataTransfer = { rootId, dropType, ids, withAlt: e.altKey };
 
 		origin.current = component;
+		dragData.current = dataTransfer;
 
 		e.stopPropagation();
 		focus.clear(true);
@@ -210,26 +328,49 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		initData();
 		unbind();
 
-		e.dataTransfer.setDragImage(layer.get(0), 0, 0);
+		if (layer) {
+			e.dataTransfer.setDragImage(layer, 0, 0);
+		};
 		e.dataTransfer.setData('text/plain', JSON.stringify(dataTransfer));
 		e.dataTransfer.setData(`data-${JSON.stringify(dataTransfer)}`, '1');
 
-		node.addClass('isDragging');
-		body.addClass('isDragging');
-		
+		U.Dom.addClass(node, 'isDragging');
+		U.Dom.addClass(document.body, 'isDragging');
+
 		keyboard.setDragging(true);
 		keyboard.disableSelection(true);
 		Preview.hideAll();
 
-		win.on('drag.drag', e => onDrag(e));
-		win.on('dragend.drag', e => onDragEnd(e));
+		dragHandler.current = (e: any) => onDrag(e);
+		dragEndHandler.current = (e: any) => onDragEnd(e);
+		dragOverHandler.current = (e: any) => {
+			e.preventDefault();
+			const ox = e.pageX || e.clientX || 0;
+			const oy = e.pageY || e.clientY || 0;
+			if (ox || oy) {
+				lastKnownCoords.current = { x: ox, y: oy };
+			};
+		};
 
-		container.off('scroll.drag').on('scroll.drag', e => onScroll(e));
-		sidebar.off('scroll.drag').on('scroll.drag', e => onScroll(e));
+		U.Dom.addEvents(window, [
+			['drag', dragHandler.current],
+			['dragend', dragEndHandler.current],
+			['dragover', dragOverHandler.current],
+		]);
 
-		$('.colResize.active').removeClass('active');
-		scrollOnMove.onMouseDown({ 
-			container,
+		const scrollDragHandler = (e: any) => onScroll(e);
+		if (containerEl) {
+			U.Dom.addEvent(containerEl, 'scroll', scrollDragHandler);
+			(containerEl as any)._scrollDragHandler = scrollDragHandler;
+		};
+		if (sidebarEl) {
+			U.Dom.addEvent(sidebarEl, 'scroll', scrollDragHandler);
+			(sidebarEl as any)._scrollDragHandler = scrollDragHandler;
+		};
+
+		U.Dom.selectAll('.colResize.active', nodeRef.current).forEach(el => U.Dom.removeClass(el, 'active'));
+		scrollOnMove.onMouseDown({
+			container: containerEl || undefined,
 			onMouseUp: () => onDragEnd(e),
 		});
 
@@ -247,9 +388,32 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		e.preventDefault();
 		e.stopPropagation();
 
-		scrollOnMove.onMouseMove(e.clientX, e.clientY);
+		let x = e.pageX || e.clientX || 0;
+		let y = e.pageY || e.clientY || 0;
+
+		const hasRealCoords = Boolean(x || y);
+
+		// Save last known good coordinates for Linux fallback
+		if (hasRealCoords) {
+			lastKnownCoords.current = { x, y };
+		} else
+		if (lastKnownCoords.current.x || lastKnownCoords.current.y) {
+			x = lastKnownCoords.current.x;
+			y = lastKnownCoords.current.y;
+		};
+
+		scrollOnMove.onMouseMove(e.clientX || x, e.clientY || y);
 		initData();
-		checkNodes(e, e.pageX, e.pageY);
+
+		// Only run target detection with valid coordinates.
+		// On Linux, dragover events may report (0, 0) — calling checkNodes
+		// with bad coords clears hoverData without finding a replacement.
+		if (x || y) {
+			// Recomputations from fallback coordinates are untrusted — the column
+			// latch only overrides those (JS-9377)
+			positionFromRealCoords.current = hasRealCoords;
+			checkNodes(e, x, y);
+		};
 
 		if (!dragActive.current) {
 			dragActive.current = true;
@@ -258,35 +422,138 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		window.clearTimeout(timeoutDragOver.current);
 		timeoutDragOver.current = window.setTimeout(() => {
 			if (dragActive.current) {
-				dragActive.current = false;
-				clearStyle();
-				prevTargetKey.current = null;
+				const { x, y } = lastKnownCoords.current;
+				const isInsideWindow = (x > 0) && (y > 0) && (x < window.innerWidth) && (y < window.innerHeight);
+
+				// On Linux, drag events may have gaps even when inside window
+				// Only clear styles if coordinates suggest we're outside the window
+				if (!isInsideWindow) {
+					dragActive.current = false;
+					clearStyle();
+					prevTargetKey.current = null;
+				};
 			};
 		}, 100);
 	};
 
 	const onDrag = (e: any) => {
-		scrollOnMove.onMouseMove(e.clientX, e.clientY);
+		let x = e.pageX;
+		let y = e.pageY;
+		const hasRealCoords = !!(x || y);
+
+		if (!hasRealCoords && (lastKnownCoords.current.x || lastKnownCoords.current.y)) {
+			x = lastKnownCoords.current.x;
+			y = lastKnownCoords.current.y;
+		};
+
+		scrollOnMove.onMouseMove(e.clientX || x, e.clientY || y);
 		initData();
-		checkNodes(e, e.pageX, e.pageY);
+
+		// Only run target detection when drag event has real coordinates.
+		// On Linux, drag events report (0, 0) — using stale fallback coords
+		// causes checkNodes to clear hoverData without finding a valid replacement.
+		if (hasRealCoords) {
+			positionFromRealCoords.current = true;
+			checkNodes(e, x, y);
+		};
 
 		// Reset timeout to prevent blinking on Linux where dragover events may not fire consistently
 		window.clearTimeout(timeoutDragOver.current);
 		timeoutDragOver.current = window.setTimeout(() => {
 			if (dragActive.current) {
-				dragActive.current = false;
-				clearStyle();
-				prevTargetKey.current = null;
+				const { x, y } = lastKnownCoords.current;
+				const isInsideWindow = (x > 0) && (y > 0) && (x < window.innerWidth) && (y < window.innerHeight);
+
+				// On Linux, drag events may have gaps even when inside window
+				// Only clear styles if coordinates suggest we're outside the window
+				if (!isInsideWindow) {
+					dragActive.current = false;
+					clearStyle();
+					prevTargetKey.current = null;
+				};
 			};
 		}, 100);
 	};
 
 	const onDragEnd = (e: any) => {
+		// On Linux, the drop event may not fire. If hoverData is still set,
+		// it means onDropCommon never ran - perform the drop using saved drag data.
+		// Fall back to lastValidTarget if hoverData was cleared by a late event.
+		try {
+			let target = hoverData.current || lastValidTarget.current?.data;
+			let pos = (position.current != I.BlockPosition.None) ? position.current : (lastValidTarget.current?.position ?? I.BlockPosition.None);
+
+			// This fallback drop only runs when the drop event never fired (Linux) —
+			// if a late dragover flipped a freshly shown column indicator to
+			// Top/Bottom for the same target, restore the column position (JS-9377)
+			if (target) {
+				const latched = getLatchedColumnPosition(target, pos);
+				if (latched != I.BlockPosition.None) {
+					pos = latched;
+				};
+			};
+
+			// DOM-based fallback using last known coordinates when coordinate tracking failed
+			if (!target && dragData.current) {
+				const { x, y } = lastKnownCoords.current;
+				if (x || y) {
+					const el = document.elementFromPoint(x, y);
+					if (el) {
+						const dropEl = (el as HTMLElement).closest('.dropTarget.isDroppable');
+						if (dropEl) {
+							target = initNode(dropEl, 0);
+							if (target) {
+								const col1 = target.x - J.Size.blockMenu / 4;
+								const col2 = target.x + target.width;
+
+								if (x && (x <= col1)) {
+									pos = I.BlockPosition.Left;
+								} else
+								if (x && (x > col2)) {
+									pos = I.BlockPosition.Right;
+								} else
+								if (y && target.height) {
+									pos = (y <= target.y + target.height * 0.5) ? I.BlockPosition.Top : I.BlockPosition.Bottom;
+								} else {
+									pos = I.BlockPosition.Bottom;
+								};
+							};
+						};
+					};
+				};
+			};
+
+			if (target && (pos != I.BlockPosition.None) && dragData.current) {
+				const ids = dragData.current.ids || [];
+				const isValid = (dragData.current.dropType != I.DropType.Block) || checkParentIds(ids, String(target.id || ''));
+
+				if (isValid) {
+					let targetId = String(target.id || '');
+
+					if (targetId == 'blockLast') {
+						targetId = '';
+						position.current = I.BlockPosition.Bottom;
+					};
+
+					const fakeEvent = {
+						dataTransfer: {
+							getData: () => JSON.stringify(dragData.current),
+						},
+					};
+
+					onDrop(fakeEvent, target.dropType, targetId, pos);
+				};
+			};
+		} catch (err) {
+			console.error('[DragProvider].onDragEnd drop failed', err);
+		};
+
+		dragData.current = null;
+
 		const isPopup = keyboard.isPopup();
-		const node = $(nodeRef.current);
-		const container = U.Common.getScrollContainer(isPopup);
-		const sidebar = $(S.Common.getRef('sidebarLeft')?.getNode());
-		const body = $('body');
+		const node = nodeRef.current;
+		const endContainerEl = U.Dom.getScrollContainer(isPopup);
+		const sidebarEl = S.Common.getRef('sidebarLeft')?.getNode();
 
 		layerRef.current.hide();
 		clearState();
@@ -296,13 +563,19 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		keyboard.setDragging(false);
 		keyboard.disableSelection(false);
 
-		node.removeClass('isDragging');
-		body.removeClass('isDragging');
+		U.Dom.removeClass(node, 'isDragging');
+		U.Dom.removeClass(document.body, 'isDragging');
 
-		container.off('scroll.drag');
-		sidebar.off('scroll.drag');
+		if (endContainerEl && (endContainerEl as any)._scrollDragHandler) {
+			U.Dom.removeEvent(endContainerEl, 'scroll', (endContainerEl as any)._scrollDragHandler);
+			delete (endContainerEl as any)._scrollDragHandler;
+		};
+		if (sidebarEl && (sidebarEl as any)._scrollDragHandler) {
+			U.Dom.removeEvent(sidebarEl, 'scroll', (sidebarEl as any)._scrollDragHandler);
+			delete (sidebarEl as any)._scrollDragHandler;
+		};
 
-		$('.isDragging').removeClass('isDragging');
+		U.Dom.selectAll('.isDragging', nodeRef.current).forEach(el => U.Dom.removeClass(el, 'isDragging'));
 		scrollOnMove.onMouseUp(true);
 
 		window.clearTimeout(timeoutDragOver.current);
@@ -314,7 +587,6 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		let data: any = {};
 		try { data = JSON.parse(e.dataTransfer.getData('text/plain')) || {}; } catch (e) {};
 
-		const win = $(window);
 		const { rootId, dropType, withAlt } = data;
 		const ids = data.ids || [];
 		const contextId = rootId;
@@ -334,8 +606,7 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 
 				selection?.renderSelection();
 				raf(() => {
-					win.trigger('resize');
-					$('.resizable').trigger('resizeInit');
+					U.Dom.eventDispatch(window, 'resize');
 				});
 			};
 
@@ -371,7 +642,7 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 			case I.DropType.Block: {
 
 				// Drop into column is targeting last block
-				if (hoverData.current.isTargetCol) {
+				if (hoverData.current?.isTargetCol) {
 					const childrenIds = S.Block.getChildrenIds(targetContextId, targetId);
 				
 					targetId = childrenIds.length ? childrenIds[childrenIds.length - 1] : '';
@@ -385,7 +656,7 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 				};
 				
 				if (target) {
-					isToggle = target.isTextToggle();
+					isToggle = target.canToggle();
 		
 					if ((target.isLink() || target.isBookmark()) && (position == I.BlockPosition.InnerFirst)) {
 						targetContextId = target.getTargetObjectId();
@@ -555,30 +826,32 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 			return;
 		};
 
-		getContainer().find('.dropTarget.isDroppable').each((i: number, el: any) => {
-			const item = $(el);
-			const cacheKey = item.attr('data-cache-key');
+		const cnt = getContainer();
+		if (cnt) {
+			U.Dom.selectAll('.dropTarget.isDroppable', cnt).forEach((el: HTMLElement, i: number) => {
+				const cacheKey = el.getAttribute('data-cache-key');
 
-			let data = {};
+				let data = {};
 
-			if (objectData.current.has(cacheKey)) {
-				data = objectData.current.get(cacheKey);
+				if (objectData.current.has(cacheKey)) {
+					data = objectData.current.get(cacheKey);
 
-				objectData.current.set(cacheKey, {
-					...data,
-					...getNodeRect(item, data),
-				});
-			} else {
-				const data = initNode(el, i);
-				if (data) {
-					objectData.current.set(data.cacheKey, data);
+					objectData.current.set(cacheKey, {
+						...data,
+						...getNodeRect(el, data),
+					});
+				} else {
+					const data = initNode(el, i);
+					if (data) {
+						objectData.current.set(data.cacheKey, data);
+					};
 				};
-			};
-		});
+			});
+		};
 	};
 
 	const checkNodes = (e: any, ex: number, ey: number) => {
-		const dataTransfer = e.dataTransfer || e.originalEvent.dataTransfer;
+		const dataTransfer = e.dataTransfer;
 		const isItemDrag = U.Common.getDataTransferItems(dataTransfer.items).length ? true : false;
 		const isFileDrag = dataTransfer.types.includes('Files');
 
@@ -610,7 +883,7 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 			};
 		};
 
-		const hd = hoverData.current;
+		let hd = hoverData.current;
 		const dropType = String(data.droptype) || '';
 		const rootId = String(data.rootid) || '';
 		const ids = data.ids || [];
@@ -628,7 +901,7 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		let style = 0;
 		let canDropMiddle = 0;
 		let isReversed = 0;
-		let col1 = 0; 
+		let col1 = 0;
 		let col2 = 0;
 
 		if (hd) {
@@ -652,11 +925,11 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 				isTargetCol = hd.isTargetCol;
 				isEmptyToggle = hd.isEmptyToggle;
 
-				obj = $(hd.obj);
-				type = obj.attr('data-type');
-				style = Number(obj.attr('data-style')) || 0;
-				canDropMiddle = Number(obj.attr('data-drop-middle')) || 0;
-				isReversed = Number(obj.attr('data-reversed')) || 0;
+				obj = hd.obj;
+				type = obj.getAttribute('data-type');
+				style = Number(obj.getAttribute('data-style')) || 0;
+				canDropMiddle = Number(obj.getAttribute('data-drop-middle')) || 0;
+				isReversed = Number(obj.getAttribute('data-reversed')) || 0;
 
 				col1 = x - J.Size.blockMenu / 4;
 				col2 = x + width;
@@ -685,8 +958,16 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 				const targetBot = objectData.current.get(hd.cacheKey + '-bot');
 				if (targetBot) {
 					setHoverData(targetBot);
+					hd = targetBot;
 					initVars();
 				};
+			};
+
+			// Save early before position adjustments that may reset to None
+			// (e.g. text block bottom-hover). The final save after adjustments
+			// will overwrite this with the fully-adjusted position when valid.
+			if ((position.current != I.BlockPosition.None) && canDrop.current) {
+				saveValidTarget(hd, position.current);
 			};
 
 			// canDropMiddle flag for restricted objects
@@ -774,6 +1055,10 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 			};
 		};
 
+		if (hd && (position.current != I.BlockPosition.None) && canDrop.current) {
+			saveValidTarget(hd, position.current);
+		};
+
 		if (frame.current) {
 			raf.cancel(frame.current);
 		};
@@ -792,14 +1077,15 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 			if (targetChanged && prevKey) {
 				const prevData = objectData.current.get(prevKey);
 				if (prevData && prevData.obj) {
-					$(prevData.obj).removeClass('isOver top bottom left right middle');
+					U.Dom.removeClass(prevData.obj, 'isOver top bottom left right middle');
 				};
 			};
 
 			// Apply new styles
 			if (shouldShow && currentObj) {
 				// Remove direction classes first, then add current ones
-				currentObj.removeClass('top bottom left right middle').addClass(`isOver ${dirClass}`);
+				U.Dom.removeClass(currentObj, 'top bottom left right middle');
+				U.Dom.addClass(currentObj, `isOver ${dirClass}`);
 			} else
 			if (targetChanged && !shouldShow) {
 				// Clear all styles if we're not hovering anything valid
@@ -819,10 +1105,10 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 	};
 
 	const setClass = (ids: string[]) => {
-		$('.block.isDragging').removeClass('isDragging');
-		
+		U.Dom.selectAll('.block.isDragging', nodeRef.current).forEach(el => U.Dom.removeClass(el, 'isDragging'));
+
 		for (const id of ids) {
-			$(`#block-${id}`).addClass('isDragging');
+			U.Dom.addClass(U.Dom.get(`block-${id}`), 'isDragging');
 		};
 	};
 
@@ -866,7 +1152,7 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 	};
 
 	const clearStyle = () => {
-		$('.dropTarget.isOver').removeClass('isOver top bottom left right middle');
+		U.Dom.selectAll('.dropTarget.isOver', nodeRef.current).forEach(el => U.Dom.removeClass(el, 'isOver top bottom left right middle'));
 	};
 
 	const clearState = () => {
@@ -886,6 +1172,12 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		isInitialised.current = false;
 		objectData.current.clear();
 		prevTargetKey.current = null;
+		lastKnownCoords.current = { x: 0, y: 0 };
+		lastValidTarget.current = null;
+		lastColumnTarget.current = null;
+		positionFromRealCoords.current = false;
+		canDrop.current = false;
+		dragActive.current = false;
 	};
 
 	const setHoverData = (v: any) => {
@@ -896,8 +1188,60 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		position.current = v;
 	};
 
+	const isColumnPosition = (v: I.BlockPosition): boolean => {
+		return [ I.BlockPosition.Left, I.BlockPosition.Right ].includes(v);
+	};
+
+	const saveValidTarget = (data: any, v: I.BlockPosition) => {
+		lastValidTarget.current = { data, position: v };
+
+		// Remember the last shown column (Left/Right) indicator separately: on
+		// Linux a late dragover recomputed from unreliable coordinates can flip
+		// it to Top/Bottom right before the drop lands, making new columns
+		// impossible to create (JS-9377). The latch is only consulted inside
+		// getLatchedColumnPosition, where the freshness window applies —
+		// lastValidTarget itself always tracks the latest valid position
+		if (isColumnPosition(v)) {
+			lastColumnTarget.current = { data, position: v, time: performance.now() };
+		};
+	};
+
+	// Returns the latched column (Left/Right) position for the given target when
+	// it was shown recently and the candidate position disagrees — used by the
+	// drop fallbacks to restore the column indicator the user saw (JS-9377).
+	// A live position recomputed from real event coordinates reflects a
+	// deliberate user move to another drop zone and is never overridden — the
+	// latch only counters bogus flips recomputed from stale fallback coordinates
+	const getLatchedColumnPosition = (data: any, v: I.BlockPosition): I.BlockPosition => {
+		const lct = lastColumnTarget.current;
+
+		if (!lct || !data || positionFromRealCoords.current) {
+			return I.BlockPosition.None;
+		};
+
+		const isFresh = (performance.now() - lct.time) <= COLUMN_LATCH_TIMEOUT;
+		const isSameTarget = lct.data?.id == data.id;
+
+		if (isFresh && isSameTarget && !isColumnPosition(v)) {
+			return lct.position;
+		};
+
+		return I.BlockPosition.None;
+	};
+
 	const unbind = () => {
-		$(window).off('dragend.drag');
+		if (dragHandler.current) {
+			U.Dom.removeEvent(window, 'drag', dragHandler.current);
+			dragHandler.current = null;
+		};
+		if (dragEndHandler.current) {
+			U.Dom.removeEvent(window, 'dragend', dragEndHandler.current);
+			dragEndHandler.current = null;
+		};
+		if (dragOverHandler.current) {
+			U.Dom.removeEvent(window, 'dragover', dragOverHandler.current);
+			dragOverHandler.current = null;
+		};
 	};
 
 	useEffect(() => {
@@ -909,6 +1253,7 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 	useImperativeHandle(ref, () => ({
 		onDragStart,
 		onScroll,
+		clearStyle,
 	}));
 
 	return (
@@ -924,6 +1269,6 @@ const DragProvider = observer(forwardRef<I.DragProviderRefProps, Props>((props, 
 		</div>
 	);
 
-}));
+});
 
 export default DragProvider;

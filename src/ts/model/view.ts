@@ -1,5 +1,6 @@
-import { I, M, S, U } from 'Lib';
-import { observable, intercept, makeObservable } from 'mobx';
+import { observable, makeObservable } from 'mobx';
+import * as I from 'Interface';
+import * as M from 'Model';
 
 /**
  * View represents a saved configuration for displaying objects in a Set/Collection.
@@ -31,6 +32,7 @@ class View implements I.View {
 	coverRelationKey = '';
 	coverFit = false;
 	cardSize: I.CardSize = I.CardSize.Small;
+	listSize: I.ListSize = I.ListSize.Compact;
 	hideIcon = false;
 	groupRelationKey = '';
 	endRelationKey = '';
@@ -51,6 +53,7 @@ class View implements I.View {
 		this.coverFit = Boolean(props.coverFit);
 		this.hideIcon = Boolean(props.hideIcon);
 		this.cardSize = Number(props.cardSize) || I.CardSize.Small;
+		this.listSize = Number(props.listSize) || I.ListSize.Compact;
 		this.groupRelationKey = String(props.groupRelationKey || '');
 		this.endRelationKey = String(props.endRelationKey || '');
 		this.wrapContent = Boolean(props.wrapContent);
@@ -75,6 +78,7 @@ class View implements I.View {
 			coverRelationKey: observable,
 			coverFit: observable,
 			cardSize: observable,
+			listSize: observable,
 			hideIcon: observable,
 			groupRelationKey: observable,
 			endRelationKey: observable,
@@ -88,7 +92,7 @@ class View implements I.View {
 			relations: observable,
 		});
 
-		intercept(this as any, change => U.Common.intercept(this, change));
+		return this;
 	};
 
 	isGrid () {
@@ -115,7 +119,7 @@ class View implements I.View {
 		const ret = this.getRelations().map(it => {
 			it.relation = S.Record.getRelationByKey(it.relationKey);
 			return it;
-		}).filter(it => it && it.isVisible && it.relation);
+		}).filter(it => it && it.isVisible && it.relation && !it.relation.isArchived && !it.relation.isDeleted);
 		return ret;
 	};
 

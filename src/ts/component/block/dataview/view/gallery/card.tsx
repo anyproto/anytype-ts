@@ -1,15 +1,12 @@
-import React, { forwardRef, useRef, useState, useEffect, useImperativeHandle, memo } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
+import React, { forwardRef, useRef, useState, useEffect, useImperativeHandle, memo, MouseEvent } from 'react';
 import { Cell, DropTarget, SelectionTarget, ObjectCover, Icon } from 'Component';
-import { I, S, U, Relation, keyboard } from 'Lib';
+import * as I from 'Interface';
 
 interface Props extends I.ViewComponent {
 	style?: any;
 };
 
-const GalleryCard = observer(forwardRef<I.RowRef, Props>((props, ref) => {
+const GalleryCard = forwardRef<I.RowRef, Props>((props, ref) => {
 
 	const {
 		rootId, block, recordId, isPopup, style, isInline, isCollection, getRecord, getView, onRefCell, onContext, getIdPrefix, getVisibleRelations, 
@@ -39,12 +36,18 @@ const GalleryCard = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 	};
 
 	const resize = () => {
-		const node = $(nodeRef.current);
-		const last = node.find('.cellContent:not(.isEmpty)').last();
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
 
-		node.find('.cellContent').removeClass('last');
-		if (last.length) {
-			last.addClass('last');
+		const cells = U.Dom.selectAll('.cellContent', node);
+		const nonEmpty = U.Dom.selectAll('.cellContent:not(.isEmpty)', node);
+		const last = nonEmpty.length ? nonEmpty[nonEmpty.length - 1] : null;
+
+		cells.forEach(el => U.Dom.removeClass(el, 'last'));
+		if (last) {
+			U.Dom.addClass(last, 'last');
 		};
 	};
 
@@ -67,7 +70,7 @@ const GalleryCard = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 		};
 
 		const ids = selection?.get(I.SelectType.Record) || [];
-		if ((keyboard.withCommand(e) && ids.length) || keyboard.isSelectionClearDisabled) {
+		if (((e.ctrlKey || e.metaKey) && (ids.length > 1)) || keyboard.isSelectionClearDisabled) {
 			return;
 		};
 
@@ -76,7 +79,7 @@ const GalleryCard = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 		};
 	};
 
-	const onCellClickHandler = (e: React.MouseEvent, vr: I.ViewRelation) => {
+	const onCellClickHandler = (e: MouseEvent, vr: I.ViewRelation) => {
 		const relation = S.Record.getRelationByKey(vr.relationKey);
 		if (!relation) {
 			return;
@@ -94,6 +97,7 @@ const GalleryCard = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 
 			{canEdit && config.experimental ? (
 				<Icon
+					name="common/edit"
 					className={[ 'edit', (isEditing ? 'enabled' : '') ].join(' ')}
 					onClick={e => onEditModeClick(e, recordId)}
 				/>
@@ -145,32 +149,27 @@ const GalleryCard = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 
 	useEffect(() => {
 		resize();
-	});
+	}, [ relations.length ]);
 
 	useImperativeHandle(ref, () => ({
 		setIsEditing,
 	}));
 
 	return (
-		<AnimatePresence mode="popLayout">
-			<motion.div
-				id={`record-${record.id}`}
-				ref={nodeRef}
-				className={cn.join(' ')} 
-				style={style}
-				draggable={!isInline}
-				onClick={onClick}
-				onContextMenu={(e: any) => onContext(e, record.id)}
-				onDragStart={onDragStart}
-				{...U.Common.animationProps({
-					transition: { duration: 0.2, delay: 0.1 },
-				})}
-			>
-				{content}
-			</motion.div>
-		</AnimatePresence>
+		<div
+			id={`record-${record.id}`}
+			ref={nodeRef}
+			className={cn.join(' ')}
+			style={style}
+			draggable={!isInline}
+			onClick={onClick}
+			onContextMenu={(e: any) => onContext(e, record.id)}
+			onDragStart={onDragStart}
+		>
+			{content}
+		</div>
 	);
 
-}));
+});
 
 export default memo(GalleryCard);

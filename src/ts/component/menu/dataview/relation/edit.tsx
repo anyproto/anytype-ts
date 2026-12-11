@@ -1,11 +1,9 @@
 import React, { forwardRef, useEffect, useRef, useState } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
 import { observable } from 'mobx';
-import { I, C, S, U, J, Relation, translate, Dataview, keyboard, analytics, Preview, Action } from 'Lib';
 import { Icon, Input, MenuItemVertical, Button } from 'Component';
+import * as I from 'Interface';
 
-const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
+const MenuDataviewRelationEdit = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 	const { id, getId, getSize, param, close } = props;
 	const { className, classNameWrap, data } = param;
@@ -16,6 +14,7 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 
 	const filterRef = useRef(null);
 	const buttonRef = useRef(null);
+	const keyHandlerRef = useRef<(e: any) => void>(() => {});
 	const [ format, setFormat ] = useState<I.RelationType>(null);
 	const [ objectTypes, setObjectTypes ] = useState<string[]>([]);
 	const [ includeTime, setIncludeTime ] = useState<boolean>(false);
@@ -38,6 +37,8 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		rebind();
 
 		return () => {
+			isUnmountedRef.current = true;
+
 			menuClose();
 			unbind();
 		};
@@ -50,13 +51,20 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		props.position();
 	});
 
+	const keydownHandler = useRef<(e: any) => void>(null);
+	const isUnmountedRef = useRef(false);
+
 	const rebind = () => {
 		unbind();
-		$(window).on('keydown.menu', e => onKeyDown(e));
+		keydownHandler.current = (e: any) => keyHandlerRef.current(e);
+		U.Dom.addEvent(window, 'keydown', keydownHandler.current);
 	};
-	
+
 	const unbind = () => {
-		$(window).off('keydown.menu');
+		if (keydownHandler.current) {
+			U.Dom.removeEvent(window, 'keydown', keydownHandler.current);
+			keydownHandler.current = null;
+		};
 	};
 
 	const focus = () => {
@@ -75,9 +83,11 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		const isFile = relation && (relation.format == I.RelationType.File);
 		const isName = relation && (relation.relationKey == 'name');
 		const isDescription = relation && (relation.relationKey == 'description');
+		const view = getView?.();
+		const isListRegular = view && (view.type == I.ViewType.List) && (view.listSize == I.ListSize.Regular);
 		const canFilter = !isFile;
 		const canSort = !isFile;
-		const canHide = !isName;
+		const canHide = !isName && !(isDescription && isListRegular);
 		const canAlign = !isName; 
 		const canCalculate = relation;
 		const isType = U.Object.isTypeLayout(object.layout);
@@ -126,10 +136,10 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		let sections: any[] = [
 			{
 				children: [
-					canOpen ? { id: 'open', icon: 'expand', name: translate('commonOpenObject') } : null,
-					canDuplicate ? { id: 'copy', icon: 'copy', name: translate('commonDuplicate') } : null,
-					canUnlink ? { id: 'unlink', icon: 'unlink', name: unlinkText } : null,
-					canDelete ? { id: 'remove', icon: 'remove', name: translate('commonMoveToBin') } : null,
+					canOpen ? { id: 'open', iconParam: { name: 'common/expand' }, name: translate('commonOpenObject') } : null,
+					canDuplicate ? { id: 'copy', iconParam: { name: 'menu/action/copy' }, name: translate('commonDuplicate') } : null,
+					canUnlink ? { id: 'unlink', iconParam: { name: 'common/unlink' }, name: unlinkText } : null,
+					canDelete ? { id: 'remove', iconParam: { name: 'menu/action/remove' }, name: translate('commonMoveToBin') } : null,
 				]
 			}
 		];
@@ -138,18 +148,18 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 			sections = sections.concat([
 				{
 					children: [
-						canFilter ? { id: 'filter', icon: 'relation-filter', name: translate('menuDataviewRelationEditAddFilter') } : null,
-						canSort ? { id: 'sort0', icon: 'relation-sort0', name: translate('menuDataviewRelationEditSortAscending'), type: I.SortType.Asc } : null,
-						canSort ? { id: 'sort1', icon: 'relation-sort1', name: translate('menuDataviewRelationEditSortDescending'), type: I.SortType.Desc } : null,
-						{ id: 'insert-left', icon: 'relation-insert-left', name: translate('menuDataviewRelationEditInsertLeft'), dir: -1 },
-						{ id: 'insert-right', icon: 'relation-insert-right', name: translate('menuDataviewRelationEditInsertRight'), dir: 1 },
-						canHide ? { id: 'hide', icon: 'relation-hide', name: translate('menuDataviewRelationEditHideRelation') } : null,
+						canFilter ? { id: 'filter', iconParam: { name: 'control/dataview/filter' }, name: translate('menuDataviewRelationEditAddFilter') } : null,
+						canSort ? { id: 'sort0', iconParam: { name: 'common/sortArrow' }, name: translate('menuDataviewRelationEditSortAscending'), type: I.SortType.Asc } : null,
+						canSort ? { id: 'sort1', iconParam: { name: 'common/sortArrow', className: 'c1' }, name: translate('menuDataviewRelationEditSortDescending'), type: I.SortType.Desc } : null,
+						{ id: 'insert-left', iconParam: { name: 'menu/relation/insert' }, name: translate('menuDataviewRelationEditInsertLeft'), dir: -1 },
+						{ id: 'insert-right', iconParam: { name: 'menu/relation/insert' }, className: 'rotated', name: translate('menuDataviewRelationEditInsertRight'), dir: 1 },
+						canHide ? { id: 'hide', iconParam: { name: 'common/eye1' }, name: translate('menuDataviewRelationEditHideRelation') } : null,
 					]
 				},
 				{
 					children: [
-						canAlign ? { id: 'align', icon: U.Data.alignHIcon(viewRelation?.align), name: translate('commonAlign'), arrow: true } : null,
-						canCalculate ? { id: 'calculate', icon: 'relation c-number', name: translate('commonCalculate'), arrow: true } : null,
+						canAlign ? { id: 'align', iconParam: { name: U.Data.alignHIcon(viewRelation?.align) }, name: translate('commonAlign'), arrow: true } : null,
+						canCalculate ? { id: 'calculate', iconParam: { name: 'relation/number' }, name: translate('commonCalculate'), arrow: true } : null,
 					]
 				},
 			]);
@@ -190,7 +200,7 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 
 		const menuParam: any = {
 			menuKey: item.id,
-			element: `#${getId()} #item-${item.id}`,
+			element: `#${getId()} #item-${U.Common.esc(item.id)}`,
 			vertical: I.MenuDirection.Center,
 			isSub: true,
 			offsetX: getSize().width,
@@ -240,7 +250,7 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 						S.Menu.closeAll([ 'select2' ], () => {
 							S.Menu.open('select2', {
 								component: 'select',
-								element: `#${menuContext.getId()} #item-${item.id}`,
+								element: `#${menuContext.getId()} #item-${U.Common.esc(item.id)}`,
 								offsetX: menuContext.getSize().width,
 								vertical: I.MenuDirection.Center,
 								isSub: true,
@@ -317,28 +327,23 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 			};
 
 			case 'remove': {
-				Action.archive([ relation.id ], '', () => {
-					C.BlockDataviewRelationDelete(rootId, blockId, [ relation.relationKey ], () => close());
-				});
+				Action.archive([ relation.id ], '');
 				break;
 			};
 
 			case 'filter': {
-				const conditions = Relation.filterConditionsByType(relation.format);
-				const condition = conditions.length ? conditions[0].id : I.FilterCondition.None;
 				const filter = {
 					relationKey: relation.relationKey,
-					condition: condition as I.FilterCondition,
-					value: Relation.formatValue(relation, null, false),
+					...Dataview.getDefaultFilterValues(relation),
 				};
 
 				C.BlockDataviewFilterAdd(rootId, blockId, view.id, filter, () => {
-					S.Menu.open('dataviewFilterList', { 
-						element: `#button-${blockId}-filter`,
+					S.Menu.open('dataviewFilterAdvanced', { 
+						element: `#button-${U.Common.esc(blockId)}-filter`,
 						horizontal: I.MenuDirection.Center,
 						offsetY: 10,
-						onOpen: () => $(`#block-${blockId} .hoverArea`).addClass('active'),
-						onClose: () => $(`#block-${blockId} .hoverArea`).removeClass('active'),
+						onOpen: () => U.Dom.addClass(U.Dom.select(`#block-${U.Common.esc(blockId)} .hoverArea`), 'active'),
+						onClose: () => U.Dom.removeClass(U.Dom.select(`#block-${U.Common.esc(blockId)} .hoverArea`), 'active'),
 						data: {
 							...data,
 							view: observable.box(view),
@@ -362,7 +367,7 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 			case 'insert-left':
 			case 'insert-right': {
 				S.Menu.open('relationSuggest', { 
-					element: `#${getId()} #item-${item.id}`,
+					element: `#${getId()} #item-${U.Common.esc(item.id)}`,
 					offsetX: getSize().width,
 					vertical: I.MenuDirection.Center,
 					noAnimation: true,
@@ -449,7 +454,7 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 				rootId,
 				nameAdd: translate('menuDataviewRelationEditAddObjectType'),
 				nameCreate: translate('commonCreateObjectTypeWithName'),
-				placeholderFocus: translate('menuDataviewRelationEditFilterObjectTypes'),
+				placeholder: translate('menuDataviewRelationEditFilterObjectTypes'),
 				canEdit: true,
 				value: objectTypes, 
 				types: [ S.Record.getTypeType()?.id ],
@@ -497,7 +502,7 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		setIncludeTime(v);
 
 		if (relation && relation.id) {
-			save();
+			save(v);
 		};
 	};
 
@@ -517,8 +522,16 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 	};
 
 	const onKeyDown = (e: any) => {
+		// A leaked window listener must never act for a dead menu — bail before
+		// any preventDefault or it silently eats the key app-wide until restart
+		if (isUnmountedRef.current) {
+			return;
+		};
+
 		keyboard.shortcut('enter', e, () => onSubmit(e));
 	};
+
+	keyHandlerRef.current = (e: any) => onKeyDown(e);
 
 	const checkButton = () => {
 		const name = String(filterRef.current?.getValue() || '');
@@ -555,20 +568,24 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		};
 	};
 
-	const save = () => {
+	const save = (time?: boolean) => {
 		const name = String(filterRef.current?.getValue() || '');
 		const relation = getRelation();
-		const item: any = { 
-			relationFormat: format,
+		const isExisting = relation && relation.id;
+		const item: any = {
 			relationFormatObjectTypes: Relation.isObject(format) ? Relation.getArrayValue(objectTypes) : [],
-			relationFormatIncludeTime: includeTime,
+			relationFormatIncludeTime: time !== undefined ? time : includeTime,
+		};
+
+		if (!isExisting) {
+			item.relationFormat = format;
 		};
 
 		if (name) {
 			item.name = name;
 		};
 
-		relation && relation.id ? update(item) : add(item);
+		isExisting ? update(item) : add(item);
 	};
 
 	const add = (item: any) => {
@@ -582,7 +599,7 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 			const { details } = message;
 			
 			data.relationId = details.id;
-			S.Detail.update(J.Constant.subId.relation, { id: details.id, details }, false);
+			S.Detail.update(U.Subscription.spaceSubId(J.Constant.subId.relation), { id: details.id, details }, false);
 			addCommand?.(rootId, blockId, { ...details, _index_: item._index_ }, onChange);
 
 			Preview.toastShow({ text: U.String.sprintf(translate('menuDataviewRelationEditToastOnCreate'), details.name) });
@@ -678,7 +695,7 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 			<div className="section">
 				<MenuItemVertical 
 					id="includeTime" 
-					icon="clock" 
+					iconParam={{ name: 'common/clock' }}
 					name={translate('commonIncludeTime')}
 					onMouseEnter={menuClose}
 					readonly={readonly}
@@ -709,7 +726,7 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 					</div>
 				) : (
 					<div className="item isReadonly">
-						<Icon className="lock" />
+						<Icon name="menu/action/pageLock" className="lock" width={8} height={20} />
 						{relation ? relation.name : ''}
 					</div>
 				)}
@@ -719,7 +736,7 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 				<div className="name">{translate('menuDataviewRelationEditRelationType')}</div>
 				<MenuItemVertical 
 					id="relation-type" 
-					icon={format === null ? undefined : `relation ${Relation.className(format)}`} 
+					iconParam={format === null ? undefined : { name: Relation.registryName('', format) }}
 					name={format === null ? translate('menuDataviewRelationEditSelectRelationType') : translate(`relationName${format}`)}
 					onMouseEnter={onRelationType} 
 					readonly={isReadonly}
@@ -737,7 +754,7 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 							type="input" 
 							text={translate(relation ? 'commonSave' : 'commonCreate')} 
 							color="blank" 
-							className="c28"
+							size={28}
 						/>
 					</div>
 				</div>
@@ -758,6 +775,6 @@ const MenuDataviewRelationEdit = observer(forwardRef<I.MenuRef, I.Menu>((props, 
 		</form>
 	);
 
-}));
+});
 
 export default MenuDataviewRelationEdit;

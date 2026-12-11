@@ -1,4 +1,5 @@
-import { I, S, U, J, translate, Dataview } from 'Lib';
+import systemRelationKeys from 'dist/lib/json/generated/systemRelations.json';
+import * as I from 'Interface';
 
 const DICTIONARY = [ 'layout', 'origin', 'importType' ];
 const SKIP_SYSTEM_KEYS = [ 'tag', 'description' ];
@@ -12,6 +13,11 @@ class Relation {
 	 */
 	public typeName (v: I.RelationType): string {
 		return U.String.toCamelCase(I.RelationType[v || I.RelationType.LongText]);
+	};
+
+	public registryName (key: string, v: I.RelationType): string {
+		const name = key == 'description' ? 'description' : this.typeName(v);
+		return `relation/${name}`;
 	};
 
 	/**
@@ -31,15 +37,7 @@ class Relation {
 		return `c-${c}`;
 	};
 
-	/**
-	 * Returns the icon name for a relation key and type.
-	 * @param {string} key - The relation key.
-	 * @param {I.RelationType} v - The relation type.
-	 * @returns {string} The icon name.
-	 */
-	public iconName (key: string, v: I.RelationType): string {
-		return key == 'description' ? 'description' : this.typeName(v);
-	};
+
 
 	/**
 	 * Returns the select class name for a relation type.
@@ -75,10 +73,12 @@ class Relation {
 	/**
 	 * Returns available filter conditions for a relation type.
 	 * @param {I.RelationType} type - The relation type.
-	 * @returns {Array<{id: I.FilterCondition, name: string}>} The filter conditions.
+	 * @returns {Array<{id: I.FilterCondition, name: string, short?: string, colon?: boolean}>} The filter conditions.
 	 */
-	public filterConditionsByType (type: I.RelationType): { id: I.FilterCondition, name: string}[] {
-		let ret: { id: I.FilterCondition, name: string }[] = [];
+	public filterConditionsByType (type: I.RelationType, value?: any): { id: I.FilterCondition, name: string, short?: string, colon?: boolean }[] {
+		value = this.formatValue({ format: type }, value, false);
+
+		let ret: { id: I.FilterCondition, name: string, short?: string, colon?: boolean }[] = [];
 
 		switch (type) {
 			case I.RelationType.ShortText:
@@ -87,12 +87,12 @@ class Relation {
 			case I.RelationType.Email:
 			case I.RelationType.Phone: {
 				ret = [
+					{ id: I.FilterCondition.Like,		 name: translate('filterConditionLike'), short: '', colon: true },
+					{ id: I.FilterCondition.NotLike,	 name: translate('filterConditionNotLike'), short: translate('filterConditionShortNot'), colon: true },
 					{ id: I.FilterCondition.Equal,		 name: translate('filterConditionEqual') },
 					{ id: I.FilterCondition.NotEqual,	 name: translate('filterConditionNotEqual') },
-					{ id: I.FilterCondition.Like,		 name: translate('filterConditionLike') },
-					{ id: I.FilterCondition.NotLike,	 name: translate('filterConditionNotLike') },
 					{ id: I.FilterCondition.Empty,		 name: translate('filterConditionEmpty') },
-					{ id: I.FilterCondition.NotEmpty,	 name: translate('filterConditionNotEmpty') },
+					{ id: I.FilterCondition.NotEmpty,	 name: translate('filterConditionNotEmpty'), short: translate('filterConditionShortNotEmpty') },
 				];
 				break;
 			};
@@ -101,12 +101,14 @@ class Relation {
 			case I.RelationType.Object:
 			case I.RelationType.Select:
 			case I.RelationType.MultiSelect: {
+				const length = value.length;
+
 				ret = [
-					{ id: I.FilterCondition.In,			 name: translate('filterConditionInArray') },
-					{ id: I.FilterCondition.AllIn,		 name: translate('filterConditionAllIn') },
-					{ id: I.FilterCondition.NotIn,		 name: translate('filterConditionNotInArray') },
+					{ id: I.FilterCondition.In,			 name: translate('filterConditionInArray'), short: '', colon: true },
+					{ id: I.FilterCondition.AllIn, name: translate('filterConditionAllIn'), short: translate('filterConditionShortAll'), colon: true },
+					{ id: I.FilterCondition.NotIn,		 name: translate('filterConditionNotInArray'), short: translate('filterConditionShortNot'), colon: true },
 					{ id: I.FilterCondition.Empty,		 name: translate('filterConditionEmpty') },
-					{ id: I.FilterCondition.NotEmpty,	 name: translate('filterConditionNotEmpty') },
+					{ id: I.FilterCondition.NotEmpty,	 name: translate('filterConditionNotEmpty'), short: translate('filterConditionShortNotEmpty') },
 				];
 				break;
 			};
@@ -120,21 +122,21 @@ class Relation {
 					{ id: I.FilterCondition.GreaterOrEqual,	 name: '≥' },
 					{ id: I.FilterCondition.LessOrEqual,	 name: '≤' },
 					{ id: I.FilterCondition.Empty,		 name: translate('filterConditionEmpty') },
-					{ id: I.FilterCondition.NotEmpty,	 name: translate('filterConditionNotEmpty') },
+					{ id: I.FilterCondition.NotEmpty,	 name: translate('filterConditionNotEmpty'), short: translate('filterConditionShortNotEmpty') },
 				];
 				break;
 			};
 
 			case I.RelationType.Date: {
 				ret = [
-					{ id: I.FilterCondition.Equal,			 name: translate('filterConditionEqual') },
-					{ id: I.FilterCondition.Greater,		 name: translate('filterConditionGreaterDate') },
-					{ id: I.FilterCondition.Less,			 name: translate('filterConditionLessDate') },
-					{ id: I.FilterCondition.GreaterOrEqual,	 name: translate('filterConditionGreaterOrEqualDate') },
-					{ id: I.FilterCondition.LessOrEqual,	 name: translate('filterConditionLessOrEqualDate') },
-					{ id: I.FilterCondition.In,				 name: translate('filterConditionInDate') },
+					{ id: I.FilterCondition.Equal,			 name: translate('filterConditionEqual'), short: '', colon: true },
+					{ id: I.FilterCondition.Greater,		 name: translate('filterConditionGreaterDate'), short: translate('filterConditionShortAfter'), colon: true },
+					{ id: I.FilterCondition.Less,			 name: translate('filterConditionLessDate'), short: translate('filterConditionShortBefore'), colon: true },
+					{ id: I.FilterCondition.GreaterOrEqual,	 name: translate('filterConditionGreaterOrEqualDate'), short: translate('filterConditionShortFrom'), colon: true },
+					{ id: I.FilterCondition.LessOrEqual,	 name: translate('filterConditionLessOrEqualDate'), short: translate('filterConditionShortUntil'), colon: true },
+					{ id: I.FilterCondition.In,				 name: translate('filterConditionInDate'), short: '', colon: true },
 					{ id: I.FilterCondition.Empty,			 name: translate('filterConditionEmpty') },
-					{ id: I.FilterCondition.NotEmpty,		 name: translate('filterConditionNotEmpty') },
+					{ id: I.FilterCondition.NotEmpty,		 name: translate('filterConditionNotEmpty'), short: translate('filterConditionShortNotEmpty') },
 				];
 				break;
 			};
@@ -142,14 +144,14 @@ class Relation {
 			case I.RelationType.Checkbox:
 			default: {
 				ret = [
-					{ id: I.FilterCondition.Equal,			 name: translate('filterConditionEqual') },
-					{ id: I.FilterCondition.NotEqual,		 name: translate('filterConditionNotEqual') },
+					{ id: I.FilterCondition.Equal,			 name: translate('filterConditionEqual'), short: '', colon: true },
+					{ id: I.FilterCondition.NotEqual,		 name: translate('filterConditionNotEqual'), short: translate('filterConditionShortNot'), colon: true },
 				];
 				break;
 			};
 
 		};
-		return ret;
+		return ret.filter(it => it);
 	};
 
 	/**
@@ -252,14 +254,14 @@ class Relation {
 
 	/**
 	 * Returns filter conditions for dictionary relations.
-	 * @returns {Array<{id: I.FilterCondition, name: string}>} The filter conditions.
+	 * @returns {Array<{id: I.FilterCondition, name: string, short?: string, colon?: boolean}>} The filter conditions.
 	 */
 	public filterConditionsDictionary () {
 		return [
-			{ id: I.FilterCondition.Equal,		 name: translate('filterConditionEqual') },
-			{ id: I.FilterCondition.NotEqual,	 name: translate('filterConditionNotEqual') },
+			{ id: I.FilterCondition.Equal,		 name: translate('filterConditionEqual'), short: '', colon: true },
+			{ id: I.FilterCondition.NotEqual,	 name: translate('filterConditionNotEqual'), short: translate('filterConditionShortNot'), colon: true },
 			{ id: I.FilterCondition.Empty,		 name: translate('filterConditionEmpty') },
-			{ id: I.FilterCondition.NotEmpty,	 name: translate('filterConditionNotEmpty') },
+			{ id: I.FilterCondition.NotEmpty,	 name: translate('filterConditionNotEmpty'), short: translate('filterConditionShortNotEmpty') },
 		];
 	};
 
@@ -339,7 +341,7 @@ class Relation {
 		return ret.map(id => ({ id, name: translate(`quickOption${id}`) }));
 	};
 
-	public filterTemplateOptions () {
+	public getFilterTemplateOptions () {
 		const ret = [];
 		for (const i in I.FilterValueTemplate) {
 			const id = Number(i);
@@ -348,18 +350,18 @@ class Relation {
 				continue;
 			};
 
-			ret.push({ 
-				id: U.String.sprintf(`_filter_template_%d_`, i), 
+			ret.push({
+				id: U.String.sprintf(`_filter_template_%d_`, i),
 				name: translate(`filterTemplate${i}`),
-				icon: `filterTemplate-${I.FilterValueTemplate[i].toLowerCase()}`,
+				iconParam: { name: `filterTemplate/${I.FilterValueTemplate[i].toLowerCase()}` },
 				templateType: id as I.FilterValueTemplate,
 			});
 		};
 		return ret;
 	};
 
-	public getFilterTemplateOption (id: string): { id: string, name: string, icon: string, templateType: I.FilterValueTemplate } {
-		return this.filterTemplateOptions().find(it => it.id == id);
+	public getFilterTemplateOption (id: string): { id: string, name: string, iconParam: I.IconParam, templateType: I.FilterValueTemplate } {
+		return this.getFilterTemplateOptions().find(it => it.id == id);
 	};
 
 	/**
@@ -408,7 +410,7 @@ class Relation {
 			case I.RelationType.MultiSelect:
 			case I.RelationType.Object:
 			case I.RelationType.Relations: {
-				value = this.getArrayValue(U.Common.objectCopy(value));
+				value = this.getArrayValue(value);
 
 				if (maxCount && relation.maxCount) {
 					value = value.slice(value.length - relation.maxCount, value.length);
@@ -473,14 +475,12 @@ class Relation {
 			return false;
 		};
 
-		const { condition, value, quickOption, relationKey } = filter;
-		const relation = S.Record.getRelationByKey(relationKey);
+		const { condition, value, quickOption, relationKey, operator } = filter;
+		const isAdvanced = ((relationKey == '') && [ I.FilterOperator.And, I.FilterOperator.Or ].includes(operator));
 
-		if (!relation) {
-			return false;
+		if (isAdvanced) {
+			return (filter.nestedFilters || []).some(it => this.isFilterActive(it));
 		};
-
-		const { format } = relation;
 
 		// None condition is always inactive
 		if (condition == I.FilterCondition.None) {
@@ -492,8 +492,12 @@ class Relation {
 			return true;
 		};
 
+		const relation = S.Record.getRelationByKey(relationKey);
+		if (!relation) {
+			return false;
+		};
 
-		if (format == I.RelationType.Date) {
+		if (this.isDate(relation.format)) {
 			// Date condition In
 			if (condition == I.FilterCondition.In) {
 				return true;
@@ -503,7 +507,7 @@ class Relation {
 			if (![ I.FilterQuickOption.NumberOfDaysAgo, I.FilterQuickOption.NumberOfDaysNow, I.FilterQuickOption.ExactDate ].includes(quickOption)) {
 				return true;
 			};
-		}
+		};
 
 		// For all other conditions, check if value is present
 		return this.isFilterValueSet(value);
@@ -592,9 +596,9 @@ class Relation {
 	 */
 	public getFilterOptions (rootId: string, blockId: string, view: I.View) {
 		const ret: any[] = [];
-		const relations: any[] = Dataview.viewGetRelations(rootId, blockId, view).filter((it: I.ViewRelation) => { 
+		const relations: any[] = Dataview.viewGetRelations(rootId, blockId, view).filter((it: I.ViewRelation) => {
 			const relation = S.Record.getRelationByKey(it.relationKey);
-			return !!relation;
+			return relation && !relation.isArchived && !relation.isDeleted;
 		});
 
 		relations.forEach((it: I.ViewRelation) => {
@@ -603,10 +607,10 @@ class Relation {
 				return;
 			};
 
-			ret.push({ 
-				id: relation.relationKey, 
-				icon: `relation ${this.className(relation.format)}`,
-				name: relation.name, 
+			ret.push({
+				id: relation.relationKey,
+				iconParam: { name: this.registryName(relation.relationKey, relation.format) },
+				name: relation.name,
 				isHidden: relation.isHidden,
 				format: relation.format,
 				maxCount: relation.maxCount,
@@ -629,6 +633,17 @@ class Relation {
 	};
 
 	/**
+	 * Gets size options for list view.
+	 * @returns {Array<{id: I.ListSize, name: string}>} The list size options.
+	 */
+	public getListSizeOptions () {
+		return [
+			{ id: I.ListSize.Compact, name: translate('libRelationCompact') },
+			{ id: I.ListSize.Regular, name: translate('libRelationRegular') },
+		];
+	};
+
+	/**
 	 * Gets cover options for a dataview.
 	 * @param {string} rootId - The root object ID.
 	 * @param {string} blockId - The block ID.
@@ -642,23 +657,15 @@ class Relation {
 			};
 			return !it.isHidden && formats.includes(it.format);
 		}).map(it => ({
-			id: it.relationKey, 
-			icon: `relation ${this.className(it.format)}`,
-			name: it.name, 
+			id: it.relationKey,
+			object: { relationFormat: it.format, layout: I.ObjectLayout.Relation },
+			name: it.name,
 		}));
 
-		const ret = [
-			{ id: 'none', icon: '', name: translate('commonNone') },
-			{ id: J.Relation.pageCover, icon: 'image', name: translate('libRelationPageCover') },
+		const ret: any[] = [
+			{ id: 'none', name: translate('commonNone') },
+			{ id: J.Relation.pageCover, iconParam: { name: 'common/image' }, name: translate('libRelationPageCover') },
 		];
-
-		if (!options.find(it => it.id == 'picture')) {
-			ret.push({ 
-				id: 'picture', 
-				icon: `relation ${this.className(I.RelationType.File)}`,
-				name: translate('libRelationPicture'),
-			});
-		};
 
 		return ret.concat(options);
 	};
@@ -715,9 +722,9 @@ class Relation {
 		});
 
 		return U.Common.arrayUniqueObjects(options, 'relationKey').map(it => ({
-			id: it.relationKey, 
-			icon: `relation ${this.className(it.format)}`,
-			name: it.name, 
+			id: it.relationKey,
+			object: { relationFormat: it.format, layout: I.ObjectLayout.Relation },
+			name: it.name,
 		}));
 	};
 
@@ -819,6 +826,7 @@ class Relation {
 		if ((typeof value === 'object') && value && U.Common.hasProperty(value, 'length')) {
 			value = value.length ? value[0] : '';
 		};
+
 		return String(value || '');
 	};
 
@@ -883,6 +891,15 @@ class Relation {
 	 */
 	public isObject (type: I.RelationType) {
 		return type == I.RelationType.Object;
+	};
+
+	/**
+	 * Checks if a relation type is a file.
+	 * @param {I.RelationType} type - The relation type.
+	 * @returns {boolean} True if file.
+	 */
+	public isFile (type: I.RelationType) {
+		return type == I.RelationType.File;
 	};
 
 	/**
@@ -1058,7 +1075,7 @@ class Relation {
 	 * @returns {string[]} The system keys.
 	 */
 	systemKeys () {
-		return require('lib/json/generated/systemRelations.json');
+		return systemRelationKeys;
 	};
 
 	/**

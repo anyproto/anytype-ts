@@ -1,6 +1,15 @@
 import * as Sentry from '@sentry/browser';
-import { I, C, M, S, J, U, keyboard, translate, Storage, analytics, dispatcher, Mark, focus, Renderer, Action, Relation, sidebar } from 'Lib';
+import { reaction, IReactionDisposer } from 'mobx';
 import object from './object';
+import aiProvider from './aiProvider';
+import * as I from 'Interface';
+import * as M from 'Model';
+import Storage from 'Lib/storage';
+import { focus } from 'Lib/focus';
+import { virtualBlock } from 'Lib/virtualBlock';
+import { membership } from 'Lib/membership';
+import { powerState } from 'Lib/powerState';
+import { pendingAiLink } from 'Lib/aiConnect/link';
 
 const TYPE_KEYS = {
 	default: [
@@ -32,19 +41,156 @@ const TYPE_KEYS = {
 	]
 };
 
+export interface TreeNode {
+	id: string;
+	children: TreeNode[];
+}
+
 /**
  * Utility class for data manipulation, formatting, and application-level helpers.
  * Provides methods for block styling, authentication, sorting, and more.
  */
 class UtilData {
 
+	private spacesPreloaded = false;
+	private cleanupSuggestionsTimeout = 0;
+	private treeProbeSubId = '';
+	private treeProbeDisposer: IReactionDisposer = null;
+
+	/**
+	 * Probes the space once for cleanup suggestions so the Bin widget can surface even
+	 * when nothing is archived. Deferred to keep it off the space-open critical path;
+	 * afterwards the flag is maintained by CleanupSuggestion events and the Bin itself.
+	 */
+	checkCleanupSuggestions () {
+		const { space } = S.Common;
+
+		window.clearTimeout(this.cleanupSuggestionsTimeout);
+		S.Common.hasCleanupSuggestionsSet(false);
+
+		this.cleanupSuggestionsTimeout = window.setTimeout(() => {
+			// A space switch during the delay reschedules its own probe; drop this one.
+			if (space != S.Common.space) {
+				return;
+			};
+
+			// Only the count matters here, so ask for the cheapest projection.
+			C.ObjectCleanupSuggestions(space, [ 'id' ], (message: any) => {
+				if (!message.error.code && (space == S.Common.space)) {
+					S.Common.hasCleanupSuggestionsSet(!!(message.items || []).length);
+				};
+			});
+		}, J.Constant.delay.cleanupSuggestions);
+	};
+
+	/**
+	 * Shows the Tree section once the space has an object created inside another one. On space open a
+	 * one-record subscription answers that; in a space without such objects it stays to catch the
+	 * first one and is dropped as soon as it does. Once shown, the section stays for the session.
+	 */
+	checkTreeSection () {
+		const { space } = S.Common;
+		const subId = U.Subscription.spaceSubId(J.Constant.subId.treeProbe);
+		const prevSubId = this.treeProbeSubId;
+
+		const stop = () => {
+			this.treeProbeDisposer?.();
+			this.treeProbeDisposer = null;
+			this.treeProbeSubId = '';
+		};
+
+		const onFound = () => {
+			stop();
+			S.Common.hasTreeSectionSet(true);
+			U.Subscription.destroyList([ subId ], true);
+		};
+
+		stop();
+		S.Common.hasTreeSectionSet(false);
+
+		// The previous space may still be waiting for its first object
+		U.Subscription.destroyList(U.Common.arrayUnique([ prevSubId, subId ].filter(it => it)), true, () => {
+			// The Tree section is experimental, without the flag there is nothing to probe for
+			if ((space != S.Common.space) || !S.Common.config.experimental) {
+				return;
+			};
+
+			this.treeProbeSubId = subId;
+
+			U.Subscription.subscribe({
+				subId,
+				filters: U.Subscription.createdTreeFilters(S.Common.treeShowBookmarks).concat([
+					{ relationKey: 'createdInContext', condition: I.FilterCondition.NotEmpty, value: null },
+				]),
+				keys: [ 'id' ],
+				limit: 1,
+				noDeps: true,
+			}, () => {
+				if ((space != S.Common.space) || (this.treeProbeSubId != subId)) {
+					return;
+				};
+
+				if (S.Record.getRecordIds(subId, '').length) {
+					onFound();
+					return;
+				};
+
+				this.treeProbeDisposer = reaction(() => S.Record.getRecordIds(subId, '').length, length => {
+					if (length) {
+						onFound();
+					};
+				});
+			});
+		});
+	};
+
 	/**
 	 * Returns the CSS class for a text block style.
 	 * @param {I.TextStyle} v - The text style.
 	 * @returns {string} The CSS class.
 	 */
+	blockTextIcon (v: I.TextStyle): string {
+		const map: Record<number, string> = {
+			[I.TextStyle.Paragraph]: 'paragraph',
+			[I.TextStyle.Header1]: 'header',
+			[I.TextStyle.Header2]: 'header',
+			[I.TextStyle.Header3]: 'header',
+			[I.TextStyle.Quote]: 'quote',
+			[I.TextStyle.Callout]: 'callout',
+			[I.TextStyle.Checkbox]: 'checkbox',
+			[I.TextStyle.Bulleted]: 'bulleted',
+			[I.TextStyle.Numbered]: 'numbered',
+			[I.TextStyle.Toggle]: 'toggle',
+			[I.TextStyle.ToggleHeader1]: 'toggleHeader',
+			[I.TextStyle.ToggleHeader2]: 'toggleHeader',
+			[I.TextStyle.ToggleHeader3]: 'toggleHeader',
+		};
+		return `menu/block/text/${map[v] || 'paragraph'}`;
+	};
+
 	blockTextClass(v: I.TextStyle): string {
-		return `text${String(I.TextStyle[v] || 'Paragraph')}`;
+		const toggleHeaders = [
+			I.TextStyle.ToggleHeader1, 
+			I.TextStyle.ToggleHeader2, 
+			I.TextStyle.ToggleHeader3,
+		];
+
+		let ret = `text${String(I.TextStyle[v] || 'Paragraph')}`;
+
+		if ([ 
+			I.TextStyle.Header1,
+			I.TextStyle.Header2,
+			I.TextStyle.Header3,
+			...toggleHeaders,
+		].includes(v)) {
+			ret = `textHeader ${ret}`;
+		};
+
+		if (toggleHeaders.includes(v)) {
+			ret = `textToggleHeader ${ret}`;
+		};
+
+		return ret;
 	};
 
 	/**
@@ -76,12 +222,12 @@ class UtilData {
 
 	/**
 	 * Returns the CSS class for a space UX type.
-	 * @param {I.SpaceUxType} v - The space UX type.
+	 * @param {I.SpaceType} v - The space UX type.
 	 * @returns {string} The CSS class.
 	 */
-	spaceClass (v: I.SpaceUxType): string {
-		v = Number(v) || I.SpaceUxType.None;
-		return v ? `space${String(I.SpaceUxType[v])}` : '';
+	spaceClass (v: I.SpaceType): string {
+		v = Number(v) || I.SpaceType.None;
+		return v ? `space${String(I.SpaceType[v])}` : '';
 	};
 
 	/**
@@ -95,13 +241,9 @@ class UtilData {
 		switch (type) {
 			case I.BlockType.Text:
 				switch (v) {
-					default: icon = this.blockTextClass(v); break;
-					case I.TextStyle.Code: icon = 'kbd'; break;
+					default: icon = this.blockTextIcon(v); break;
+					case I.TextStyle.Code: icon = 'menu/mark/code'; break;
 				};
-				break;
-
-			case I.BlockType.Div:
-				icon = this.blockDivClass(v);
 				break;
 		};
 		return icon;
@@ -197,17 +339,13 @@ class UtilData {
 		return c;
 	};
 
-	/**
-	 * Returns the class for a sync status object.
-	 * @param {I.SyncStatusObject} v - The sync status object.
-	 * @returns {string} The class name.
-	 */
-	syncStatusClass(v: I.SyncStatusObject): string {
-		const s = I.SyncStatusObject[v];
-		if ('undefined' == typeof (s)) {
-			return '';
-		};
-		return String(s || '').toLowerCase();
+	syncStatusClass (v: I.SyncStatusObject): string {
+		const s = String(I.SyncStatusObject[v] || '').toLowerCase();
+		return s ? `c-${s}` : '';
+	};
+
+	syncStatusIcon (v: I.SyncStatusObject): string {
+		return `menu/syncStatus/${String(I.SyncStatusObject[v]).toLowerCase()}`;
 	};
 
 	/**
@@ -217,17 +355,17 @@ class UtilData {
 	 */
 	alignHIcon(v: I.BlockHAlign): string {
 		v = v || I.BlockHAlign.Left;
-		return `align ${String(I.BlockHAlign[v]).toLowerCase()}`;
+		return `menu/align/horizontal/${String(I.BlockHAlign[v]).toLowerCase()}`;
 	};
 
 	/**
-	 * Returns the icon class for vertical alignment.
+	 * Returns the registry icon name for vertical alignment.
 	 * @param {I.BlockVAlign} v - The vertical alignment.
-	 * @returns {string} The icon class.
+	 * @returns {string} The registry icon name.
 	 */
 	alignVIcon(v: I.BlockVAlign): string {
 		v = v || I.BlockVAlign.Top;
-		return `valign ${String(I.BlockVAlign[v]).toLowerCase()}`;
+		return `menu/align/vertical/${String(I.BlockVAlign[v]).toLowerCase()}`;
 	};
 
 	/**
@@ -241,6 +379,9 @@ class UtilData {
 			case I.TextStyle.Header1: s = 30; break;
 			case I.TextStyle.Header2: s = 26; break;
 			case I.TextStyle.Header3: s = 22; break;
+			case I.TextStyle.ToggleHeader1: s = 30; break;
+			case I.TextStyle.ToggleHeader2: s = 26; break;
+			case I.TextStyle.ToggleHeader3: s = 22; break;
 		};
 		return s;
 	};
@@ -263,11 +404,11 @@ class UtilData {
 	};
 
 	/**
-	 * Handles authentication and routing after login.
+	 * Handles routing after space switch.
 	 * @param {any} [param] - Optional parameters for authentication.
 	 * @param {() => void} [callBack] - Optional callback after authentication.
 	 */
-	onAuth(param?: any, callBack?: () => void) {
+	onSpaceSwitch (param?: any, callBack?: () => void) {
 		param = param || {};
 
 		const { widgets } = S.Block;
@@ -277,39 +418,79 @@ class UtilData {
 
 		if (!widgets) {
 			console.error('[U.Data].onAuth No widgets defined');
+			U.Space.openDashboard(routeParam);
+			this.preloadRemainingSpaces();
+			callBack?.();
 			return;
 		};
 
+		C.ObjectOpen(U.Object.getPersonalWidgetsId(space), '', space);
 		C.ObjectOpen(widgets, '', space, () => {
 			U.Subscription.createSpace(() => {
-				S.Common.pinInit(() => {
-					const { pin } = S.Common;
+				this.checkCleanupSuggestions();
+				this.checkTreeSection();
+				U.Space.checkInviteSecurity(space);
 
-					// Notify main process whether a PIN is set
-					Renderer.send('setHasPinSet', Boolean(pin));
+				this.initPin(() => {
+					const rp = route ? U.Router.getParam(route) : {};
+					const isRestorable = route && !(rp.page == 'auth') && !((rp.page == 'main') && [ 'blank', 'void' ].includes(rp.action));
+					let afterPin = '';
 
-					// If no PIN, user is considered checked
-					if (!pin) {
-						keyboard.setPinChecked(true);
-					};
-
-					keyboard.initPinCheck();
-
-					// Redirect
-					if (pin && !keyboard.isPinChecked) {
+					if (S.Common.pin && !keyboard.isPinChecked) {
+						// With an AI link waiting, the restored route opens in this tab once the PIN is entered
+						// (keyboard.onPinChecked): a pinned tab keeps its page and the link opens from there (B3).
+						// Without one, unlock goes to the dashboard as before
+						afterPin = (isRestorable && pendingAiLink()) ? route : '';
 						U.Router.go('/auth/pin-check', routeParam);
+					} else
+					if (isRestorable) {
+						U.Router.go(route, routeParam);
 					} else {
-						if (route) {
-							U.Router.go(route, routeParam);
+						const last = U.Space.getLastObject();
+						const lastRoute = last ? U.Object.route(last) : '';
+
+						if (lastRoute) {
+							U.Router.go(lastRoute, routeParam);
 						} else {
 							U.Space.openDashboard(routeParam);
 						};
 					};
 
-					S.Common.redirectSet('');
+					S.Common.redirectSet(afterPin);
+					this.preloadRemainingSpaces();
 					callBack?.();
 				});
 			});
+		});
+	};
+
+	/**
+	 * Tells the middleware the priority screen is up, so it can start loading the spaces
+	 * deferred by AccountSelect.preferredSpaceId. Fires once per process; errors are benign —
+	 * the middleware has its own timer fallback.
+	 */
+	preloadRemainingSpaces () {
+		if (this.spacesPreloaded) {
+			return;
+		};
+
+		this.spacesPreloaded = true;
+		window.setTimeout(() => C.AccountPreloadRemainingSpaces(), J.Constant.delay.spacePreload);
+	};
+
+	initPin (callBack?: () => void) {
+		S.Common.pinInit(() => {
+			// Notify main process whether a PIN is set
+			Renderer.send('setHasPinSet', !!S.Common.pin);
+
+			// If no PIN, user is considered checked
+			if (!S.Common.pin) {
+				keyboard.setPinChecked(true);
+			} else {
+				keyboard.initPinCheck();
+			};
+			
+			callBack?.();
 		});
 	};
 
@@ -339,7 +520,9 @@ class UtilData {
 				const spaceSubId = S.Chat.getSpaceSubId(spaceId);
 				const chatSubId = S.Chat.getChatSubId(J.Constant.subId.chatPreview, spaceId, chatId);
 
-				S.Chat.setState(chatSubId, state);
+				if (state) {
+					S.Chat.setState(chatSubId, state);
+				};
 
 				if (message) {
 					message.chatId = chatId;
@@ -351,9 +534,10 @@ class UtilData {
 			};
 		});
 
-		C.FileSetAutoDownload(S.Common.autoDownload, false);
+		U.Common.applyAutoDownload(S.Common.autoDownload);
 
-		this.getMembershipData();
+		this.getMembershipData('auth');
+		powerState.onAccountReady();
 
 		U.Subscription.createGlobal(() => {
 			if (S.Record.spaceMap.size) {
@@ -369,6 +553,37 @@ class UtilData {
 	 */
 	onAuthWithoutSpace(param?: Partial<I.RouteParam>) {
 		U.Subscription.createGlobal(() => U.Space.openFirstSpaceOrVoid(null, param));
+	};
+
+	/**
+	 * Minimal boot for the quick search panel window. No space is opened (the panel
+	 * renders no space UI and the global search RPC is cross-space) and none of the
+	 * heavy side loads run - only the global subscriptions (profile, spaceviews and the
+	 * cross-space chats the Messages scope reads), plus the pin gate.
+	 * @param {string} route - The quick search route to open after boot.
+	 * @param {Partial<I.RouteParam>} [param] - Optional route parameters.
+	 */
+	onAuthQuickSearch(route: string, param?: Partial<I.RouteParam>) {
+		let pending = 2;
+
+		const done = () => {
+			if (--pending) {
+				return;
+			};
+
+			if (S.Common.pin && !keyboard.isPinChecked) {
+				// S.Common.redirect already points at the quick search route - the
+				// pin screen returns here after unlock
+				U.Router.go('/auth/pin-check', param || {});
+			} else {
+				U.Router.go(route, param || {});
+			};
+		};
+
+		// In parallel: the lite subscriptions feed the first row paint (Channel captions,
+		// the Messages chip and its chats), the pin gate decides where to route
+		U.Subscription.createGlobal(done, true);
+		this.initPin(done);
 	};
 
 	/**
@@ -421,13 +636,54 @@ class UtilData {
 	 * @param {(message: any) => void} [callBack] - Optional callback after setting text.
 	 */
 	blockSetText(rootId: string, blockId: string, text: string, marks: I.Mark[], update: boolean, callBack?: (message: any) => void) {
-		const block = S.Block.getLeaf(rootId, blockId);
-		if (!block) {
+		text = String(text || '');
+		marks = marks || [];
+
+		// The virtual trailing placeholder is not in the store and has no
+		// middleware-side block: the first non-empty write materializes it via a
+		// single BlockCreate carrying the content, later writes are redirected to
+		// the created block
+		if (virtualBlock.isVirtualId(blockId)) {
+			virtualBlock.setText(rootId, text, marks, update, callBack);
 			return;
 		};
 
-		text = String(text || '');
-		marks = marks || [];
+		// Stale callbacks may still write to an id whose identity was forked
+		blockId = virtualBlock.resolve(blockId);
+
+		// A fork for this block is in flight — buffer the write, it lands on the
+		// new id when the fork completes
+		if (virtualBlock.isForkPending(blockId)) {
+			virtualBlock.forkSetText(blockId, text, marks, callBack);
+			return;
+		};
+
+		const block = S.Block.getLeaf(rootId, blockId);
+		if (!block) {
+			// Still invoke the callback: callers (e.g. block/text pending-save
+			// accounting, JS-9285) rely on every save eventually completing —
+			// silently dropping it would leak their in-flight counters
+			callBack?.({ error: { code: 1, description: 'Block not found' } });
+			return;
+		};
+
+		// First content into an empty text block forks the block identity: one
+		// BlockReplace carries the content on a fresh id, so two clients filling
+		// the same empty block concurrently end up with two blocks (both texts
+		// survive) instead of one block with one text lost to last-writer-wins
+		if (virtualBlock.shouldFork(rootId, block, text)) {
+			virtualBlock.fork(rootId, block, text, marks, callBack);
+			return;
+		};
+
+		// Skip no-op writes: merely placing or removing the cursor (blur flushes,
+		// shortcut save-keys) must not emit a text write — block text is
+		// whole-value last-writer-wins, so re-sending unchanged content can still
+		// destroy a concurrent peer edit on merge
+		if ((String(block.content.text || '') === text) && U.Common.compareJSON(block.content.marks || [], marks)) {
+			callBack?.({ error: { code: 0 } });
+			return;
+		};
 
 		if (update) {
 			S.Block.updateContent(rootId, blockId, { text, marks });
@@ -446,6 +702,8 @@ class UtilData {
 	 * @param {(message: any) => void} [callBack] - Optional callback after insertion.
 	 */
 	blockInsertText(rootId: string, blockId: string, needle: string, from: number, to: number, callBack?: (message: any) => void) {
+		blockId = virtualBlock.resolve(blockId);
+
 		const block = S.Block.getLeaf(rootId, blockId);
 		if (!block) {
 			return;
@@ -652,13 +910,13 @@ class UtilData {
 	 * @param {I.SortType} dir - The sort direction.
 	 * @returns {number} The sort order.
 	 */
-	sortByNumericKey(key: string, c1: any, c2: any, dir: I.SortType) {
+	sortByNumericKey (key: string, c1: any, c2: any, dir: I.SortType) {
 		const k1 = Number(c1[key]) || 0;
 		const k2 = Number(c2[key]) || 0;
 
 		if (k1 > k2) return dir == I.SortType.Asc ? 1 : -1;
 		if (k1 < k2) return dir == I.SortType.Asc ? -1 : 1;
-		return this.sortByName(c1, c2);
+		return 0;
 	};
 
 	/**
@@ -667,7 +925,7 @@ class UtilData {
 	 * @param {any} c2 - The second object.
 	 * @returns {number} The sort order.
 	 */
-	sortByWeight(c1: any, c2: any) {
+	sortByWeight (c1: any, c2: any) {
 		return this.sortByNumericKey('_sortWeight_', c1, c2, I.SortType.Desc);
 	};
 
@@ -677,7 +935,7 @@ class UtilData {
 	 * @param {any} c2 - The second object.
 	 * @returns {number} The sort order.
 	 */
-	sortByFormat(c1: any, c2: any) {
+	sortByFormat (c1: any, c2: any) {
 		return this.sortByNumericKey('format', c1, c2, I.SortType.Asc);
 	};
 
@@ -687,11 +945,11 @@ class UtilData {
 	 * @param {any} c2 - The second object.
 	 * @returns {number} The sort order.
 	 */
-	sortByLastUsedDate(c1: any, c2: any) {
+	sortByLastUsedDate (c1: any, c2: any) {
 		return this.sortByNumericKey('lastUsedDate', c1, c2, I.SortType.Desc);
 	};
 
-	typeSortKeys(isChat: boolean) {
+	typeSortKeys (isChat: boolean) {
 		return isChat ? TYPE_KEYS.chat : TYPE_KEYS.default;
 	};
 
@@ -701,7 +959,7 @@ class UtilData {
 	 * @param {any} c2 - The second object.
 	 * @returns {number} The sort order.
 	 */
-	sortByTypeKey(c1: any, c2: any, isChat: boolean) {
+	sortByTypeKey (c1: any, c2: any, isChat: boolean) {
 		const keys = this.typeSortKeys(isChat);
 		const i1 = keys.indexOf(c1.uniqueKey);
 		const i2 = keys.indexOf(c2.uniqueKey);
@@ -746,9 +1004,12 @@ class UtilData {
 	 * @returns {object} The default link settings.
 	 */
 	defaultLinkSettings() {
+		const linkStyle = S.Common.linkStyle;
+		const isCardMedium = (linkStyle == I.LinkDefaultStyle.CardMedium);
+
 		return {
-			iconSize: I.LinkIconSize.Small,
-			cardStyle: S.Common.linkStyle,
+			iconSize: isCardMedium ? I.LinkIconSize.Medium : I.LinkIconSize.Small,
+			cardStyle: (linkStyle == I.LinkDefaultStyle.Text) ? I.LinkCardStyle.Text : I.LinkCardStyle.Card,
 			description: I.LinkDescription.None,
 			relations: [],
 		};
@@ -796,7 +1057,7 @@ class UtilData {
 		const spaceview = U.Space.getSpaceview();
 
 		let ret = null;
-		if ((spaceview.isChat || spaceview.isOneToOne) && (rootId == S.Block.workspace)) {
+		if (spaceview.isOneToOne && (rootId == S.Block.workspace)) {
 			ret = spaceview;
 		} else {
 			ret = S.Detail.get(rootId, objectId);
@@ -840,9 +1101,30 @@ class UtilData {
 	/**
 	 * Sets the tab title text.
 	 * @param {string} text - The text to set as the tab title.
+	 * @param {object} routeParam - Route parameters for the current page.
 	 */
-	setTabTitleText(text: string) {
-		Renderer.send('updateTab', S.Common.tabId, { title: text, icon: '', layout: I.ObjectLayout.Page });
+	setTabTitleText(text: string, routeParam?: { action: string; id: string }) {
+		const spaceview = U.Space.getSpaceview();
+		const action = routeParam?.action || '';
+
+		const layouts = {
+			navigation: I.ObjectLayout.Navigation,
+			graph: I.ObjectLayout.Graph,
+			archive: I.ObjectLayout.Archive,
+			settings: I.ObjectLayout.Settings,
+		};
+
+		const layout = layouts[action] || I.ObjectLayout.Page;
+		const icon = layouts[action] ? U.Object.defaultIcon(layout, '', 100) : '';
+
+		Renderer.send('updateTab', S.Common.tabId, {
+			title: text,
+			icon,
+			spaceIcon: U.Graph.imageSrc(spaceview) || U.Object.defaultIcon(spaceview?.layout, spaceview?.type, 100),
+			spaceId: spaceview.targetSpaceId || '',
+			layout,
+			routeParam,
+		});
 	};
 
 	/**
@@ -871,6 +1153,16 @@ class UtilData {
 		]);
 	};
 
+	getGraphData (message: any): { nodes: any[]; edges: any[] } {
+		const nodes = (message.nodes || []).map(it => S.Detail.mapper(it)).filter(it => it.type);
+		const nodeIds = new Set(nodes.map(it => it.id));
+
+		return {
+			nodes,
+			edges: (message.edges || []).filter(it => nodeIds.has(it.source) && nodeIds.has(it.target)),
+		};
+	};
+
 	/**
 	 * Moves a list of block IDs to a new page of a given type.
 	 * @param {string} rootId - The root object ID.
@@ -891,47 +1183,30 @@ class UtilData {
 		});
 	};
 
-	getMembershipData() {
-		this.getMembershipProducts(() => this.getMembershipStatus());
+	/**
+	 * Loads membership status and products in parallel, skipping the middleware cache.
+	 * Every path settles, see Lib/membership.
+	 * @param {string} [reason] - What triggered the load (logged).
+	 * @param {() => void} [callBack] - Called once both resources have settled.
+	 */
+	getMembershipData(reason?: string, callBack?: () => void) {
+		membership.load(reason || 'load', callBack);
 	};
 
 	/**
 	 * Gets the membership status for the current account.
-	 * @param {boolean} [noCache] - Whether to skip cache (default: false).
-	 * @param {(membership: I.Membership) => void} [callBack] - Optional callback with the membership object.
+	 * @param {() => void} [callBack] - Called once the request has settled (on every path).
 	 */
 	getMembershipStatus(callBack?: () => void) {
-		if (!this.isAnytypeNetwork() || !S.Common.isOnline) {
-			return;
-		};
-
-		C.MembershipV2GetStatus(true, (message: any) => {
-			if (!message.error.code) {
-				S.Membership.dataSet(message.data);
-				analytics.setProduct();
-			};
-
-			callBack?.();
-		});
+		membership.fetch(I.MembershipResource.Status, 'status', callBack);
 	};
 
 	/**
-	 * Gets the available membership tiers.
-	 * @param {boolean} noCache - Whether to skip cache.
-	 * @param {() => void} [callBack] - Optional callback after fetching tiers.
+	 * Gets the available membership products.
+	 * @param {() => void} [callBack] - Called once the request has settled (on every path).
 	 */
 	getMembershipProducts(callBack?: () => void) {
-		if (!S.Common.isOnline || !this.isAnytypeNetwork()) {
-			return;
-		};
-
-		C.MembershipV2GetProducts(true, (message) => {
-			if (!message.error.code) {
-				S.Membership.productsSet(message.products);
-			};
-
-			callBack?.();
-		});
+		membership.fetch(I.MembershipResource.Products, 'products', callBack);
 	};
 
 	/**
@@ -967,7 +1242,7 @@ class UtilData {
 		onError = onError || (() => { });
 
 		const { networkConfig } = S.Auth;
-		const { mode, path } = networkConfig;
+		const { mode, path, preferYamux } = networkConfig;
 		const { dataPath } = S.Common;
 
 		let phrase = '';
@@ -989,7 +1264,7 @@ class UtilData {
 						return;
 					};
 
-					C.AccountCreate('', '', dataPath, U.Common.rand(1, J.Constant.count.icon), mode, path, (message) => {
+					C.AccountCreate('', '', dataPath, U.Common.rand(1, J.Constant.count.icon), mode, path, preferYamux, (message) => {
 						if (message.error.code) {
 							onError(message.error.description);
 							return;
@@ -997,11 +1272,14 @@ class UtilData {
 
 						S.Auth.accountSet(message.account);
 						S.Common.configSet(message.account.config, false);
+						S.Common.gridTitleClickSet(true);
+						S.Common.fullscreenObjectSet(true);
 						U.Subscription.createGlobal();
 
 						this.onInfo(message.account.info);
 
 						Renderer.send('keytarSet', message.account.id, phrase);
+						Renderer.send('closeOtherWindows');
 						C.ObjectImportUseCase(S.Common.space, I.Usecase.GetStarted, (message: any) => {
 							if (message.startingId) {
 								S.Auth.startingId.set(S.Common.space, message.startingId);
@@ -1011,7 +1289,7 @@ class UtilData {
 						});
 
 						analytics.event('CreateAccount', { middleTime: message.middleTime });
-						analytics.event('CreateSpace', { middleTime: message.middleTime, usecase: I.Usecase.GetStarted, uxType: I.SpaceUxType.Data });
+						analytics.event('CreateSpace', { middleTime: message.middleTime, usecase: I.Usecase.GetStarted, spaceType: I.SpaceType.Data });
 					});
 				});
 			});
@@ -1150,7 +1428,7 @@ class UtilData {
 	 * @param {I.Block} block - The block.
 	 */
 	setRtl(rootId: string, block: I.Block, value: boolean, callBack?: (message: any) => void) {
-		if (!block) {
+		if (!block || virtualBlock.isVirtualId(block.id)) {
 			callBack?.({});
 			return;
 		};
@@ -1237,15 +1515,16 @@ class UtilData {
 	};
 
 	isFreeMember(): boolean {
-		return this.isAnytypeNetwork() && S.Membership.data?.getTopProduct()?.isIntro;
+		// An unknown status is not the free tier
+		return this.isAnytypeNetwork() && S.Membership.isStatusKnown && !!S.Membership.data?.getTopProduct()?.isIntro;
 	};
 
 	checkIsArchived(id: string): boolean {
-		return S.Record.getRecordIds(J.Constant.subId.archived, '').includes(id);
+		return S.Record.getRecordIds(U.Subscription.spaceSubId(J.Constant.subId.archived), '').includes(id);
 	};
 
 	checkIsDeleted(id: string): boolean {
-		return S.Record.getRecordIds(J.Constant.subId.deleted, '').includes(id);
+		return S.Record.getRecordIds(U.Subscription.spaceSubId(J.Constant.subId.deleted), '').includes(id);
 	};
 
 	checkPageClose(isPopup: boolean, rootId: string): boolean {
@@ -1253,22 +1532,116 @@ class UtilData {
 	};
 
 	getWidgetTypes(): any[] {
+		const allowedTypes = [
+			J.Constant.typeKey.page,
+			J.Constant.typeKey.task,
+			J.Constant.typeKey.collection,
+		];
+
 		return S.Record.checkHiddenObjects(S.Record.getTypes()).filter(it => {
 			return (
 				!U.Object.isInSystemLayouts(it.recommendedLayout) &&
 				!U.Object.isDateLayout(it.recommendedLayout) &&
 				!U.Object.isParticipantLayout(it.recommendedLayout) &&
 				(it.uniqueKey != J.Constant.typeKey.template) &&
-				(S.Record.getRecordIds(U.Subscription.typeCheckSubId(it.uniqueKey), '').length > 0)
+				(
+					allowedTypes.includes(it.uniqueKey) || 
+					(S.Record.getRecordIds(U.Subscription.typeCheckSubId(it.uniqueKey), '').length > 0)
+				)
 			);
 		});
 	};
 
 	getWidgetChats(): any[] {
-		return S.Record.getRecords(J.Constant.subId.chat).filter(it => {
-			const counters = S.Chat.getChatCounters(S.Common.space, it.id);
-			return (counters.messageCounter > 0) || (counters.mentionCounter > 0);
+		const spaceview = U.Space.getSpaceview();
+		const space = S.Common.space;
+
+		const chats = S.Record.getRecords(U.Subscription.spaceSubId(J.Constant.subId.chat)).filter(it => {
+			const counters = S.Chat.getChatCounters(space, it.id);
+			const mode = U.Object.getChatNotificationMode(spaceview, it.id);
+
+			if (mode == I.NotificationMode.Nothing) {
+				return (counters.mentionCounter > 0) || (counters.reactionCounter > 0);
+			};
+
+			return (counters.messageCounter > 0) || (counters.mentionCounter > 0) || (counters.reactionCounter > 0);
 		});
+
+		const parents = S.Record.getRecords(U.Subscription.spaceSubId(J.Constant.subId.discussion)).filter(it => {
+			return it.discussionId && U.Object.discussionHasUnread(space, it.discussionId);
+		});
+
+		return chats.concat(parents).sort((a, b) => {
+			const aDate = Number(a.lastMessageDate) || 0;
+			const bDate = Number(b.lastMessageDate) || 0;
+			return bDate - aDate;
+		});
+	};
+
+	getWidgetObjects (rootId: string, withHome: boolean): any[] {
+		let items = [];
+
+		const childrenIds = S.Block.getChildrenIds(rootId, rootId);
+
+		childrenIds.forEach(widgetId => {
+			const widgetBlock = S.Block.getLeaf(rootId, widgetId);
+			if (!widgetBlock || !widgetBlock.isWidget()) {
+				return;
+			};
+
+			const innerIds = S.Block.getChildrenIds(rootId, widgetBlock.id);
+			if (!innerIds.length) {
+				return;
+			};
+
+			const inner = S.Block.getLeaf(rootId, innerIds[0]);
+			const targetId = inner?.getTargetObjectId();
+			if (!targetId) {
+				return;
+			};
+
+			const object = S.Detail.get(rootId, targetId);
+			if (!object || object._empty_ || object.isArchived || object.isDeleted) {
+				return;
+			};
+
+			items.push(object);
+		});
+
+		if (withHome) {
+			const home = U.Space.getDashboard();
+
+			if (home && !U.Space.isSystemDashboard(home.id)) {
+				items = items.filter(it => it.id != home.id);
+				items.unshift({ 
+					...home, 
+					iconParam: { name: 'settings/home', color: 'red' },
+					_isDisabled: true,
+				});
+			};
+		};
+
+		return items;
+	};
+
+	getTypeNames (typeIds: string[], limit: number): string {
+		const types = typeIds.map(id => S.Record.getTypeById(id)).filter(it => it);
+
+		if (!types.length) {
+			return '';
+		};
+
+		const names = types.map(it => it.name);
+		const l = names.length;
+
+		if (l > limit) {
+			const more = l - limit;
+
+			names.splice(limit, more);
+			names.push(`+${more}`);
+		};
+
+		return U.String.sprintf(translate('commonObjectTypeList'), U.Common.plural(l, translate('pluralObjectType')), names.join(', '));
 	};
 
 	updateTabsDimmer(popupList?: I.Popup[], menuList?: I.Menu[]) {
@@ -1276,6 +1649,117 @@ class UtilData {
 		const menus = (menuList || S.Menu.list).some(it => it.param.visibleDimmer);
 
 		Renderer.send('setTabsDimmer', popups || menus);
+	};
+
+	treeFromRecords (ids: string[], getParent: (id: string) => string): TreeNode[] {
+		const idSet = new Set(ids);
+		const childrenMap = new Map<string, string[]>();
+
+		for (const id of ids) {
+			const parent = getParent(id);
+			if (parent && idSet.has(parent)) {
+				if (!childrenMap.has(parent)) {
+					childrenMap.set(parent, []);
+				};
+				childrenMap.get(parent).push(id);
+			};
+		};
+
+		const buildNode = (id: string): TreeNode => {
+			const children = (childrenMap.get(id) || []).map(buildNode);
+			return { id, children };
+		};
+
+		return ids
+			.filter(id => {
+				const parent = getParent(id);
+				return !parent || !idSet.has(parent);
+			})
+			.map(buildNode);
+	};
+
+	flattenIds (node: TreeNode): string[] {
+		return [ node.id, ...node.children.flatMap(c => this.flattenIds(c)) ];
+	};
+
+	/**
+	 * Returns whether the import type is eligible for AI structure enrichment (served by the v2 import engine).
+	 */
+	canImportAi (type: I.ImportType): boolean {
+		return [ I.ImportType.Notion, I.ImportType.Markdown, I.ImportType.Obsidian ].includes(type);
+	};
+
+	/**
+	 * Whether this build embeds the "Provided by Anytype" AI proxy (endpoint and model injected at build time).
+	 * The typeof guard covers environments without the build-time defines (unit tests).
+	 */
+	isImportAiAnytypeAvailable (): boolean {
+		return ('undefined' != typeof IMPORT_AI_ANYTYPE_ENDPOINT) && Boolean(IMPORT_AI_ANYTYPE_ENDPOINT && IMPORT_AI_ANYTYPE_MODEL);
+	};
+
+	/**
+	 * Returns persisted AI import settings with defaults applied.
+	 */
+	getImportAiSettings (): I.ImportAiSettings {
+		return aiProvider.applyDefaults(Storage.get('importAi'), this.isImportAiAnytypeAvailable());
+	};
+
+	setImportAiSettings (settings: Partial<I.ImportAiSettings>): void {
+		Storage.set('importAi', Object.assign(this.getImportAiSettings(), settings));
+	};
+
+	/**
+	 * Builds the wire-format aiParams for ObjectImport, or null when the feature is off
+	 * or the config is incomplete. Never returns a half-filled config: a present-but-broken
+	 * config produces a visible llmPlanFailed warning middleware-side.
+	 */
+	getImportAiParams (): any {
+		const settings = this.getImportAiSettings();
+
+		if (!settings.enabled) {
+			return null;
+		};
+
+		if (settings.providerId == 'anytype') {
+			if (!this.isImportAiAnytypeAvailable()) {
+				return null;
+			};
+
+			return {
+				config: {
+					provider: I.AiProvider.OpenAi,
+					endpoint: IMPORT_AI_ANYTYPE_ENDPOINT,
+					model: IMPORT_AI_ANYTYPE_MODEL,
+					// OPENAI provider requires a non-empty token middleware-side; the proxy may not check it
+					token: IMPORT_AI_ANYTYPE_TOKEN || 'anytype',
+					temperature: 0,
+				},
+				includeContentSamples: settings.includeContentSamples,
+			};
+		};
+
+		const config = aiProvider.resolveConfig(settings);
+
+		if (!config) {
+			return null;
+		};
+
+		return {
+			config,
+			includeContentSamples: settings.includeContentSamples,
+		};
+	};
+
+	/**
+	 * Analytics dimensions for the AI import feature; no endpoint/model values (potentially identifying).
+	 */
+	getImportAiAnalytics (type: I.ImportType): { aiEnabled: boolean; aiProvider: string } {
+		const enabled = this.canImportAi(type) && !!this.getImportAiParams();
+
+		return {
+			aiEnabled: enabled,
+			aiProvider: enabled ? (this.getImportAiSettings().providerId == 'anytype' ? 'anytype' : 'byok') : '',
+		};
 	};
 
 };

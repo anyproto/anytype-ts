@@ -1,9 +1,8 @@
 import React, { forwardRef, useEffect, useRef, useState } from 'react';
-import { observer } from 'mobx-react';
 import { Icon, Editable } from 'Component';
-import { I, C, S, U, J, keyboard, analytics, translate, Dataview } from 'Lib';
+import * as I from 'Interface';
 
-const BlockDataviewHead = observer(forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
+const BlockDataviewHead = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 
 	const { 
 		rootId, block, readonly, className, isCollection, getTarget, onSourceSelect, onSourceTypeSelect, loadData,
@@ -53,9 +52,9 @@ const BlockDataviewHead = observer(forwardRef<I.ViewRef, I.ViewComponent>((props
 		};
 
 		const options: any[] = [
-			canEdit ? { id: 'editTitle', icon: 'editText', name: translate('blockDataviewHeadMenuEdit') } : null,
-			canSource ? { id: 'sourceChange', icon: 'source', name: U.String.sprintf(translate('blockDataviewHeadMenuChange'), sourceName), arrow: true } : null,
-			{ id: 'sourceOpen', icon: 'expand', name: U.String.sprintf(translate('blockDataviewHeadMenuOpen'), sourceName) },
+			canEdit ? { id: 'editTitle', iconParam: { name: 'menu/action/rename' }, name: translate('blockDataviewHeadMenuEdit') } : null,
+			canSource ? { id: 'sourceChange', iconParam: { name: 'menu/action/source' }, name: U.String.sprintf(translate('blockDataviewHeadMenuChange'), sourceName), arrow: true } : null,
+			{ id: 'sourceOpen', iconParam: { name: 'common/expand' }, name: U.String.sprintf(translate('blockDataviewHeadMenuOpen'), sourceName) },
 		].filter(it => it);
 
 		S.Menu.open('select', {
@@ -100,7 +99,7 @@ const BlockDataviewHead = observer(forwardRef<I.ViewRef, I.ViewComponent>((props
 		let menuId = '';
 		let menuParam: any = {
 			menuKey: item.id,
-			element: `#${menuContext.current.getId()} #item-${item.id}`,
+			element: `#${menuContext.current.getId()} #item-${U.Common.esc(item.id)}`,
 			offsetX: menuContext.current.getSize().width,
 			vertical: I.MenuDirection.Center,
 			classNameWrap: 'fromBlock',
@@ -117,7 +116,8 @@ const BlockDataviewHead = observer(forwardRef<I.ViewRef, I.ViewComponent>((props
 			addParam.nameWithFilter = translate('blockDataviewCreateNewCollectionWithName');
 
 			addParam.onClick = (details: any) => {
-				C.ObjectCreate(details, [], '', J.Constant.typeKey.collection, S.Common.space, (message: any) => { 
+				details = Object.assign(details, { createdInContext: rootId });
+				C.ObjectCreate(details, [], '', J.Constant.typeKey.collection, S.Common.space, (message: any) => {
 					C.BlockDataviewCreateFromExistingObject(rootId, block.id, message.objectId, (message: any) => onCreate(message, true));
 				});
 			};
@@ -133,7 +133,7 @@ const BlockDataviewHead = observer(forwardRef<I.ViewRef, I.ViewComponent>((props
 			addParam.onClick = (details: any) => {
 				C.ObjectCreateSet([], details, '', S.Common.space, (message: any) => {
 					C.BlockDataviewCreateFromExistingObject(rootId, block.id, message.objectId, (message: any) => {
-						$(nodeRef.current).find('#head-source-select').trigger('click');
+						U.Dom.select('#head-source-select', nodeRef.current)?.click();
 						onCreate(message, true);
 					});
 				});
@@ -195,7 +195,7 @@ const BlockDataviewHead = observer(forwardRef<I.ViewRef, I.ViewComponent>((props
 	};
 
 	const onSource = () => {
-		onSourceTypeSelect(`#block-${block.id} #head-source-select`);
+		onSourceTypeSelect(`#block-${U.Common.esc(block.id)} #head-source-select`);
 	};
 
 	const onBlur = () => {
@@ -247,7 +247,7 @@ const BlockDataviewHead = observer(forwardRef<I.ViewRef, I.ViewComponent>((props
 	};
 
 	const checkInput = (isEmpty: boolean) => {
-		$(editableRef.current?.getNode()).toggleClass('isEmpty', isEmpty);
+		U.Dom.toggleClass(editableRef.current?.getNode(), 'isEmpty', isEmpty);
 	};
 
 	const save = () => {
@@ -290,7 +290,7 @@ const BlockDataviewHead = observer(forwardRef<I.ViewRef, I.ViewComponent>((props
 
 	let icon = null;
 	if (targetObjectId && !isCollection) {
-		icon = <Icon id="head-source-select" className="source withBackground" onClick={onSource} />;
+		icon = <Icon id="head-source-select" name="control/dataview/source" className="source" withBackground={true} onClick={onSource} />;
 	} else {
 		icon = <div id="head-source-select" />;
 	};
@@ -316,6 +316,6 @@ const BlockDataviewHead = observer(forwardRef<I.ViewRef, I.ViewComponent>((props
 		</div>
 	);
 
-}));
+});
 
 export default BlockDataviewHead;

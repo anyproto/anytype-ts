@@ -1,19 +1,20 @@
 import React, { forwardRef, useRef, useEffect, MouseEvent } from 'react';
-import $ from 'jquery';
+
 import raf from 'raf';
 import { motion, AnimatePresence } from 'motion/react';
-import { observer } from 'mobx-react';
 import { Icon, ObjectName, DropTarget, IconObject, ChatCounter } from 'Component';
-import { C, I, S, U, J, translate, Storage, analytics, Dataview, keyboard, Relation, scrollOnMove } from 'Lib';
 
 import WidgetSpace from './space';
 import WidgetObject from './object';
 import WidgetView from './view';
 import WidgetTree from './tree';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
 
 interface Props extends I.WidgetComponent {
 	name?: string;
 	icon?: string;
+	homeId?: string;
 	disableContextMenu?: boolean;
 	className?: string;
 	onDragStart?: (e: MouseEvent, block: I.Block) => void;
@@ -21,18 +22,19 @@ interface Props extends I.WidgetComponent {
 	onDrag?: (e: MouseEvent, block: I.Block) => void;
 };
 
-const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
+const WidgetIndex = forwardRef<{}, Props>((props, ref) => {
 
 	const nodeRef = useRef(null);
 	const childRef = useRef(null);
 	const subId = useRef('');
 	const { block, isPreview, className, canEdit, getObject, onDragStart, onDragOver, onDrag, setPreview, index } = props;
 	const { widgets } = S.Block;
+	const blockRootId = props.rootId || widgets;
 	const timeoutOpen = useRef(0);
 
 	const getChild = (): I.Block => {
-		const childrenIds = S.Block.getChildrenIds(widgets, block.id);
-		const child = childrenIds.length ? S.Block.getLeaf(widgets, childrenIds[0]) : null;
+		const childrenIds = S.Block.getChildrenIds(blockRootId, block.id);
+		const child = childrenIds.length ? S.Block.getLeaf(blockRootId, childrenIds[0]) : null;
 		return child;
 	};
 
@@ -41,6 +43,15 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 	const object = getObject(targetId);
 	const isSystemTarget = U.Menu.isSystemWidget(targetId);
 	const isChat = U.Object.isChatLayout(object?.layout);
+	/*
+	 * homeId is resolved once by the sidebar and passed down. Reading the spaceview here
+	 * instead would make every widget observe the whole spaceview record, so any detail
+	 * write on it (sync status, order, push settings) would re-render the entire list —
+	 * defeating the stable-block/stable-getObject memo caching the sidebar sets up.
+	 */
+	const isHome = !props.rootId && !!props.homeId && (props.homeId == targetId);
+	const hasDiscussion = !isChat && !!object?.discussionId;
+	const counterTargetId = isChat ? object?.id : (hasDiscussion ? object?.discussionId : '');
 	const hasUnreadSection = S.Common.checkWidgetSection(I.WidgetSection.Unread);
 
 	const getContentParam = (): { layout: I.WidgetLayout, limit: number, viewId: string } => {
@@ -92,19 +103,24 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 	const childKey = `widget-${child?.id}-${layout}`;
 	const canDrop = object && !isSystemTarget && S.Block.isAllowed(object.restrictions, [ I.RestrictionObject.Block ]);
 
-	const unbind = () => {
-		const events = [ 'updateWidgetData', 'updateWidgetViews' ];
+	const updateDataHandler = useRef<() => void>(() => childRef.current?.updateData?.());
+	const updateViewsHandler = useRef<() => void>(() => childRef.current?.updateViews?.());
 
-		$(window).off(events.map(it => `${it}.${block.id}`).join(' '));
+	const unbind = () => {
+		U.Dom.removeEvent(window, 'updateWidgetData', updateDataHandler.current);
+		U.Dom.removeEvent(window, 'updateWidgetViews', updateViewsHandler.current);
 	};
 
 	const rebind = () => {
-		const win = $(window);
-
 		unbind();
 
-		win.on(`updateWidgetData.${block.id}`, () => childRef.current?.updateData?.());
-		win.on(`updateWidgetViews.${block.id}`, () => childRef.current?.updateViews?.());
+		updateDataHandler.current = () => childRef.current?.updateData?.();
+		updateViewsHandler.current = () => childRef.current?.updateViews?.();
+
+		U.Dom.addEvents(window, [
+			['updateWidgetData', updateDataHandler.current],
+			['updateWidgetViews', updateViewsHandler.current],
+		]);
 	};
 
 	const onCreateClick = (e: MouseEvent): void => {
@@ -121,7 +137,7 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			return;
 		};
 
-		const node = $(nodeRef.current);
+		const node = nodeRef.current;
 		const route = param.route || analytics.route.widget;
 
 		let details: any = Object.assign({}, param.details || {});
@@ -170,6 +186,13 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			};
 		};
 
+		// A system widget (e.g. favorites) is not an object, so it can't be a context or hold a link
+		const isTreeTarget = (layout == I.WidgetLayout.Tree) && !isSystemTarget;
+
+		if (isTreeTarget && !U.Object.isSetLayout(object.layout)) {
+			details.createdInContext = object.id;
+		};
+
 		if (!typeKey) {
 			return;
 		};
@@ -190,7 +213,7 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			U.Object.openEvent(e, newObject);
 			analytics.createObject(newObject.type, newObject.layout, route, 0);
 
-			if (layout == I.WidgetLayout.Tree) {
+			if (isTreeTarget) {
 				C.BlockCreate(object.id, '', I.BlockPosition.Bottom, U.Data.getLinkBlockParam(newObject.id, newObject.layout, true), (message: any) => {
 					if (!message.error.code) {
 						analytics.event('CreateLink');
@@ -199,11 +222,23 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			};
 		};
 
+		if (U.Object.getFileLayouts().includes(type.recommendedLayout)) {
+			U.Menu.onFileUploadPopup(type.recommendedLayout, isCollection ? object.id : '', details, (objectIds) => {
+				if (objectIds?.length) {
+					const object = S.Detail.get(S.Common.space, objectIds[0]);
+					if (object) {
+						cb(object);
+					};
+				};
+			}, analytics.route.uploadTypeWidget);
+			return;
+		};
+
 		if (U.Object.isBookmarkLayout(type.recommendedLayout) || U.Object.isChatLayout(type.recommendedLayout)) {
 			const menuParam = {
-				element: `#widget-${block.id} ${param.element}`,
-				onOpen: () => node.addClass('active'),
-				onClose: () => node.removeClass('active'),
+				element: `#widget-${U.Common.esc(block.id)} ${param.element}`,
+				onOpen: () => U.Dom.addClass(node, 'active'),
+				onClose: () => U.Dom.removeClass(node, 'active'),
 				className: 'fixed',
 				classNameWrap: 'fromSidebar',
 				offsetY: 4,
@@ -212,10 +247,10 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 
 			if (U.Object.isBookmarkLayout(type.recommendedLayout)) {
 				U.Menu.onBookmarkMenu(menuParam, cb);
-			} else 
+			} else
 			if (U.Object.isChatLayout(type.recommendedLayout)) {
 				U.Menu.onChatMenu(menuParam, route, cb);
-			}; 
+			};
 			return;
 		};
 
@@ -243,23 +278,24 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			return;
 		};
 
-		const node = $(nodeRef.current);
+		const node = nodeRef.current;
 		const { x, y } = keyboard.mouse.page;
-		
+
 		S.Menu.open('widget', {
-			element: `#widget-${block.id} .iconWrap.more`,
+			element: `#widget-${U.Common.esc(block.id)} .iconWrap.more`,
 			rect: { width: 0, height: 0, x, y: y + 14 },
 			subIds: J.Menu.widget,
 			className: 'fixed',
 			classNameWrap: 'fromSidebar',
 			horizontal: I.MenuDirection.Center,
-			onOpen: () => node.addClass('active'),
-			onClose: () => node.removeClass('active'),
+			onOpen: () => U.Dom.addClass(node, 'active'),
+			onClose: () => U.Dom.removeClass(node, 'active'),
 			data: {
 				...param,
 				target: object,
 				blockId: block.id,
 				isPreview,
+				rootId: props.rootId,
 			},
 		});
 	};
@@ -273,16 +309,22 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			return;
 		};
 
-		const node = $(nodeRef.current);
-		const innerWrap = node.find('#innerWrap');
-		const icon = node.find('.icon.collapse');
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
+
+		const innerWrap = U.Dom.select('#innerWrap', node);
+		const icon = U.Dom.select('.icon.collapse', node);
 		const isOpen = getIsOpen();
 
 		if (!isPreview) {
-			node.toggleClass('isClosed', !isOpen);
-			icon.toggleClass('isClosed', !isOpen);
+			U.Dom.toggleClass(node, 'isClosed', !isOpen);
+			U.Dom.toggleClass(icon, 'isClosed', !isOpen);
 
-			isOpen ? innerWrap.show() : innerWrap.hide();
+			if (innerWrap) {
+				U.Dom.css(innerWrap, { display: isOpen ? '' : 'none' });
+			};
 		};
 	};
 
@@ -297,51 +339,83 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 	};
 
 	const open = () => {
-		const node = $(nodeRef.current);
-		const icon = node.find('.icon.collapse');
-		const innerWrap = node.find('#innerWrap').show().css({ height: '', opacity: 0 });
-		const wrapper = node.find('#wrapper').css({ height: 'auto' });
-		const height = wrapper.outerHeight();
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
+
+		const icon = U.Dom.select('.icon.collapse', node);
+		const innerWrap = U.Dom.select('#innerWrap', node);
+		const wrapper = U.Dom.select('#wrapper', node);
 		const minHeight = getMinHeight();
 
-		node.addClass('isClosed');
-		icon.removeClass('isClosed');
-		wrapper.css({ height: minHeight });
+		if (innerWrap) {
+			U.Dom.css(innerWrap, { display: 'block', height: '', opacity: '0' });
+		};
+
+		if (wrapper) {
+			U.Dom.css(wrapper, { height: 'auto' });
+		};
+
+		const height = wrapper?.offsetHeight ?? 0;
+
+		U.Dom.addClass(node, 'isClosed');
+		U.Dom.removeClass(icon, 'isClosed');
+
+		if (wrapper) {
+			U.Dom.css(wrapper, { height: `${minHeight}px` });
+		};
 
 		if (childRef.current?.onOpen) {
 			childRef.current?.onOpen();
 		};
 
-		raf(() => { 
-			wrapper.css({ height }); 
-			innerWrap.css({ opacity: 1 });
+		raf(() => {
+			if (wrapper) {
+				U.Dom.css(wrapper, { height: `${height}px` });
+			};
+			if (innerWrap) {
+				U.Dom.css(innerWrap, { opacity: '1' });
+			};
 		});
 
 		window.clearTimeout(timeoutOpen.current);
-		timeoutOpen.current = window.setTimeout(() => { 
+		timeoutOpen.current = window.setTimeout(() => {
 			const isOpen = getIsOpen();
 
 			if (isOpen) {
-				node.removeClass('isClosed');
-				wrapper.css({ height: 'auto' });
+				U.Dom.removeClass(node, 'isClosed');
+				if (wrapper) {
+					U.Dom.css(wrapper, { height: 'auto' });
+				};
 			};
 		}, J.Constant.delay.widget);
 	};
 
 	const close = () => {
-		const node = $(nodeRef.current);
-		const icon = node.find('.icon.collapse');
-		const innerWrap = node.find('#innerWrap');
-		const wrapper = node.find('#wrapper');
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
+
+		const icon = U.Dom.select('.icon.collapse', node);
+		const innerWrap = U.Dom.select('#innerWrap', node);
+		const wrapper = U.Dom.select('#wrapper', node);
 		const minHeight = getMinHeight();
 
-		wrapper.css({ height: wrapper.outerHeight() });
-		icon.addClass('isClosed');
-		innerWrap.css({ opacity: 0 });
+		if (wrapper) {
+			U.Dom.css(wrapper, { height: `${wrapper.offsetHeight}px` });
+		};
+		U.Dom.addClass(icon, 'isClosed');
+		if (innerWrap) {
+			U.Dom.css(innerWrap, { opacity: '0' });
+		};
 
-		raf(() => { 
-			node.addClass('isClosed'); 
-			wrapper.css({ height: minHeight });
+		raf(() => {
+			U.Dom.addClass(node, 'isClosed');
+			if (wrapper) {
+				U.Dom.css(wrapper, { height: `${minHeight}px` });
+			};
 		});
 
 		window.clearTimeout(timeoutOpen.current);
@@ -349,8 +423,12 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			const isOpen = getIsOpen();
 
 			if (!isOpen) {
-				wrapper.css({ height: '' });
-				innerWrap.hide();
+				if (wrapper) {
+					U.Dom.css(wrapper, { height: '' });
+				};
+				if (innerWrap) {
+					U.Dom.css(innerWrap, { display: 'none' });
+				};
 			};
 		}, J.Constant.delay.widget);
 	};
@@ -398,13 +476,13 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			};
 
 			case J.Constant.widgetId.recentEdit: {
-				filters.push({ relationKey: 'lastModifiedDate', condition: I.FilterCondition.Greater, value: space.createdDate + 3 });
+				filters.push({ relationKey: 'lastModifiedDate', condition: I.FilterCondition.Greater, value: space.createdDate + 10, includeTime: true });
 				keys.push('lastModifiedDate');
 				break;
 			};
 
 			case J.Constant.widgetId.recentOpen: {
-				filters.push({ relationKey: 'lastOpenedDate', condition: I.FilterCondition.Greater, value: 0 });
+				filters.push({ relationKey: 'lastOpenedDate', condition: I.FilterCondition.Greater, value: 0, includeTime: true });
 				sorts.push({ relationKey: 'lastOpenedDate', type: I.SortType.Desc });
 				keys.push('lastOpenedDate');
 				break;
@@ -431,7 +509,7 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 	};
 
 	const onSetPreview = () => {
-		if (!child) {
+		if (!child || !setPreview) {
 			return;
 		};
 
@@ -475,7 +553,7 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			const rootId = getRootId();
 			const typeId = Dataview.getTypeId(rootId, J.Constant.blockId.dataview, object.id);
 			const type = S.Record.getTypeById(typeId);
-			const layouts = U.Object.getFileLayouts().concat(I.ObjectLayout.Participant);
+			const layouts = [ I.ObjectLayout.Participant ];
 			const setOf = Relation.getArrayValue(object.setOf);
 			const isCollection = U.Object.isCollectionLayout(object.layout);
 
@@ -523,10 +601,14 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			return;
 		};
 
-		const node = $(nodeRef.current);
-		const innerWrap = node.find('#innerWrap');
-		const button = innerWrap.find('#button-show-all');
-		
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
+
+		const innerWrap = U.Dom.select('#innerWrap', node);
+		const button = innerWrap ? U.Dom.select('#button-show-all', innerWrap) : null;
+
 		let total = 0;
 		let show = false;
 
@@ -535,8 +617,8 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 				return;
 			};
 
-			const object = S.Detail.get(S.Block.widgets, targetId);
-			const total = Relation.getArrayValue(object.links).length;
+			const treeObject = getObject(targetId);
+			const total = Relation.getArrayValue(treeObject?.links).length;
 
 			show = !isPreview && (total > limit);
 		} else {
@@ -545,8 +627,9 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			const isAllowedView = [ I.ViewType.Board, I.ViewType.List, I.ViewType.Grid, I.ViewType.Gallery ].includes(viewType);
 
 			if (isAllowedView) {
-				if (view && view.isBoard()) {
-					total = Dataview.getGroups(rootId, J.Constant.blockId.dataview, viewId, false).length;
+				// Only the View layout draws a board as groups: Compact and List draw its objects
+				if (view && view.isBoard() && (layout == I.WidgetLayout.View)) {
+					total = Dataview.getVisibleGroups(rootId, J.Constant.blockId.dataview, viewId).length;
 				} else {
 					total = S.Record.getMeta(subId, '').total;
 				};
@@ -555,44 +638,20 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 			show = !isPreview && (total > limit) && isAllowedView;
 		};
 
-		button.css({ display: show ? 'flex' : 'none' });
+		if (button) {
+			U.Dom.css(button, { display: show ? 'flex' : 'none' });
+		};
 	};
 
 	const onContext = (param: any) => {
-		const { node, element, withElement, subId, objectId, data } = param;
-
-		const menuParam: any = {
-			className: 'fixed',
-			classNameWrap: 'fromSidebar',
-			onOpen: () => node.addClass('active'),
-			onClose: () => node.removeClass('active'),
-			data: {
-				route: analytics.route.widget,
-				objectIds: [ objectId ],
-				subId,
-				allowedNewTab: true,
-			},
-		};
-
-		menuParam.data = Object.assign(menuParam.data, data || {});
-
-		if (withElement) {
-			menuParam.element = element;
-			menuParam.vertical = I.MenuDirection.Center;
-			menuParam.offsetX = 32;
-		} else {
-			const { x, y } = keyboard.mouse.page;
-			menuParam.rect = { width: 0, height: 0, x: x + 4, y };
-		};
-
-		S.Menu.open('objectContext', menuParam);
+		U.Menu.widgetObjectContext(param);
 	};
 
 	const onClickHandler = (e: MouseEvent) => {
 		e.preventDefault();
 		e.stopPropagation();
-
-		if (e.button) {
+		
+		if (U.Common.checkAuxButton(e)) {
 			return;
 		};
 
@@ -648,7 +707,7 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 	let content = null;
 	let targetTop = null;
 	let targetBot = null;
-	let isDraggable = canWrite;
+	let isDraggable = canWrite && !props.rootId;
 	let collapse = null;
 	let icon = null;
 
@@ -656,12 +715,12 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 		isDraggable = false;
 	} else {
 		if (canCreate) {
-			buttons.push({ id: 'create', icon: 'plus', tooltip: translate('commonCreateNewObject'), onClick: onCreateClick });
+			buttons.push({ id: 'create', iconParam: { name: 'plus/menu' }, tooltip: translate('commonCreateNewObject'), onClick: onCreateClick });
 		};
 
 		collapse = (
 			<div className="iconWrap collapse" onClick={onToggle}>
-				<Icon className="collapse" />
+				<Icon name="widget/collapse" className="collapse" />
 			</div>
 		);
 	};
@@ -671,8 +730,11 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 	};
 
 	if (hasChild) {
+		if (isHome) {
+			icon = <Icon name="settings/home" color="red" className="headerIcon" />;
+		} else
 		if (object?.isSystem) {
-			icon = <Icon className={[ 'headerIcon', object.icon ].join(' ')} />;
+			icon = <Icon name={object.iconName} className={[ 'headerIcon', object.icon ].join(' ')} />;
 		} else {
 			icon = (
 				<IconObject 
@@ -700,13 +762,18 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 							</div>
 						</div>
 						<div className="side right">
-							{isChat && !hasUnreadSection ? <ChatCounter chatId={object.id} /> : ''}
+							{counterTargetId && !hasUnreadSection ? (
+								<ChatCounter
+									chatId={counterTargetId}
+									mode={hasDiscussion ? U.Object.getDiscussionNotificationMode(U.Space.getSpaceview(), object.id) : undefined}
+								/>
+							) : ''}
 
 							{buttons.length ? (
 								<div className="buttons">
 									{buttons.map(item => (
 										<div key={item.id} className={[ 'iconWrap', item.id ].join(' ')} onClick={item.onClick}>
-											<Icon className={item.icon} tooltipParam={{ text: item.tooltip }} />
+											<Icon {...(item.iconParam || {})} className={item.icon} tooltipParam={{ text: item.tooltip }} />
 										</div>
 									))}
 								</div>
@@ -732,28 +799,30 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 				);
 			};
 
-			targetTop = (
-				<DropTarget 
-					{...props} 
-					isTargetTop={true} 
-					rootId={S.Block.widgets} 
-					id={block.id} 
-					dropType={I.DropType.Widget} 
-					canDropMiddle={false} 
-					onClick={onClickHandler}
-				/>
-			);
+			if (!props.rootId) {
+				targetTop = (
+					<DropTarget
+						{...props}
+						isTargetTop={true}
+						rootId={S.Block.widgets}
+						id={block.id}
+						dropType={I.DropType.Widget}
+						canDropMiddle={false}
+						onClick={onClickHandler}
+					/>
+				);
 
-			targetBot = (
-				<DropTarget 
-					{...props} 
-					isTargetBottom={true} 
-					rootId={S.Block.widgets} 
-					id={block.id} 
-					dropType={I.DropType.Widget} 
-					canDropMiddle={false} 
-				/>
-			);
+				targetBot = (
+					<DropTarget
+						{...props}
+						isTargetBottom={true}
+						rootId={S.Block.widgets}
+						id={block.id}
+						dropType={I.DropType.Widget}
+						canDropMiddle={false}
+					/>
+				);
+			};
 		};
 	};
 
@@ -838,6 +907,6 @@ const WidgetIndex = observer(forwardRef<{}, Props>((props, ref) => {
 		</AnimatePresence>	
 	);
 
-}));
+});
 
 export default WidgetIndex;

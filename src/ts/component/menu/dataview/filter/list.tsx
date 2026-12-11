@@ -1,205 +1,433 @@
-import React, { forwardRef, useRef, useImperativeHandle, useEffect, MouseEvent } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
+import React, { forwardRef, useRef, useImperativeHandle, useEffect } from 'react';
 import { AutoSizer, CellMeasurer, InfiniteLoader, List, CellMeasurerCache } from 'react-virtualized';
-import { DndContext, closestCenter, useSensors, useSensor, PointerSensor, KeyboardSensor } from '@dnd-kit/core';
-import { SortableContext, verticalListSortingStrategy, sortableKeyboardCoordinates, arrayMove } from '@dnd-kit/sortable';
-import { restrictToVerticalAxis, restrictToFirstScrollableAncestor } from '@dnd-kit/modifiers';
-import { Icon } from 'Component';
-import { I, C, S, U, J, keyboard, analytics, Relation, translate } from 'Lib';
-import Item from 'Component/menu/item/filter';
+import { MenuItemVertical, Icon, Label } from 'Component';
+import * as I from 'Interface';
 
-const HEIGHT = 48;
+const HEIGHT_ITEM = 28;
+const HEIGHT_FILTER = 32;
+const HEIGHT_DIV = 16;
 const LIMIT = 20;
 
-const MenuFilterList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
+const MenuFilterList = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
-	const { id, param, getId, getSize, setHover, onKeyDown, setActive, position } = props;
-	const { data, className, classNameWrap } = param;
-	const { rootId, blockId, getView, loadData, isInline, getTarget, readonly } = data;
-	const view = getView();
+	const { param, getId, onKeyDown, setActive, position } = props;
+	const { data } = param;
+	const { rootId, blockId, getView, loadData, isInline, getTarget, readonly, closeFilters } = data;
 	const nodeRef = useRef(null);
-	const listRef = useRef(null);
 	const n = useRef(-1);
-	const top = useRef(0);
-	const cache = useRef(new CellMeasurerCache({ fixedWidth: true, defaultHeight: HEIGHT }));
+	const cache = useRef(new CellMeasurerCache({ fixedWidth: true, defaultHeight: HEIGHT_ITEM }));
 	const isReadonly = readonly || !S.Block.checkFlags(rootId, blockId, [ I.RestrictionDataview.View ]);
-	const sensors = useSensors(
-		useSensor(PointerSensor, { activationConstraint: { distance: 10 } }),
-		useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
-	);
+
+	useEffect(() => {
+		rebind();
+
+		return () => {
+			unbind();
+		};
+	}, []);
+
+	useEffect(() => {
+		position();
+		setActive();
+	});
 
 	const rebind = () => {
-		const obj = $(`#${getId()} .content`);
-
-		obj.off('click').on('click', () => S.Menu.closeAll(J.Menu.cell));
-
 		unbind();
-		$(window).on('keydown.menu', e => onKeyDown(e));
+		U.Dom.addEvent(window, 'keydown', onKeyDown);
 		window.setTimeout(() => setActive(), 15);
 	};
-	
+
 	const unbind = () => {
-		$(window).off('keydown.menu');
+		U.Dom.removeEvent(window, 'keydown', onKeyDown);
 	};
 
-	const onAdd = (e: MouseEvent) => {
-		const { data } = param;
-		const { onFilterAdd, onFilterOrSortAdd } = data;
-		const relationOptions = getRelationOptions();
-
-		if (!relationOptions.length) {
-			return;
+	const getFilterItems = () => {
+		const view = getView();
+		if (!view) {
+			return [];
 		};
 
-		if (onFilterOrSortAdd) {
-			onFilterOrSortAdd(getId(), param.component || id, getSize().width);
-			return;
-		};
+		const filters = Dataview.getFilteredFilters(view.filters);
+		
+		return U.Common.objectCopy(filters).map((it: any) => {
+			return {
+				...it,
+				relation: S.Record.getRelationByKey(it.relationKey),
+				isFilter: true,
+			};
+		}).sort((a, b) => {
+			const aAdvanced = Dataview.isAdvancedFilter(a);
+			const bAdvanced = Dataview.isAdvancedFilter(b);
 
-		const obj = $(`#${getId()} .content`);
-		const first = relationOptions[0];
-		const conditions = Relation.filterConditionsByType(first.format);
-		const condition = conditions.length ? conditions[0].id : I.FilterCondition.None;
-		const quickOptions = Relation.filterQuickOptions(first.format, condition);
-		const quickOption = quickOptions.length ? quickOptions[0].id : I.FilterQuickOption.Today;
-		const newItem = { 
-			relationKey: first.id, 
-			condition: condition as I.FilterCondition,
-			value: Relation.formatValue(first, null, false),
-			quickOption,
-		};
+			if (aAdvanced !== bAdvanced) {
+				return aAdvanced ? -1 : 1;
+			};
 
-		onFilterAdd(newItem, () => {
-			obj.animate({ scrollTop: obj.get(0).scrollHeight }, 50);
+			const aActive = Relation.isFilterActive(a);
+			const bActive = Relation.isFilterActive(b);
+
+			if (aActive === bActive) return 0;
+			return aActive ? -1 : 1;
 		});
 	};
 
-	const onRemove = (e: any, item: any) => {
-		const view = getView();
+	const getItems = () => {
+		const filterItems = getFilterItems();
+		const items: any[] = [ ...filterItems ];
 
-		if (!view) {
+		if (!isReadonly) {
+			items.push({ isDiv: true });
+			items.push({ id: 'add', name: translate('menuDataviewFilterNewFilter'), iconParam: { name: 'plus/menu' } });
+
+			if (filterItems.length) {
+				items.push({ id: 'clear', name: translate('commonClear'), iconParam: { name: 'menu/action/remove' } });
+			};
+		};
+
+		return items;
+	};
+
+	const getRowHeight = (item: any) => {
+		if (item.isDiv) return HEIGHT_DIV;
+		if (item.isFilter) return HEIGHT_FILTER;
+		return HEIGHT_ITEM;
+	};
+
+	const getCaption = (item: any): string => {
+		if (Dataview.isAdvancedFilter(item)) {
+			return '';
+		};
+
+		const { relation, condition } = item;
+
+		if (!relation) {
+			return '';
+		};
+
+		const conditionOptions = Relation.filterConditionsByType(relation.format, item.value);
+		const conditionOption: any = conditionOptions.find(it => it.id == condition) || {};
+
+		return conditionOption.name || '';
+	};
+
+	const getName = (item: any): string => {
+		if (Dataview.isAdvancedFilter(item)) {
+			const ruleCount = item.nestedFilters?.length || 1;
+			return U.String.sprintf(translate('commonCountRules'), ruleCount, U.Common.plural(ruleCount, translate('pluralRule')));
+		};
+
+		return item.relation?.name || '';
+	};
+
+	const getValueText = (item: any): string => {
+		const { relation, condition, quickOption, value } = item;
+
+		if (!relation) return '';
+		if ([ I.FilterCondition.None, I.FilterCondition.Empty, I.FilterCondition.NotEmpty ].includes(condition)) {
+			return '';
+		};
+
+		switch (relation.format) {
+			case I.RelationType.Date: {
+				const filterOptions = Relation.filterQuickOptions(relation.format, condition);
+				const filterOption: any = filterOptions.find(it => it.id == quickOption) || {};
+
+				if (quickOption == I.FilterQuickOption.ExactDate) {
+					return value !== null ? U.Date.dateWithFormat(S.Common.dateFormat, value) : '';
+				} else
+				if ([ I.FilterQuickOption.NumberOfDaysAgo, I.FilterQuickOption.NumberOfDaysNow ].includes(quickOption)) {
+					const v = Number(value) || 0;
+					const key = quickOption == I.FilterQuickOption.NumberOfDaysAgo ? 'menuItemFilterTimeAgo' : 'menuItemFilterTimeFromNow';
+					return U.String.sprintf(translate(key), v, U.Common.plural(v, translate('pluralDay')));
+				} else
+				if (filterOption) {
+					return String(filterOption.name || '').toLowerCase();
+				};
+				return '';
+			};
+			case I.RelationType.Checkbox:
+				return translate(`relationCheckboxLabelShort${Number(value)}`);
+			case I.RelationType.MultiSelect:
+			case I.RelationType.Select: {
+				const list = Relation.getOptions(value);
+				return list.length ? list.map(it => it.name).join(', ') : 'empty';
+			};
+			case I.RelationType.File:
+			case I.RelationType.Object: {
+				const subId = S.Record.getSubId(rootId, blockId);
+				const list = Relation.getArrayValue(value)
+					.map(it => S.Detail.get(subId, it, []))
+					.filter(it => !it._empty_);
+				return list.map(it => it.name).join(', ');
+			};
+			case I.RelationType.Number:
+				return String(Number(value) || 0);
+			default:
+				return `"${value}"`;
+		};
+	};
+
+	const onClick = (e: any, item: any) => {
+		if (item.id == 'add') {
+			onAdd();
 			return;
 		};
 
-		const object = getTarget();
-
-		C.BlockDataviewFilterRemove(rootId, blockId, view.id, [ item.id ], () => loadData(view.id, 0));
-
-		S.Menu.close('select');
-		analytics.event('RemoveFilter', {
-			objectType: object.type,
-			embedType: analytics.embedType(isInline)
-		});
-	};
-
-	const onOver = (e: MouseEvent, item: any) => {
-		if (!keyboard.isMouseDisabled) {
-			setActive(item, false);
-		};
-	};
-
-	const onClick = (e: MouseEvent, item: any) => {
-		const view = getView();
-
-		if (!view) {
+		if (item.id == 'clear') {
+			onClear();
 			return;
 		};
 
+		if (Dataview.isAdvancedFilter(item)) {
+			unbind();
+			S.Menu.open('dataviewFilterAdvanced', {
+				element: `#${getId()} #item-${U.Common.esc(item.id)}`,
+				classNameWrap: 'fromBlock',
+				horizontal: I.MenuDirection.Right,
+				offsetY: 4,
+				noFlipY: true,
+				rebind,
+				parentId: props.id,
+				data: {
+					rootId,
+					blockId,
+					isInline,
+					getView,
+					getTarget,
+					readonly: isReadonly,
+					loadData,
+				}
+			});
+			return;
+		};
+
+		const view = getView();
+
+		unbind();
 		S.Menu.open('dataviewFilterValues', {
-			className,
-			classNameWrap,
-			element: `#${getId()} #item-${item.id}`,
-			horizontal: I.MenuDirection.Center,
+			element: `#${getId()} #item-${U.Common.esc(item.id)}`,
+			classNameWrap: 'fromBlock',
+			horizontal: I.MenuDirection.Left,
+			offsetY: 4,
 			noFlipY: true,
+			rebind,
+			parentId: props.id,
 			data: {
-				...data,
+				rootId,
+				blockId,
+				isInline,
+				getView,
+				getTarget,
+				readonly: isReadonly,
 				save: () => {
-					C.BlockDataviewFilterReplace(rootId, blockId, view.id, item.id, view.getFilter(item.id), () => {
-						loadData(view.id, 0);
-					});
+					const currentFilter = view.getFilter(item.id);
+					if (currentFilter) {
+						C.BlockDataviewFilterReplace(rootId, blockId, view.id, item.id, currentFilter, () => {
+							loadData(view.id, 0, false);
+						});
+					};
 				},
 				itemId: item.id,
 			}
 		});
 	};
 
-	const onSortStart = () => {
-		keyboard.disableSelection(true);
-	};
-	
-	const onSortEnd = (result: any) => {
+	const onRemoveFilter = (item: any) => {
 		const view = getView();
-		if (!view) {
-			return;
-		};
-
 		const object = getTarget();
-		const { active, over } = result;
-		if (!active || !over) {
-			return;
-		};
+		const rel = S.Record.getRelationByKey(item.relationKey);
 
-		const ids = items.map(it => it.id);
-		const oldIndex = ids.indexOf(active.id);
-		const newIndex = ids.indexOf(over.id);
+		C.BlockDataviewFilterRemove(rootId, blockId, view.id, [ item.id ], () => {
+			loadData(view.id, 0, false);
+		});
 
-		n.current = newIndex;
-		view.filters = arrayMove(view.filters as I.Filter[], oldIndex, newIndex);
-		C.BlockDataviewFilterSort(rootId, blockId, view.id, view.filters.map(it => it.id), () => loadData(view.id, 0));
-
-		keyboard.disableSelection(false);
-
-		analytics.event('RepositionFilter', {
+		analytics.event('RemoveFilter', {
 			objectType: object.type,
+			relationKey: item.relationKey,
+			format: rel?.format,
 			embedType: analytics.embedType(isInline)
 		});
 	};
 
-	const getItems = () => {
+	const onClearFilter = (item: any) => {
 		const view = getView();
+		const filter = view.getFilter(item.id);
 
-		if (!view) {
-			return [];
-		};
+		Dataview.clearFilter(rootId, blockId, view.id, filter, () => {
+			loadData(view.id, 0, false);
+		});
+	};
 
-		return U.Common.objectCopy(view.filters || []).map((it: any) => {
-			return { 
-				...it, 
-				relation: S.Record.getRelationByKey(it.relationKey),
+	const onMore = (e: any, item: any) => {
+		e.preventDefault();
+		e.stopPropagation();
+
+		unbind();
+		S.Menu.open('select', {
+			element: `#${getId()} #item-${U.Common.esc(item.id)} .icon.more`,
+			classNameWrap: 'fromBlock',
+			horizontal: I.MenuDirection.Right,
+			offsetY: 4,
+			rebind,
+			parentId: props.id,
+			data: {
+				options: [
+					{ id: 'clear', name: translate('commonClear') },
+					{ id: 'delete', name: translate('commonDelete') },
+				],
+				onSelect: (e: any, option: any) => {
+					switch (option.id) {
+						case 'clear': onClearFilter(item); break;
+						case 'delete': onRemoveFilter(item); break;
+					};
+				},
+			}
+		});
+	};
+
+	const onClear = () => {
+		const view = getView();
+		const filterItems = getFilterItems();
+
+		C.BlockDataviewFilterRemove(rootId, blockId, view.id, filterItems.map(it => it.id), () => {
+			loadData(view.id, 0, false);
+			closeFilters?.();
+		});
+	};
+
+	const createFilter = (filter: any) => {
+		const view = getView();
+		const object = getTarget();
+
+		Dataview.addFilter(rootId, blockId, view.id, filter, (message: any) => {
+			loadData(view.id, 0, false);
+
+			analytics.event('AddFilter', {
+				condition: filter.condition,
+				objectType: object.type,
+				embedType: analytics.embedType(isInline),
+			});
+
+			if (message.filterId) {
+				window.setTimeout(() => onClick(null, { ...filter, id: message.filterId }), J.Constant.delay.menu);
 			};
-		}).filter(it => it.relation);
+		});
 	};
 
-	const getRelationOptions = () => {
-		return Relation.getFilterOptions(rootId, blockId, getView());
+	const onAdd = () => {
+		unbind();
+		U.Menu.sortOrFilterRelationSelect({
+			element: `#${getId()} #item-add`,
+			classNameWrap: 'fromBlock',
+			vertical: I.MenuDirection.Bottom,
+			horizontal: I.MenuDirection.Left,
+			offsetY: 4,
+			rebind,
+			parentId: props.id,
+		}, {
+			rootId,
+			blockId,
+			getView,
+			onSelect: (item: any) => {
+				createFilter({
+					relationKey: item.relationKey || item.id,
+					...Dataview.getDefaultFilterValues(item),
+				});
+			},
+			onAdvancedFilterAdd: () => {
+				createFilter(Dataview.getDefaultAdvancedFilter());
+			},
+		});
 	};
 
-	const onScroll = ({ scrollTop }) => {
-		if (scrollTop) {
-			top.current = scrollTop;
+	const onMouseEnter = (e: any, item: any) => {
+		if (!keyboard.isMouseDisabled) {
+			setActive(item, false);
 		};
-	};
-
-	const resize = () => {
-		const items = getItems();
-		const obj = $(`#${getId()} .content`);
-		const offset = !isReadonly ? 62 : 16;
-		const height = Math.max(HEIGHT + offset, Math.min(360, items.length * HEIGHT + offset));
-
-		obj.css({ height });
-		position();
-	};
-
-	const filterCnt = view?.filters.length;
-	const items = getItems();
-
-	for (const filter of items) {
-		const { relationKey, condition, value } = filter;
 	};
 
 	const rowRenderer = (param: any) => {
 		const item: any = items[param.index];
+
+		if (!item) {
+			return null;
+		};
+
+		let content = null;
+
+		if (item.isDiv) {
+			content = (
+				<div className="separator" style={param.style}>
+					<div className="inner" />
+				</div>
+			);
+		} else
+		if ([ 'add', 'clear' ].includes(item.id)) {
+			content = (
+				<MenuItemVertical
+					id={item.id}
+					iconParam={item.iconParam}
+					name={item.name}
+					onMouseEnter={e => onMouseEnter(e, item)}
+					onClick={e => onClick(e, item)}
+					style={param.style}
+				/>
+			);
+		} else {
+			const isAdvanced = Dataview.isAdvancedFilter(item);
+
+			// Advanced filters carry no relation, any other filter without one is corrupt
+			if (!isAdvanced && !item.relation) {
+				return null;
+			};
+
+			const cn = [ 'item', 'filterItem' ];
+
+			if (isAdvanced) {
+				cn.push('isAdvanced');
+			};
+			if (isReadonly) {
+				cn.push('isReadonly');
+			};
+			if (Relation.isFilterActive(item)) {
+				cn.push('isActive');
+			};
+
+			content = (
+				<div
+					id={`item-${item.id}`}
+					className={cn.join(' ')}
+					onMouseEnter={e => onMouseEnter(e, item)}
+					onClick={e => onClick(e, item)}
+					style={param.style}
+				>
+					<div className="filterInner">
+						{isAdvanced ? (
+							<>
+								<Icon name="control/dataview/advanced" className="filterIcon advanced" />
+								<div className="filterContent">
+									<Label className="relationName" text={getName(item)} />
+								</div>
+							</>
+						) : (
+							<>
+								<Icon name={Relation.registryName(item.relation.relationKey, item.relation.format)} />
+								<div className="filterContent">
+									<Label className="relationName" text={item.relation.name} />
+									{Relation.isFilterActive(item) ? (
+										<>
+											<Label className="condition" text={getCaption(item)} />
+											<div className="value">{getValueText(item)}</div>
+										</>
+									) : ''}
+								</div>
+							</>
+						)}
+					</div>
+					{!isReadonly ? <Icon name="common/more" className="more" onClick={e => onMore(e, item)} /> : ''}
+				</div>
+			);
+		};
 
 		return (
 			<CellMeasurer
@@ -209,49 +437,19 @@ const MenuFilterList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 				columnIndex={0}
 				rowIndex={param.index}
 			>
-				<Item 
-					{...props}
-					key={item.id} 
-					{...item} 
-					subId={rootId}
-					index={param.index} 
-					style={param.style} 
-					readonly={isReadonly}
-					onOver={e => onOver(e, item)}
-					onClick={e => onClick(e, item)}
-					onRemove={e => onRemove(e, item)}
-				/>
+				{content}
 			</CellMeasurer>
 		);
 	};
-	
-	useEffect(() => {
+
+	const beforePosition = () => {
+		const obj = U.Dom.select('.content', U.Dom.get(getId()));
 		const items = getItems();
+		const itemsHeight = items.reduce((res: number, current: any) => res + getRowHeight(current), 0);
+		const height = Math.max(HEIGHT_ITEM + 16, Math.min(400, itemsHeight + 16));
 
-		resize();
-		rebind();
-
-		cache.current = new CellMeasurerCache({
-			fixedWidth: true,
-			defaultHeight: HEIGHT,
-			keyMapper: i => (items[i] || {}).id,
-		});
-
-		return () => {
-			unbind();
-			S.Menu.closeAll(J.Menu.cell);
-		};
-	}, []);
-
-	useEffect(() => {
-		resize();
-
-		if (listRef.current && top.current) {
-			listRef.current.scrollToPosition(top.current);
-		};
-
-		setActive();
-	});
+		U.Dom.css(obj, { height: `${height}px` });
+	};
 
 	useImperativeHandle(ref, () => ({
 		rebind,
@@ -260,81 +458,44 @@ const MenuFilterList = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		getIndex: () => n.current,
 		setIndex: (i: number) => n.current = i,
 		onClick,
-		getListRef: () => listRef.current,
-		onSortEnd,
+		beforePosition,
 	}), []);
-	
-	return (
-		<div 
-			ref={nodeRef}
-			className="wrap"
-		>
-			<DndContext
-				sensors={sensors}
-				collisionDetection={closestCenter}
-				onDragStart={onSortStart}
-				onDragEnd={onSortEnd}
-				modifiers={[ restrictToVerticalAxis, restrictToFirstScrollableAncestor ]}
-			>
-				<SortableContext
-					items={items.map((item) => item.id)}
-					strategy={verticalListSortingStrategy}
-				>
-					<div className="items">
-						{!items.length ? (
-							<div className="item empty">
-								<div className="inner">{translate('menuDataviewFilterListEmpty')}</div>
-							</div>
-						) : (
-							<InfiniteLoader
-								rowCount={items.length}
-								loadMoreRows={() => {}}
-								isRowLoaded={() => true}
-								threshold={LIMIT}
-							>
-								{({ onRowsRendered }) => (
-									<AutoSizer className="scrollArea">
-										{({ width, height }) => (
-											<List
-												ref={listRef}
-												width={width}
-												height={height}
-												deferredMeasurmentCache={cache.current}
-												rowCount={items.length}
-												rowHeight={HEIGHT}
-												rowRenderer={rowRenderer}
-												onRowsRendered={onRowsRendered}
-												overscanRowCount={LIMIT}
-												onScroll={onScroll}
-												scrollToAlignment="center"
-											/>
-										)}
-									</AutoSizer>
-								)}
-							</InfiniteLoader>
-						)}
-					</div>
-				</SortableContext>
-			</DndContext>
 
-			{!isReadonly ? (
-				<div className="bottom">
-					<div className="line" />
-					<div 
-						id="item-add" 
-						className="item add" 
-						onClick={onAdd}
-						onMouseEnter={() => setHover({ id: 'add' })} 
-						onMouseLeave={() => setHover()}
+	const items = getItems();
+
+	return (
+		<div ref={nodeRef} className="wrap">
+			{items.length ? (
+				<div className="items">
+					<InfiniteLoader
+						rowCount={items.length}
+						loadMoreRows={() => {}}
+						isRowLoaded={() => true}
+						threshold={LIMIT}
 					>
-						<Icon className="plus" />
-						<div className="name">{translate('menuDataviewFilterNewFilter')}</div>
-					</div>
+						{({ onRowsRendered }) => (
+							<AutoSizer className="scrollArea">
+								{({ width, height }) => (
+									<List
+										width={width}
+										height={height}
+										deferredMeasurementCache={cache.current}
+										rowCount={items.length}
+										rowHeight={({ index }) => getRowHeight(items[index])}
+										rowRenderer={rowRenderer}
+										onRowsRendered={onRowsRendered}
+										overscanRowCount={LIMIT}
+										scrollToAlignment="center"
+									/>
+								)}
+							</AutoSizer>
+						)}
+					</InfiniteLoader>
 				</div>
 			) : ''}
 		</div>
 	);
 
-}));
+});
 
 export default MenuFilterList;

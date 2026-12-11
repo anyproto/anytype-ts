@@ -1,10 +1,19 @@
-import { I } from 'Lib';
+import * as I from 'Interface';
 
 export enum Platform {
 	None	 = '',
 	Windows	 = 'Windows',
 	Mac		 = 'Mac',
 	Linux	 = 'Linux',
+};
+
+export enum ProfilerReason {
+	Unknown					 = 0,
+	UserRequest				 = 1,
+	MemoryPressureWarn		 = 2,
+	MemoryPressureCritical	 = 3,
+	ThermalSerious			 = 4,
+	ThermalCritical			 = 5,
 };
 
 export enum DropType {
@@ -50,7 +59,9 @@ export interface Toast {
 	count?: number;
 	value?: boolean;
 	ids?: string[];
+	cleanupIds?: string[];
 	icon?: string;
+	uploadCounts?: { [key: string]: number };
 };
 
 export enum ToastAction {
@@ -64,12 +75,32 @@ export enum ToastAction {
 	Archive 		 = 7,
 	Widget			 = 8,
 	Restore			 = 9,
+	Upload			 = 10,
+	Cleanup			 = 11,
+};
+
+/**
+ * Why a cleanup-suggestion root is orphaned. Meaningful on forest roots only —
+ * descendants inherit their root's reason and carry None.
+ */
+export enum CleanupReason {
+	None			 = 0,
+	ContextArchived	 = 1,
+	ContextDeleted	 = 2,
+	ContextUnlinked	 = 3,
+};
+
+export interface CleanupSuggestion {
+	details: any;
+	isRoot: boolean;
+	reason: CleanupReason;
 };
 
 export interface Option {
 	id: any;
 	name: string;
 	icon?: string;
+	iconParam?: I.IconParam;
 	color?: string;
 	isSection?: boolean;
 	isDiv?: boolean;
@@ -103,6 +134,74 @@ export enum ImportType {
 	Obsidian	 = 7,
 };
 
+// Values 0-3 mirror Rpc.AI.Provider; Anytype is client-side only and maps to OpenAi
+// with build-embedded endpoint/model/token when the request is built
+export enum AiProvider {
+	Ollama		 = 0,
+	OpenAi		 = 1,
+	LMStudio	 = 2,
+	LlamaCpp	 = 3,
+	Anytype		 = 100,
+};
+
+/**
+ * Error codes from Rpc.AI.ListModels. The call doubles as config validation, so
+ * these are what tell the user which field to fix.
+ */
+export enum AiListModelsErrorCode {
+	None			 = 0,
+	Unknown			 = 1,
+	BadInput		 = 2,
+	RateLimit		 = 100,
+	NotReachable	 = 101,
+	ModelNotFound	 = 102,
+	AuthRequired	 = 103,
+};
+
+/**
+ * A model worth suggesting. `key` doubles as the match token and as the id shown
+ * when the user does not have it yet; `noteKey` is a translation key, not text.
+ */
+export interface AiRecommendedModel {
+	key: string;
+	name: string;
+	noteKey?: string;
+};
+
+/** A recommendation resolved against what the provider actually reported. */
+export interface AiRecommendedResult {
+	id: string;
+	name: string;
+	noteKey?: string;
+	isInstalled: boolean;
+};
+
+/**
+ * One entry in the provider dropdown. `provider` is the wire enum the middleware
+ * understands; several entries share one (every OpenAI-compatible service rides
+ * on OpenAi), which is why `id` — not `provider` — is what gets persisted.
+ */
+export interface AiProviderItem {
+	id: string;
+	name: string;
+	provider: AiProvider;
+	endpoint: string;
+	isLocal?: boolean;
+	isCustom?: boolean;
+	isAnytype?: boolean;
+	needsToken?: boolean;
+	recommended?: AiRecommendedModel[];
+};
+
+export interface ImportAiSettings {
+	enabled: boolean;
+	providerId: string;
+	endpoint: string;
+	model: string;
+	token: string;
+	includeContentSamples: boolean;
+};
+
 export enum ExportType {
 	Markdown	 = 0,
 	Protobuf	 = 1,
@@ -110,6 +209,7 @@ export enum ExportType {
 	Dot			 = 3,
 	Svg			 = 4,
 	GraphJson	 = 5,
+	AnyBlockV2	 = 6,
 
 	Html		 = 100,
 	Pdf			 = 110,
@@ -136,6 +236,19 @@ export enum HomePredefinedId {
 	Chat		 = 'chat',
 	Last		 = 'lastOpened',
 	Existing	 = 'existing',
+	Widget		 = 'widgets',
+};
+
+export interface DashboardObject {
+	id: string;
+	name?: string;
+	layout?: I.ObjectLayout;
+	iconEmoji?: string;
+	iconImage?: string;
+	iconOption?: number;
+	_empty_?: boolean;
+	isDeleted?: boolean;
+	[key: string]: any;
 };
 
 export interface HeaderComponent {
@@ -181,6 +294,7 @@ export interface FooterComponent {
 export interface ButtonComponent {
 	id?: string;
 	icon?: string;
+	iconParam?: I.IconParam;
 	type?: string;
 	arrow?: boolean;
 	subType?: string;
@@ -270,6 +384,7 @@ export interface GraphSettings {
 	depth: number;
 	filterTypes: string[];
 	typeEdges: boolean;
+	timeline: boolean;
 };
 
 export interface FocusState {
@@ -277,13 +392,9 @@ export interface FocusState {
 	range: I.TextRange;
 };
 
-export interface RouteParam { 
+export interface RouteParam {
 	replace: boolean;
-	animate: boolean;
-	delay: number;
 	updateTabRoute: boolean;
-	onFadeOut: () => void;
-	onFadeIn?: () => void;
 	onRouteChange?: () => void;
 };
 
@@ -303,6 +414,7 @@ export interface SearchSubscribeParam {
 	ignoreHidden: boolean;
 	ignoreDeleted: boolean;
 	ignoreArchived: boolean;
+	ignoreChat: boolean;
 	skipLayoutFormat: I.ObjectLayout[];
 	noDeps: boolean;
 	crossSpace: boolean;
@@ -333,7 +445,7 @@ export interface PageRef {
 };
 
 export interface TooltipParam {
-	element?: any;
+	element?: HTMLElement;
 	title?: string;
 	text?: string;
 	caption?: string;
@@ -351,6 +463,27 @@ export enum LocalApiScope {
 	Full		 = 2,
 };
 
+export interface AppConfig {
+	channel?: string;
+	theme?: string;
+	showMenuBar?: boolean;
+	alwaysShowTabs?: boolean;
+	hardwareAcceleration?: boolean;
+	hideTray?: boolean;
+	sudo?: boolean;
+	zoom?: number;
+	interfaceLang?: string;
+	userDataPath?: string;
+	updateDisabled?: boolean;
+	updateTimeout?: number;
+	disableCss?: boolean;
+	experimental?: boolean;
+	debug?: Record<string, boolean>;
+	flagsMw?: Record<string, boolean>;
+	languages?: string[];
+	[key: string]: any;
+};
+
 export interface AppInfo {
 	hash: string;
 	apiKey: string;
@@ -359,6 +492,16 @@ export interface AppInfo {
 	expireAt: number;
 	scope: LocalApiScope;
 	isActive: boolean;
+	grant?: I.LinkAppGrant;
+	lastUsedAt: number; // unix seconds of the key's last authenticated use; 0 means no use recorded yet
+};
+
+// Outcome of one bind attempt of the local JSON API server. listenAddr is the bound address on success
+// and the requested one on failure; error is raw OS text for debugging only
+export interface JsonApiStatus {
+	success: boolean;
+	listenAddr: string;
+	error: string;
 };
 
 export enum ImageSize {
@@ -375,6 +518,13 @@ export enum AppDeviceState {
 export enum RecentEditMode {
 	All			 = 0,
 	Me			 = 1,
+};
+
+export enum TreeSortMode {
+	Custom		 = 0,
+	Name		 = 1,
+	LastEdited	 = 2,
+	Created		 = 3,
 };
 
 export interface DragProviderRefProps {
@@ -395,10 +545,10 @@ export interface ImageParam {
 };
 
 export interface StickyScrollbarRef {
-	resize: (config: { width: number; left: number; paddingLeft: number; display: string; trackWidth: number }) => void;
-	bind: (element: JQuery<HTMLElement>, isSyncing: boolean) => void;
+	resize: (config: Partial<{ width: number; left: number; paddingLeft: number; display: string; trackWidth: number }>) => void;
+	bind: (element: HTMLElement, isSyncing: boolean) => void;
 	unbind: () => void;
-	sync: (element: JQuery<HTMLElement>, isSyncing: boolean) => boolean;
+	sync: (element: HTMLElement, isSyncing: boolean) => boolean;
 };
 
 export enum ClipboardMode {

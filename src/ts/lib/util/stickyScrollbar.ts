@@ -1,10 +1,34 @@
-import $ from 'jquery';
+
+
+/**
+ * Inputs to the auto-hide visibility rule
+ */
+export interface StickyScrollbarState {
+	isEnabled: boolean;
+	isHovering: boolean;
+	isRecentlyScrolled: boolean;
+};
 
 /**
  * Utility class for managing sticky horizontal scrollbar synchronization
  * Used in dataview grid and board views
  */
 class UtilStickyScrollbar {
+
+	/**
+	 * Decides whether the sticky scrollbar should be visible.
+	 * Auto-hide only applies where it is enabled (macOS with overlay scrollbars);
+	 * everywhere else the bar stays permanently visible.
+	 * Where it is enabled the bar starts hidden and is revealed by hovering the
+	 * block or by scrolling, matching how the OS draws its own indicators.
+	 * @param {StickyScrollbarState} state - Current auto-hide inputs.
+	 * @returns {boolean} True if the bar should be visible.
+	 */
+	isVisible (state: StickyScrollbarState): boolean {
+		const { isEnabled, isHovering, isRecentlyScrolled } = state;
+
+		return !isEnabled || isHovering || isRecentlyScrolled;
+	};
 
 	/**
 	 * Synchronizes the sticky scrollbar position based on the main scroll position
@@ -14,21 +38,19 @@ class UtilStickyScrollbar {
 	 * @param isSyncingScroll - Ref to prevent feedback loops
 	 * @returns The new isSyncingScroll state
 	 */
-	syncFromMain (scroll: JQuery<HTMLElement>, stickyScrollbar: JQuery<HTMLElement>, isSyncingScroll: boolean): boolean {
-		if (!stickyScrollbar.length || isSyncingScroll) {
+	syncFromMain (scroll: HTMLElement, stickyScrollbar: HTMLElement, isSyncingScroll: boolean): boolean {
+		if (!stickyScrollbar || isSyncingScroll) {
 			return isSyncingScroll;
 		};
 
 		isSyncingScroll = true;
 
-		const scrollEl = scroll.get(0);
-		const stickyEl = stickyScrollbar.get(0);
-		const maxScroll = scrollEl.scrollWidth - scrollEl.clientWidth;
-		const maxSticky = stickyEl.scrollWidth - stickyEl.clientWidth;
+		const maxScroll = scroll.scrollWidth - scroll.clientWidth;
+		const maxSticky = stickyScrollbar.scrollWidth - stickyScrollbar.clientWidth;
 
 		if (maxScroll > 0 && maxSticky > 0) {
-			const scrollRatio = scrollEl.scrollLeft / maxScroll;
-			stickyScrollbar.scrollLeft(scrollRatio * maxSticky);
+			const scrollRatio = scroll.scrollLeft / maxScroll;
+			stickyScrollbar.scrollLeft = scrollRatio * maxSticky;
 		};
 
 		isSyncingScroll = false;
@@ -43,22 +65,20 @@ class UtilStickyScrollbar {
 	 * @param isSyncingScroll - Ref to prevent feedback loops
 	 * @returns The new isSyncingScroll state
 	 */
-	syncFromSticky (scroll: JQuery<HTMLElement>, stickyScrollbar: JQuery<HTMLElement>, isSyncingScroll: boolean): boolean {
+	syncFromSticky (scroll: HTMLElement, stickyScrollbar: HTMLElement, isSyncingScroll: boolean): boolean {
 		if (isSyncingScroll) {
 			return isSyncingScroll;
 		};
 
 		isSyncingScroll = true;
 
-		if (scroll.length && stickyScrollbar.length) {
-			const scrollEl = scroll.get(0);
-			const stickyEl = stickyScrollbar.get(0);
-			const maxScroll = scrollEl.scrollWidth - scrollEl.clientWidth;
-			const maxSticky = stickyEl.scrollWidth - stickyEl.clientWidth;
+		if (scroll && stickyScrollbar) {
+			const maxScroll = scroll.scrollWidth - scroll.clientWidth;
+			const maxSticky = stickyScrollbar.scrollWidth - stickyScrollbar.clientWidth;
 
 			if (maxScroll > 0 && maxSticky > 0) {
-				const stickyRatio = stickyEl.scrollLeft / maxSticky;
-				scroll.scrollLeft(stickyRatio * maxScroll);
+				const stickyRatio = stickyScrollbar.scrollLeft / maxSticky;
+				scroll.scrollLeft = stickyRatio * maxScroll;
 			};
 		};
 

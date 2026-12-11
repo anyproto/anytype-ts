@@ -1,12 +1,11 @@
 .utilOptionSelect,
 .menus .menu.vertical .utilOptionSelect {
-    .filter { padding: 0px 16px; }
     .items { height: calc(100% - 28px); }
     &.noFilter {
         .items { height: 100%; }
     };
 
-    .item { display: flex; align-items: center; }
+    .item { display: flex; align-items: center; padding: 6px 16px; }
     .item:not(.add, .empty) { gap: 0px 4px; padding-left: 18px; }
     .item.withHandle { padding-left: 10px; }
     .item {
@@ -15,19 +14,11 @@
             .icon.more { display: none; }
         }
 
-        &.withCheckbox {
-            .clickable { width: calc(100% - 24px); }
-        }
-
         &:hover, &.hover {
             .clickable { width: calc(100% - 28px); }
             .buttons {
-                .icon.more { display: block; }
+                .icon.more { display: flex; }
             }
-        }
-
-        &.withCheckbox:hover, &.withCheckbox.hover {
-            .clickable { width: calc(100% - 50px); }
         }
 
         &.add {
@@ -43,14 +34,9 @@
         }
     }
 
-    &.canEdit.canSelect {
-        .item {
-            .buttons,
-            .icon.chk { right: 14px; }
-
-            &:hover, &.hover {
-                .icon.chk { right: 40px; }
-            }
+    &:not(.canEdit) {
+        .item:hover, .item.hover {
+            .clickable { width: 100%; }
         }
     }
 }

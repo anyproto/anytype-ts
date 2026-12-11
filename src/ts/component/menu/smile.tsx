@@ -1,9 +1,8 @@
 import React, { forwardRef, useEffect, useState, useRef } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
+
 import { AutoSizer, CellMeasurer, InfiniteLoader, List, CellMeasurerCache } from 'react-virtualized';
 import { Filter, Icon, IconEmoji, EmptySearch, Label, Loader, IconObject } from 'Component';
-import { I, C, S, U, J, keyboard, translate, analytics, Preview, Action } from 'Lib';
+import * as I from 'Interface';
 
 enum Tab {
 	None	 = 0,
@@ -24,7 +23,7 @@ const HEIGHT_LIBRARY_ITEM = 96;
 
 const ID_RECENT = 'recent';
 
-const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
+const MenuSmile = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 	const [ filter, setFilter ] = useState('');
 	const [ isLoading, setIsLoading ] = useState(false);
@@ -55,14 +54,13 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		const storage = storageGet();
 		const { tab, skin, iconColor } = storage;
 
-		rebind();
 		skinRef.current = Number(skin) || 1;
 		iconColorRef.current = Number(iconColor) || 1;
 
 		let t = Tab.Smile;
 		if (tab && tabs.find(it => it.id == tab)) {
 			t = tab;
-		} else 
+		} else
 		if (tabs.length) {
 			t = tabs[0].id;
 		};
@@ -71,6 +69,8 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		analytics.event('ScreenEmoji', { route: data?.route });
 
 		return () => {
+			isUnmountedRef.current = true;
+
 			window.clearTimeout(timeoutMenu.current);
 			window.clearTimeout(timeoutFilter.current);
 
@@ -80,12 +80,18 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			unbind();
 		};
 	}, []);
+
+	useEffect(() => {
+		rebind();
+		return () => unbind();
+	}, [ tab ]);
 	
 	useEffect(() => {
-		const node = $(nodeRef.current);
-		
-		if (idRef.current) {
-			node.find(`#item-${idRef.current}`).addClass('active');
+		const node = nodeRef.current;
+
+		if (idRef.current && node) {
+			const el = U.Dom.select(`#item-${U.Common.esc(idRef.current)}`, node);
+			U.Dom.addClass(el, 'active');
 			idRef.current = '';
 		};
 
@@ -97,13 +103,17 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		load();
 	}, [ tab, filter ]);
 
+	const keydownHandler = useRef<(e: any) => void>(() => {});
+	const isUnmountedRef = useRef(false);
+
 	const rebind = () => {
 		unbind();
-		$(window).on('keydown.menu', e => onKeyDown(e));
+		keydownHandler.current = (e: any) => onKeyDown(e);
+		U.Dom.addEvent(window, 'keydown', keydownHandler.current);
 	};
 
 	const unbind = () => {
-		$(window).off('keydown.menu');
+		U.Dom.removeEvent(window, 'keydown', keydownHandler.current);
 	};
 
 	const load = () => {
@@ -373,6 +383,12 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	};
 
 	const onKeyDown = (e: any) => {
+		// A leaked window listener must never act for a dead menu — bail before
+		// any preventDefault or it silently eats the key app-wide until restart
+		if (isUnmountedRef.current) {
+			return;
+		};
+
 		if (S.Menu.isOpen('smileColor')) {
 			return;
 		};
@@ -462,15 +478,21 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	};
 
 	const setActive = (item?: any, row?: number) => {
-		const node = $(nodeRef.current);
-		const items = node.find('.items');
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
+
+		const itemsContainer = U.Dom.select('.items', node);
 
 		if (row && listRef.current) {
 			listRef.current.scrollToRow(Math.max(0, row));
 		};
 
 		Preview.tooltipHide(false);
-		items.find('.active').removeClass('active');
+		if (itemsContainer) {
+			U.Dom.selectAll('.active', itemsContainer).forEach(el => U.Dom.removeClass(el, 'active'));
+		};
 
 		active.current = item;
 
@@ -478,11 +500,11 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			return;
 		};
 
-		const element = node.find(`#item-${$.escapeSelector(item.id)}`);
+		const element = U.Dom.select(`#item-${U.Common.esc(item.id)}`, node);
 		const tt = getTooltip(item);
 
-		element.addClass('active');
-		if (tt) {
+		U.Dom.addClass(element, 'active');
+		if (tt && element) {
 			Preview.tooltipShow({ text: tt, element });
 		};
 	};
@@ -597,8 +619,9 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		};
 	};
 	
+	const mouseUpHandler = useRef<((e: any) => void) | null>(null);
+
 	const onMouseDown = (e: any, item: any) => {
-		const win = $(window);
 		const timeout = tab == Tab.Icon ? 0 : 200;
 
 		const callBack = (id, color) => {
@@ -611,12 +634,19 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 			if (hasSkins(item)) {
 				timeoutMenu.current = window.setTimeout(() => {
-					win.off('mouseup.smile');
+					if (mouseUpHandler.current) {
+						U.Dom.removeEvent(window, 'mouseup', mouseUpHandler.current);
+						mouseUpHandler.current = null;
+					};
 					onSkin(e, item);
 				}, timeout);
 			};
 
-			win.off('mouseup.smile').on('mouseup.smile', () => {
+			if (mouseUpHandler.current) {
+				U.Dom.removeEvent(window, 'mouseup', mouseUpHandler.current);
+			};
+
+			mouseUpHandler.current = () => {
 				if (S.Menu.isOpen('smileColor')) {
 					return;
 				};
@@ -627,8 +657,13 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 				};
 
 				window.clearTimeout(timeoutMenu.current);
-				win.off('mouseup.smile');
-			});
+				if (mouseUpHandler.current) {
+					U.Dom.removeEvent(window, 'mouseup', mouseUpHandler.current);
+					mouseUpHandler.current = null;
+				};
+			};
+
+			U.Dom.addEvent(window, 'mouseup', mouseUpHandler.current);
 		};
 
 		switch (tab) {
@@ -658,7 +693,7 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			return;
 		};
 
-		const element = `#${getId()} #item-${$.escapeSelector(item.id)}`;
+		const element = `#${getId()} #item-${U.Common.esc(item.id)}`;
 
 		S.Menu.open('smileColor', {
 			...param,
@@ -765,11 +800,19 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	};
 
 	const setActiveGroup = (id: string) => {
-		const node = $(nodeRef.current);
-		const foot = node.find('#foot');
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
 
-		foot.find('.active').removeClass('active');
-		foot.find(`#item-${id}`).addClass('active');
+		const foot = U.Dom.select('#foot', node);
+		if (!foot) {
+			return;
+		};
+
+		U.Dom.selectAll('.active', foot).forEach(el => U.Dom.removeClass(el, 'active'));
+		const item = U.Dom.select(`#item-${U.Common.esc(id)}`, foot);
+		U.Dom.addClass(item, 'active');
 	};
 
 	const onDragOver = (e: any) => {
@@ -777,7 +820,7 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			return;
 		};
 		
-		$(dropzoneRef.current).addClass('isDraggingOver');
+		U.Dom.addClass(dropzoneRef.current, 'isDraggingOver');
 	};
 	
 	const onDragLeave = (e: any) => {
@@ -785,9 +828,9 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			return;
 		};
 		
-		$(dropzoneRef.current).removeClass('isDraggingOver');
+		U.Dom.removeClass(dropzoneRef.current, 'isDraggingOver');
 	};
-	
+
 	const onDrop = (e: any) => {
 		if (!U.File.checkDropFiles(e)) {
 			return;
@@ -796,11 +839,11 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		const electron = U.Common.getElectron();
 		const file = electron.webFilePath(e.dataTransfer.files[0]);
 		
-		$(dropzoneRef.current).removeClass('isDraggingOver');
+		U.Dom.removeClass(dropzoneRef.current, 'isDraggingOver');
 		setIsLoading(true);
 		keyboard.disableCommonDrop(true);
 		
-		C.FileUpload(spaceId, '', file, I.FileType.Image, {}, false, '', I.ImageKind.Icon, (message: any) => {
+		C.FileUpload(spaceId, '', file, I.FileType.Image, {}, false, '', I.ImageKind.Icon, data.objectId || '', 'iconImage', (message: any) => {
 			setIsLoading(false);
 			keyboard.disableCommonDrop(false);
 			
@@ -820,7 +863,7 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 			setIsLoading(true);
 
-			C.FileUpload(spaceId, '', paths[0], I.FileType.Image, {}, false, '', I.ImageKind.Icon, (message: any) => {
+			C.FileUpload(spaceId, '', paths[0], I.FileType.Image, {}, false, '', I.ImageKind.Icon, data.objectId || '', 'iconImage', (message: any) => {
 				setIsLoading(false);
 
 				if (!message.error.code) {
@@ -882,11 +925,11 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	const cnb = [ 'body', `tab${Tab[tab]}` ];
 	
 	const filterElement = (
-		<Filter 
+		<Filter
 			ref={filterRef}
 			value={filter}
-			className={[ 'outlined', (!noHead ? 'withHead' : '') ].join(' ')}
-			onChange={e => onKeyUp(e, false)} 
+			className={!noHead ? 'withHead' : ''}
+			onChange={e => onKeyUp(e, false)}
 			focusOnMount={true}
 		/>
 	);
@@ -1061,17 +1104,17 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 					{sections.length ? (
 						<div id="foot" className="foot">
 							{groups.map((group: any, i: number) => (
-								<Icon 
-									key={i} 
+								<Icon
+									key={i}
 									id={`item-${group.id}`}
-									className={group.id} 
-									tooltipParam={{ text: group.name, typeY: I.MenuDirection.Bottom }} 
-									onClick={() => onGroup(group.id)} 
+									name={`emoji/${group.id}`}
+									tooltipParam={{ text: group.name, typeY: I.MenuDirection.Bottom }}
+									onClick={() => onGroup(group.id)}
 								/>
 							))}
-							<Icon 
-								className="random" 
-								tooltipParam={{ text: translate('menuSmileRandom') }} 
+							<Icon
+								name="emoji/random"
+								tooltipParam={{ text: translate('menuSmileRandom') }}
 								onClick={() => onRandom()}
 							/>
 						</div>
@@ -1165,7 +1208,7 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 					onDrop={onDrop}
 					onClick={onUploadHandler}
 				>
-					<Icon className="coverUpload" />
+					<Icon name="common/upload" size={28} />
 					<Label text={translate('menuBlockCoverChoose')} />
 				</div>
 			);
@@ -1208,6 +1251,6 @@ const MenuSmile = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		</div>
 	);
 	
-}));
+});
 
 export default MenuSmile;

@@ -1,15 +1,13 @@
-import React, { forwardRef, useEffect, useRef, useState, useImperativeHandle } from 'react';
-import $ from 'jquery';
+import React, { forwardRef, useEffect, useRef, useState, useImperativeHandle, MouseEvent } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { observer } from 'mobx-react';
-import { I, S, U, keyboard, Relation } from 'Lib';
-import { Cell, DropTarget, Icon, SelectionTarget } from 'Component';
+import { Cell, DropTarget, Icon, IconObject, SelectionTarget } from 'Component';
+import * as I from 'Interface';
 
 interface Props extends I.ViewComponent {
 	style?: any;
 };
 
-const ListRow = observer(forwardRef<I.RowRef, Props>((props, ref) => {
+const ListRow = forwardRef<I.RowRef, Props>((props, ref) => {
 
 	const {
 		rootId, block, recordId, style, getRecord, getView, onRefCell, onContext, getIdPrefix, isInline, isCollection,
@@ -20,12 +18,17 @@ const ListRow = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 	const view = getView();
 
 	const resize = () => {
-		const node = $(nodeRef.current);
-		const first = node.find('.cellContent:not(.isEmpty)').first();
+		const node = nodeRef.current;
+		if (!node) {
+			return;
+		};
 
-		node.find('.cellContent').removeClass('first');
-		if (first.length) {
-			first.addClass('first');
+		const cells = U.Dom.selectAll('.cellContent', node);
+		const first = U.Dom.select('.cellContent:not(.isEmpty)', node);
+
+		cells.forEach(el => U.Dom.removeClass(el, 'first'));
+		if (first) {
+			U.Dom.addClass(first, 'first');
 		};
 	};
 
@@ -45,16 +48,26 @@ const ListRow = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 	const cn = [ 'row' ];
 	const relations = view.getVisibleRelations();
 	const nameIndex = relations.findIndex(it => it.relationKey == 'name');
+	const isRegular = view.listSize == I.ListSize.Regular;
 	const selection = S.Common.getRef('selectionProvider');
 
 	const left = [];
 	const right = [];
 
 	relations.forEach((el, idx) => {
-		if (idx <= nameIndex) {
-			left.push(el);
+		if (isRegular) {
+			if (el.relationKey == 'name') {
+				left.push(el);
+			} else
+			if (el.relationKey != 'description') {
+				right.push(el);
+			};
 		} else {
-			right.push(el);
+			if (idx <= nameIndex) {
+				left.push(el);
+			} else {
+				right.push(el);
+			};
 		};
 	});
 
@@ -80,7 +93,7 @@ const ListRow = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 		};
 
 		const ids = selection?.get(I.SelectType.Record) || [];
-		if ((keyboard.withCommand(e) && ids.length) || keyboard.isSelectionClearDisabled) {
+		if (((e.ctrlKey || e.metaKey) && (ids.length > 1)) || keyboard.isSelectionClearDisabled) {
 			return;
 		};
 
@@ -89,7 +102,7 @@ const ListRow = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 		};
 	};
 
-	const onCellClickHandler = (e: React.MouseEvent, vr: I.ViewRelation) => {
+	const onCellClickHandler = (e: MouseEvent, vr: I.ViewRelation) => {
 		const relation = S.Record.getRelationByKey(vr.relationKey);
 
 		if (!relation) {
@@ -101,6 +114,12 @@ const ListRow = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 
 		onCellClick(e, relation.relationKey, record.id);
 	};
+
+	// In Regular mode, override getView to always hide the icon inside the name Cell
+	// since we render it separately at the row level
+	const getViewForCell = isRegular
+		? () => ({ ...view, hideIcon: true })
+		: getView;
 
 	const mapper = (vr: any, i: number) => {
 		const relation = S.Record.getRelationByKey(vr.relationKey);
@@ -128,6 +147,7 @@ const ListRow = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 					ref={ref => onRefCell(ref, id)}
 					{...props}
 					getRecord={() => record}
+					getView={getViewForCell}
 					subId={subId}
 					relationKey={relation.relationKey}
 					viewType={view.type}
@@ -145,6 +165,7 @@ const ListRow = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 
 				{isName && canEdit ? (
 					<Icon
+						name="common/edit"
 						className={[ 'edit', (isEditing ? 'enabled' : '') ].join(' ')}
 						onClick={e => onEditModeClick(e, recordId)}
 					/>
@@ -155,25 +176,67 @@ const ListRow = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 
 	const lw = 50 + left.length * 5;
 
-	let content = (
-		<div className="sides">
-			<div
-				className={[ 'side', 'left', (left.length > 1 ? 's60' : '') ].join(' ')}
-				style={{ width: `${lw}%` }}
-			>
-				{left.map(mapper)}
+	let content = null;
+
+	if (isRegular) {
+		let rowIcon = null;
+
+		if (!hideIcon) {
+			rowIcon = (
+				<IconObject
+					id={`list-icon-${record.id}`}
+					object={record}
+					size={32}
+					canEdit={!props.readonly && U.Object.isTaskLayout(record.layout)}
+					noClick={true}
+				/>
+			);
+		};
+
+		content = (
+			<div className="regularContent">
+				{rowIcon}
+				<div className="sides">
+					<div className="line first">
+						<div className="side left">
+							{left.map(mapper)}
+						</div>
+						<div className="side right">
+							{right.map(mapper)}
+						</div>
+					</div>
+					{record.description ? (
+						<div className="line second">
+							<div className="description">{record.description}</div>
+						</div>
+					) : ''}
+				</div>
 			</div>
-			<div className="side right">
-				{right.map(mapper)}
+		);
+	} else {
+		content = (
+			<div className="sides">
+				<div
+					className={[ 'side', 'left', (left.length > 1 ? 's60' : '') ].join(' ')}
+					style={{ width: `${lw}%` }}
+				>
+					{left.map(mapper)}
+				</div>
+				<div className="side right">
+					{right.map(mapper)}
+				</div>
 			</div>
-		</div>
-	);
+		);
+	};
 
 	if (!isInline) {
 		content = (
 			<>
 				<Icon
+					name="control/dataview/dnd"
 					className="drag"
+					width={7}
+					height={12}
 					draggable={true}
 					onClick={e => onSelectToggle(e, record.id)}
 					onDragStart={e => onDragRecordStart(e, record.id)}
@@ -207,6 +270,6 @@ const ListRow = observer(forwardRef<I.RowRef, Props>((props, ref) => {
 		</AnimatePresence>
 	);
 
-}));
+});
 
 export default ListRow;

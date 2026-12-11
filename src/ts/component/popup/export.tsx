@@ -1,9 +1,9 @@
 import React, { forwardRef, useEffect, useState } from 'react';
-import { observer } from 'mobx-react';
-import { Title, Select, Button, Switch } from 'Component';
-import { I, S, Action, keyboard, analytics, translate } from 'Lib';
+import { Title, Label, Select, Button, Switch } from 'Component';
+import * as I from 'Interface';
+import ExportFilesHelp from 'Component/util/exportFilesHelp';
 
-const PopupExport = observer(forwardRef<{}, I.Popup>((props, ref) => {
+const PopupExport = forwardRef<{}, I.Popup>((props, ref) => {
 
 	const { param, close, storageGet, storageSet, position } = props;
 	const { data } = param;
@@ -11,6 +11,7 @@ const PopupExport = observer(forwardRef<{}, I.Popup>((props, ref) => {
 	const { config, space } = S.Common;
 	const [ stateData, setStateData ] = useState<any>({});
 	const format = Number(stateData.format) || I.ExportType.Markdown;
+	const isAnyBlock = [ I.ExportType.Protobuf, I.ExportType.AnyBlockV2 ].includes(format);
 
 	const init = () => {
 		const options = storageGet();
@@ -29,15 +30,16 @@ const PopupExport = observer(forwardRef<{}, I.Popup>((props, ref) => {
 			archived:			 Boolean(options.archived),
 			json:				 (undefined === options.json) ? true : Boolean(options.json),
 			landscape:			 Boolean(options.landscape),
-			printBackground:	 Boolean(options.printBackground),
 			pageSize:			 String(options.pageSize || 'A4'),
+			background:			 (undefined === options.background) ? (S.Common.getThemeClass() ? 'dark' : '') : String(options.background),
 		});
 	};
 
 	const getFormats = () => {
 		return [
 			{ id: I.ExportType.Markdown, name: 'Markdown' },
-			{ id: I.ExportType.Protobuf, name: 'Any-Block' },
+			{ id: I.ExportType.Protobuf, name: 'Any-Block v1' },
+			{ id: I.ExportType.AnyBlockV2, name: 'Any-Block v2 (Preview)' },
 			allowHtml ? { id: I.ExportType.Pdf, name: 'PDF' } : null,
 			allowHtml && config.experimental ? { id: I.ExportType.Html, name: 'HTML' } : null,
 		].filter(it => it);
@@ -69,7 +71,6 @@ const PopupExport = observer(forwardRef<{}, I.Popup>((props, ref) => {
 		};
 	};
 
-	const theme = S.Common.getThemeClass();
 	const formats = getFormats();
 
 	const pageSize = [
@@ -130,7 +131,10 @@ const PopupExport = observer(forwardRef<{}, I.Popup>((props, ref) => {
 
 		return (
 			<div className="row">
-				<div className="name">{item.name}</div>
+				<div className="name">
+					{item.name}
+					{(item.id == 'files') && isAnyBlock ? <ExportFilesHelp objectCount={objectIds?.length} /> : ''}
+				</div>
 				<div className="value">
 					{control}
 				</div>
@@ -145,6 +149,7 @@ const PopupExport = observer(forwardRef<{}, I.Popup>((props, ref) => {
 	switch (format) {
 		case I.ExportType.Markdown:
 		case I.ExportType.Protobuf:
+		case I.ExportType.AnyBlockV2:
 			if (format == I.ExportType.Protobuf) {
 				items.push({ id: 'json', name: translate('popupExportFileFormat'), control: 'select', options: formatOptions });
 			};
@@ -152,18 +157,24 @@ const PopupExport = observer(forwardRef<{}, I.Popup>((props, ref) => {
 			items = items.concat([
 				{ id: 'zip', name: translate('popupExportZipArchive'), control: 'switch' },
 				{ id: 'nested', name: translate('popupExportIncludeLinkedObjects'), control: 'switch' },
-				{ id: 'files', name: translate('popupExportIncludeFiles'), control: 'switch' },
+				{ id: 'files', name: translate(isAnyBlock ? 'popupExportIncludeFilesData' : 'popupExportIncludeFiles'), control: 'switch' },
 				{ id: 'archived', name: translate('popupExportIncludeArchivedObjects'), control: 'switch' },
 			]);
 			break;
 
-		case I.ExportType.Pdf:
+		case I.ExportType.Pdf: {
+			const backgroundOptions = [
+				{ id: '', name: translate('popupExportBackgroundLight') },
+				{ id: 'dark', name: translate('popupExportBackgroundDark') },
+			];
+
 			items = items.concat([
 				{ id: 'pageSize', name: translate('popupExportPageSize'), control: 'select', options: pageSize },
 				{ id: 'landscape', name: translate('popupExportLandscape'), control: 'switch' },
-				(!theme ? { id: 'printBackground', name: translate('popupExportPrintBackground'), control: 'switch' } : null),
+				{ id: 'background', name: translate('popupExportBackground'), control: 'select', options: backgroundOptions },
 			]);
 			break;
+		}
 	};
 
 	items = items.filter(it => it);
@@ -180,6 +191,11 @@ const PopupExport = observer(forwardRef<{}, I.Popup>((props, ref) => {
 		<>
 			<Title text={translate('popupExportTitle')} />
 
+			<div className="notice">
+				<Label className="name" text={translate('exportAnyBlockV2NoticeTitle')} />
+				<Label className="descr" text={translate('exportAnyBlockV2NoticeText')} />
+			</div>
+
 			{items.map((item: any, i: number) => (
 				<Option key={i} {...item} />
 			))}
@@ -191,6 +207,6 @@ const PopupExport = observer(forwardRef<{}, I.Popup>((props, ref) => {
 		</>
 	);
 
-}));
+});
 
 export default PopupExport;

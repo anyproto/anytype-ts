@@ -1,3 +1,5 @@
+import { DragEvent } from 'react';
+
 export enum SidebarDirection {
 	Left	 = 'left',
 	Right	 = 'right',
@@ -38,9 +40,10 @@ export interface SidebarSectionComponent extends SidebarPageComponent {
 	object: any;
 	item?: any;
 	readonly?: boolean;
+	className?: string;
 	onChange?(update: any): void;
 	disableButton?(v: boolean): void;
-	onDragStart?: (e: React.DragEvent) => void;
+	onDragStart?: (e: DragEvent) => void;
 };
 
 export interface SidebarSectionRef {

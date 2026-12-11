@@ -1,10 +1,9 @@
 import { createRoot } from 'react-dom/client';
-import $ from 'jquery';
-import { C, U, J, S } from 'Lib'; 
 import Popup from './popup';
 import Iframe from './iframe';
 import Auth from './auth';
 import Util from './lib/util';
+import { extensionBridge } from './lib/bridge';
 
 import './scss/common.scss';
 
@@ -19,13 +18,8 @@ declare global {
 	}
 };
 
-window.$ = $;
 window.isExtension = true;
-window.Electron = {
-	currentWindow: () => ({}),
-	Api: () => {},
-	platform: '',
-};
+window.Electron = extensionBridge;
 
 window.Anytype = {
 	Lib: {
@@ -39,7 +33,7 @@ window.AnytypeGlobalConfig = {
 	emojiUrl: J.Extension.clipper.emojiUrl, 
 	menuBorderTop: 16, 
 	menuBorderBottom: 16,
-	flagsMw: { request: false },
+	flagsMw: { request: true, event: true },
 };
 
 let rootId = '';
@@ -61,15 +55,13 @@ if (Util.isAuth()) {
 if (!rootId) {
 	console.error('[Entry] rootId is not defined');
 } else {
-	const html = $('html');
-	const body = $('body');
-	const rootEl = $(`<div id="${rootId}"></div>`);
-
-	if (!$(`#${rootId}`).length) {
-		body.append(rootEl);
-		html.addClass(rootId);
+	if (!document.getElementById(rootId)) {
+		const rootEl = document.createElement('div');
+		rootEl.id = rootId;
+		document.body.appendChild(rootEl);
+		document.documentElement.classList.add(rootId);
 	};
 
-	const root = createRoot(rootEl.get(0));
+	const root = createRoot(document.getElementById(rootId));
 	root.render(component);
 };

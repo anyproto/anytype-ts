@@ -1,11 +1,11 @@
-import React, { forwardRef, useEffect, useState, useRef, useImperativeHandle } from 'react';
-import $ from 'jquery';
+import React, { forwardRef, useEffect, useLayoutEffect, useState, useRef, useImperativeHandle } from 'react';
 import raf from 'raf';
-import { observer } from 'mobx-react';
 import { Header, Footer, Loader, Block, Deleted, HeadSimple, EditorControls } from 'Component';
-import { I, M, C, S, U, J, Action, keyboard, Dataview, analytics, sidebar, Onboarding } from 'Lib';
+import * as I from 'Interface';
+import * as M from 'Model';
+import Storage from 'Lib/storage';
 
-const PageMainSet = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref) => {
+const PageMainSet = forwardRef<I.PageRef, I.PageComponent>((props, ref) => {
 
 	const [ isLoading, setIsLoading ] = useState(false);
 	const [ isDeleted, setIsDeleted ] = useState(false);
@@ -19,23 +19,36 @@ const PageMainSet = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref)
 	const rootId = keyboard.getRootId(isPopup);
 	const check = U.Data.checkDetails(rootId, rootId, [ 'layout' ]);
 	const idRef = useRef('');
+	const scrollTopRef = useRef(0);
+	const isClosingRef = useRef(false);
+
+	const keydownHandler = useRef<((e: any) => void) | null>(null);
+	const scrollHandler = useRef<(() => void) | null>(null);
 
 	const unbind = () => {
-		const ns = U.Common.getEventNamespace(isPopup);
-		const events = [ 'keydown', 'scroll' ];
+		const container = U.Dom.getScrollContainer(isPopup);
 
-		$(window).off(events.map(it => `${it}.set${ns}`).join(' '));
+		if (keydownHandler.current) {
+			U.Dom.removeEvent(window, 'keydown', keydownHandler.current);
+		};
+
+		if (scrollHandler.current && container) {
+			U.Dom.removeEvent(container, 'scroll', scrollHandler.current);
+		};
 	};
 
 	const rebind = () => {
-		const win = $(window);
-		const ns = U.Common.getEventNamespace(isPopup);
-		const container = U.Common.getScrollContainer(isPopup);
+		const container = U.Dom.getScrollContainer(isPopup);
 
 		unbind();
 
-		win.on(`keydown.set${ns}`, e => onKeyDown(e));
-		container.on(`scroll.set${ns}`, () => onScroll());
+		keydownHandler.current = e => onKeyDown(e);
+		U.Dom.addEvent(window, 'keydown', keydownHandler.current);
+
+		scrollHandler.current = () => onScroll();
+		if (container) {
+			U.Dom.addEvent(container, 'scroll', scrollHandler.current);
+		};
 	};
 
 	const checkDeleted = (): boolean => {
@@ -55,6 +68,7 @@ const PageMainSet = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref)
 
 	const open = () => {
 		idRef.current = rootId;
+		scrollTopRef.current = Storage.getScroll('set', rootId, isPopup);
 		setIsDeleted(false);
 		setIsLoading(true);
 
@@ -70,6 +84,7 @@ const PageMainSet = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref)
 			};
 
 			const object = S.Detail.get(rootId, rootId, []);
+			const revealRef = String(keyboard.getMatch(isPopup).params.revealRef || '');
 
 			headerRef.current?.forceUpdate();
 			headRef.current?.forceUpdate();
@@ -77,7 +92,36 @@ const PageMainSet = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref)
 			S.Common.setRightSidebarState(isPopup, { rootId });
 			setDummy(dummy + 1);
 
+			// Deep link from "Created in": reveal the relation the object was created in
+			if (revealRef) {
+				U.Object.revealCreatedInContextRef(rootId, revealRef, isPopup);
+			};
+
 			resize();
+
+			if (scrollTopRef.current) {
+				const target = scrollTopRef.current;
+				scrollTopRef.current = 0;
+
+				let cnt = 0;
+				const restore = () => {
+					cnt++;
+
+					const container = U.Dom.getScrollContainer(isPopup);
+
+					if (!container) {
+						return;
+					};
+
+					if ((container.scrollHeight > target) || (cnt >= 30)) {
+						container.scrollTop = target;
+					} else {
+						window.setTimeout(restore, 50);
+					};
+				};
+
+				window.setTimeout(restore, 50);
+			};
 
 			if (U.Object.isTypeLayout(object.layout)) {
 				window.setTimeout(() => Onboarding.start('typeResetLayout', isPopup), 50);
@@ -96,6 +140,14 @@ const PageMainSet = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref)
 			return;
 		};
 
+		if (isClosingRef.current) {
+			return;
+		};
+
+		const container = U.Dom.getScrollContainer(isPopup);
+		const top = container?.scrollTop ?? 0;
+
+		Storage.setScroll('set', rootId, top, isPopup);
 		S.Common.getRef('selectionProvider')?.renderSelection();
 	};
 
@@ -104,22 +156,24 @@ const PageMainSet = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref)
 			return;
 		};
 
+		const rootId = keyboard.getRootId(isPopup);
 		const selection = S.Common.getRef('selectionProvider');
 		const ids = selection?.get(I.SelectType.Record) || [];
 		const count = ids.length;
 		const ref = blockRefs.current[J.Constant.blockId.dataview];
-		const { ww, wh } = U.Common.getWindowDimensions();
+		const { ww, wh } = U.Dom.getWindowDimensions();
 
 		keyboard.shortcut('searchText', e, () => {
 			e.preventDefault();
 
-			$(bodyRef.current).find('#dataviewControls .filter .icon.search').trigger('click');
+			const searchIcon = U.Dom.select('#dataviewControls .filter .icon.commonSearch', bodyRef.current) as HTMLElement;
+			searchIcon?.click();
 		});
 
 		keyboard.shortcut('createObject', e, () => {
 			e.preventDefault();
 
-			ref?.ref?.onRecordAdd(e, -1, '', {
+			ref?.getChildNode()?.onRecordAdd(e, -1, '', {
 				horizontal: I.MenuDirection.Center,
 				vertical: I.MenuDirection.Center,
 				rect: { x: ww / 2, y: wh / 2, width: 0, height: 0 },
@@ -133,7 +187,7 @@ const PageMainSet = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref)
 				const records = S.Record.getRecordIds(S.Record.getSubId(rootId, J.Constant.blockId.dataview), '');
 				selection.set(I.SelectType.Record, records);
 
-				$(window).trigger('selectionSet');
+				U.Dom.eventDispatch(window, 'selectionSet');
 			});
 
 			if (count && !S.Menu.isOpen()) {
@@ -173,13 +227,13 @@ const PageMainSet = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref)
 		};
 
 		raf(() => {
-			const container = U.Common.getPageContainer(isPopup);
-			const header = container.find('#header');
-			const cover = container.find('.block.blockCover');
-			const hh = isPopup ? header.height() : J.Size.header;
+			const container = U.Dom.getPageContainer(isPopup);
+			const header = U.Dom.select('#header', container);
+			const cover = U.Dom.select('.block.blockCover', container);
+			const hh = isPopup ? (header?.clientHeight ?? 0) : J.Size.header;
 
-			if (cover.length) {
-				cover.css({ top: hh });
+			if (cover) {
+				U.Dom.css(cover, { top: `${hh}px` });
 			};
 		});
 	};
@@ -236,6 +290,13 @@ const PageMainSet = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref)
 		);
 	};
 
+	useLayoutEffect(() => {
+		isClosingRef.current = false;
+		return () => {
+			isClosingRef.current = true;
+		};
+	}, []);
+
 	useEffect(() => {
 		open();
 		rebind();
@@ -276,6 +337,6 @@ const PageMainSet = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref)
 		</>
 	);
 
-}));
+});
 
 export default PageMainSet;

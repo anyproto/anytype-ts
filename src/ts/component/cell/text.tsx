@@ -1,10 +1,8 @@
 import React, { forwardRef, useRef, useState, useEffect, useImperativeHandle } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
-import { I, S, U, J, keyboard, translate, Relation } from 'Lib';
-import { Input, IconObject, ChatCounter } from 'Component';
+import { Input, IconObject, ChatCounter, Icon } from 'Component';
+import * as I from 'Interface';
 
-const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
+const CellText = forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 
 	const [ isEditing, setIsEditing ] = useState(false);
 	const inputRef = useRef(null);
@@ -39,16 +37,22 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 	};
 
 	const onPaste = (e: any, v: any) => {
+		range.current = inputRef.current.getRange();
+
+		// Do not save immediately on paste: the resulting record update re-renders
+		// the cell and remounts the input mid-edit, blurring and closing the editor
+		// (JS-9181). The value is saved on blur/enter/unmount instead. Date cells
+		// keep the immediate save to sync the calendar menu with the parsed value.
 		if (isDate) {
 			v = fixDateValue(v);
-		};
+			setValue(v);
+			save(v);
 
-		range.current = inputRef.current.getRange();
-		setValue(v);
-		save(v);
-
-		if (isDate && !relation.includeTime) {
-			S.Menu.close('calendar');
+			if (!relation.includeTime) {
+				S.Menu.close('calendar');
+			};
+		} else {
+			setValue(v);
 		};
 	};
 
@@ -171,7 +175,7 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 		val = String(val || '');
 	};
 
-	if (isLongText && !view?.wrapContent) {
+	if (isLongText && !isEditing && isInline && !view?.wrapContent) {
 		val = val.replace(/\n/g, ' ');
 	};
 
@@ -190,7 +194,10 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 					break;
 				};
 
-				case I.DateFormat.ShortUS: {
+				case I.DateFormat.ShortUS:
+				case I.DateFormat.MonthAbbrBeforeDay:
+				case I.DateFormat.Long:
+				case I.DateFormat.Default: {
 					mask.push('99.99.9999');
 					ph.push('mm.dd.yyyy');
 					break;
@@ -209,18 +216,19 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 			};
 
 			EditorComponent = (item: any) => (
-				<Input 
+				<Input
 					key={[ recordId, relation.relationKey, 'input' ].join('-')}
-					ref={inputRef} 
-					id="input" 
-					{...item} 
+					ref={inputRef}
+					id="input"
+					focusOnMount={true}
+					{...item}
 					maskOptions={{
 						mask: mask.join(' '),
 						separator: '.',
 						hourFormat: 12,
 						alias: 'datetime',
-					}} 
-					placeholder={ph.join(' ')} 
+					}}
+					placeholder={ph.join(' ')}
 					onKeyUp={onKeyUpDate}
 				/>
 			);
@@ -230,6 +238,7 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 					key={[ recordId, relation.relationKey, 'input' ].join('-')}
 					ref={inputRef}
 					id="input"
+					focusOnMount={true}
 					{...item}
 					placeholder={placeholder}
 					onKeyDown={onKeyDown}
@@ -256,6 +265,9 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 			let content = null;
 
 			if (name) {
+				if (isUrl && shortUrl) {
+					name = U.String.shortUrl(name, true);
+				};
 				if (textLimit) {
 					name = U.String.shorten(name, textLimit);
 				};
@@ -284,8 +296,8 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 			};
 		};
 
-		if (isUrl && shortUrl) {
-			val = val !== null ? U.String.shortUrl(val, true) : '';
+		if (isUrl) {
+			val = val !== null ? val : '';
 		};
 
 		if (isNumber) {
@@ -300,16 +312,20 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 
 	if (isName) {
 		if (!view || (view && !view.hideIcon)) {
-			icon = (
-				<IconObject 
-					id={[ relation.relationKey, record.id ].join('-')} 
-					size={iconSize} 
-					canEdit={canEdit} 
-					object={record} 
-					noClick={true}
-					menuParam={{ offsetY: 4 }}
-				/>
-			);
+			if (S.Common.isDownloading(record.id) && U.Object.isInFileLayouts(record.layout)) {
+				icon = <Icon className="downloading" />;
+			} else {
+				icon = (
+					<IconObject
+						id={[ relation.relationKey, record.id ].join('-')}
+						size={iconSize}
+						canEdit={canEdit}
+						object={record}
+						noClick={true}
+						menuParam={{ offsetY: 4 }}
+					/>
+				);
+			};
 		};
 
 		if (!isEditing) {
@@ -333,8 +349,8 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 	}, []);
 
 	useEffect(() => {
-		const cell = $(`#${id}`);
-		const card = viewType == I.ViewType.Grid ? null : $(`#record-${record.id}`);
+		const cell = U.Dom.get(id);
+		const card = viewType == I.ViewType.Grid ? null : U.Dom.get(`record-${record.id}`);
 
 		if (isEditing) {
 			let val = value.current;
@@ -349,7 +365,10 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 
 				switch (dateFormat) {
 					case I.DateFormat.ISO: format.push('Y.m.d'); break;
-					case I.DateFormat.ShortUS: format.push('m.d.Y'); break;
+					case I.DateFormat.ShortUS:
+					case I.DateFormat.MonthAbbrBeforeDay:
+					case I.DateFormat.Long:
+					case I.DateFormat.Default: format.push('m.d.Y'); break;
 					default: format.push('d.m.Y'); break;
 				};
 
@@ -379,18 +398,21 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 		} else {
 			setValue(Relation.formatValue(relation, record[relation.relationKey], true));
 
-			cell.find('.cellContent').css({ left: '', right: '' });
+			const cellContent = U.Dom.select('.cellContent', cell);
+			if (cellContent) {
+				U.Dom.css(cellContent, { left: '', right: '' });
+			};
 		};
 
-		cell.toggleClass('isEditing', isEditing);
-		if (card && card.length) {
-			card.toggleClass('isEditing', isEditing);
+		U.Dom.toggleClass(cell, 'isEditing', isEditing);
+		if (card) {
+			U.Dom.toggleClass(card, 'isEditing', isEditing);
 		};
 
 		if (S.Common.cellId) {
-			$(`#${S.Common.cellId}`).addClass('isEditing');
+			U.Dom.addClass(U.Dom.get(S.Common.cellId), 'isEditing');
 		};
-	});
+	}, [ isEditing ]);
 
 	useImperativeHandle(ref, () => ({
 		setEditing: (v: boolean) => setEditingHandler(v),
@@ -408,6 +430,6 @@ const CellText = observer(forwardRef<I.CellRef, I.Cell>((props, ref: any) => {
 		</>
 	);
 
-}));
+});
 
 export default CellText;

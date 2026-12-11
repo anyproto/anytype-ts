@@ -1,27 +1,33 @@
 import React, { forwardRef, useRef, useState, MouseEvent, SyntheticEvent } from 'react';
-import { observer } from 'mobx-react';
 import { DropTarget, Icon, IconObject, ObjectName, Label, ChatCounter } from 'Component';
-import { I, S, U, J, keyboard, Storage, translate } from 'Lib';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
 
 interface Props extends I.WidgetTreeItem {
 	index: number;
 	treeKey: string;
 	style?: any;
 	isSection?: boolean;
-	onClick?(e: React.MouseEvent, props): void;
-	onToggle?(e: React.MouseEvent, props): void;
+	canDrop?: boolean;
+	withSetIcon?: boolean; // mark sets and collections that can't expand, as their results aren't shown in the tree
+	onClick?(e: MouseEvent, props): void;
+	onToggle?(e: MouseEvent, props): void;
 	setActive?(id: string): void;
 	getSubId?(id: string): string;
 	getSubKey?(): string;
 	onContext?(param: any): void;
 };
 
-const TreeItem = observer(forwardRef<{}, Props>((props, ref) => {
+// Left indent of a row at the given depth, shared by every row type so they line up
+export const getTreePaddingLeft = (depth: number): number => {
+	return (depth > 1) ? ((depth - 1) * 8) : 4;
+};
 
-	const { id, parentId, treeKey, depth, style, numChildren, isSection, getSubKey, getSubId, onContext, onClick, onToggle } = props;
+const TreeItem = forwardRef<{}, Props>((props, ref) => {
+
+	const { id, parentId, treeKey, depth, style, numChildren, isSection, canDrop = true, withSetIcon = true, getSubKey, getSubId, onContext, onClick, onToggle } = props;
 	const { space } = S.Common;
 	const nodeRef = useRef(null);
-	const moreRef = useRef(null);
 	const subKey = getSubKey();
 	const subId = getSubId(parentId);
 	const isOpen = Storage.checkToggle(subKey, treeKey);
@@ -29,11 +35,12 @@ const TreeItem = observer(forwardRef<{}, Props>((props, ref) => {
 	const { isReadonly, isArchived, isHidden, type, restrictions, done, layout } = object;
 	const cn = [ 'item', `c${id}`, `depth${depth}` ];
 	const rootId = keyboard.getRootId();
-	const canDrop = S.Block.isAllowed(restrictions, [ I.RestrictionObject.Block ]);
+	const isDroppable = canDrop && S.Block.isAllowed(restrictions, [ I.RestrictionObject.Block ]);
 	const allowedDetails = S.Block.isAllowed(restrictions, [ I.RestrictionObject.Details ]);
-	const paddingLeft = depth > 1 ? (depth - 1) * 8 : 4;
-	const hasMore = false;//U.Space.canMyParticipantWrite();
+	const paddingLeft = getTreePaddingLeft(depth);
 	const isChat = U.Object.isChatLayout(object.layout);
+	const hasDiscussion = !isChat && !!object.discussionId;
+	const counterTargetId = isChat ? id : (hasDiscussion ? object.discussionId : '');
 	const hasUnreadSection = S.Common.checkWidgetSection(I.WidgetSection.Unread);
 	const [ dummy, setDummy ] = useState(0);
 
@@ -53,18 +60,16 @@ const TreeItem = observer(forwardRef<{}, Props>((props, ref) => {
 		e.preventDefault();
 		e.stopPropagation();
 
-		const node = $(nodeRef.current);
-		const element = $(moreRef.current);
+		const node = nodeRef.current;
 
-		onContext({ 
-			node, 
-			element, 
-			withElement, 
-			subId, 
-			objectId: id, 
+		onContext?.({
+			node,
+			element: node,
+			withElement,
+			subId,
+			objectId: id,
 			data: {
-				allowedCollection: true, 
-				allowedExport: true,
+				allowedCollection: true,
 				allowedLinkTo: true,
 			},
 		});
@@ -81,25 +86,20 @@ const TreeItem = observer(forwardRef<{}, Props>((props, ref) => {
 	let arrow = null;
 	let onArrowClick = null;
 	let onContextMenu = null;
-	let more = null;
 	let inner = null;
 
-	if (U.Object.isSetLayout(layout) || (U.Object.isCollectionLayout(layout) && !numChildren)) {
-		arrow = <Icon className="set" />;
+	if (withSetIcon && (U.Object.isSetLayout(layout) || U.Object.isCollectionLayout(layout)) && !numChildren) {
+		arrow = <Icon name="menu/action/set" className="set" />;
 	} else
 	if (numChildren > 0) {
 		onArrowClick = onToggleHandler;
-		arrow = <Icon className="arrow" />;
+		arrow = <Icon name="arrow/select" className="arrow" />;
 	} else {
-		arrow = <Icon className="blank" />;
+		arrow = <Icon name="widget/blank" className="blank" />;
 	};
 
 	if (arrow) {
 		arrow = <div className="arrowWrap" onMouseDown={onArrowClick}>{arrow}</div>;
-	};
-
-	if (hasMore) {
-		more = <Icon ref={moreRef} className="more" tooltipParam={{ text: translate('widgetOptions') }} onMouseDown={e => onContextHandler(e, true)} />;
 	};
 
 	if (isSection) {
@@ -131,12 +131,16 @@ const TreeItem = observer(forwardRef<{}, Props>((props, ref) => {
 					<ObjectName object={object} withPlural={true} />
 				</div>
 
-				{isChat && !hasUnreadSection ? <ChatCounter chatId={id} /> : ''}
-				<div className="buttons">{more}</div>
+				{counterTargetId && !hasUnreadSection ? (
+					<ChatCounter
+						chatId={counterTargetId}
+						mode={hasDiscussion ? U.Object.getDiscussionNotificationMode(U.Space.getSpaceview(), id) : undefined}
+					/>
+				) : ''}
 			</div>
 		);
 
-		if (canDrop) {
+		if (isDroppable) {
 			inner = (
 				<DropTarget
 					cacheKey={treeKey}
@@ -164,6 +168,6 @@ const TreeItem = observer(forwardRef<{}, Props>((props, ref) => {
 		</div>
 	);
 
-}));
+});
 
 export default TreeItem;

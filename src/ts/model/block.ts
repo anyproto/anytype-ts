@@ -1,5 +1,4 @@
-import { I, U } from 'Lib';
-import { observable, intercept, makeObservable } from 'mobx';
+import { observable, makeObservable } from 'mobx';
 
 import BlockContentLayout from './content/layout';
 import BlockContentLink from './content/link';
@@ -12,6 +11,7 @@ import BlockContentFile from './content/file';
 import BlockContentDataview from './content/dataview';
 import { BlockContentTableRow } from './content/table';
 import BlockContentWidget from './content/widget';
+import * as I from 'Interface';
 
 const ContentModel = {
 	layout:		 BlockContentLayout,
@@ -75,7 +75,6 @@ class Block implements I.Block {
 
 		makeObservable(this, {
 			layout: observable,
-			//type: observable,
 			hAlign: observable,
 			vAlign: observable,
 			bgColor: observable,
@@ -83,7 +82,6 @@ class Block implements I.Block {
 			content: observable,
 		});
 
-		intercept(this as any, change => U.Common.intercept(this, change));
 		return this;
 	};
 
@@ -92,7 +90,7 @@ class Block implements I.Block {
 	};
 
 	canHaveChildren (): boolean {
-		return !this.isSystem() && (this.isTextParagraph() || this.isTextList() || this.isTextCallout() || this.isTextQuote());
+		return !this.isSystem() && (this.isTextParagraph() || this.isTextList() || this.isTextToggleHeader() || this.isTextCallout() || this.isTextQuote());
 	};
 
 	canHaveAlign (): boolean {
@@ -150,6 +148,10 @@ class Block implements I.Block {
 
 	canContextMenu(): boolean {
 		return !this.isSystem() && !this.isTable() && !this.isDataview() && !this.isCover() && !this.isChat() && !this.isEmbedExcalidraw();
+	};
+
+	canToggle(): boolean {
+		return this.isTextToggle() || this.isTextToggleHeader();
 	};
 
 	isSystem () {
@@ -377,27 +379,43 @@ class Block implements I.Block {
 	}; 
 	
 	isTextHeader (): boolean {
-		return this.isText() && (this.isTextHeader1() || this.isTextHeader2() || this.isTextHeader3());
+		return this.isText() && (this.isTextHeader1() || this.isTextHeader2() || this.isTextHeader3() || this.isTextToggleHeader());
 	};
-	
+
 	isTextHeader1 (): boolean {
 		return this.isText() && (this.content.style == I.TextStyle.Header1);
 	};
-	
+
 	isTextHeader2 (): boolean {
 		return this.isText() && (this.content.style == I.TextStyle.Header2);
 	};
-	
+
 	isTextHeader3 (): boolean {
 		return this.isText() && (this.content.style == I.TextStyle.Header3);
 	};
 
 	isTextList (): boolean {
-		return this.isTextToggle() || this.isTextNumbered() || this.isTextBulleted() || this.isTextCheckbox();
+		return (this.isText() && (this.isTextToggle() || this.isTextToggleHeader() || this.isTextNumbered() || this.isTextBulleted() || this.isTextCheckbox()));
 	};
 	
 	isTextToggle (): boolean {
 		return this.isText() && (this.content.style == I.TextStyle.Toggle);
+	};
+
+	isTextToggleHeader (): boolean {
+		return this.isText() && (this.isTextToggleHeader1() || this.isTextToggleHeader2() || this.isTextToggleHeader3());
+	};
+
+	isTextToggleHeader1 (): boolean {
+		return this.isText() && (this.content.style == I.TextStyle.ToggleHeader1);
+	};
+
+	isTextToggleHeader2 (): boolean {
+		return this.isText() && (this.content.style == I.TextStyle.ToggleHeader2);
+	};
+
+	isTextToggleHeader3 (): boolean {
+		return this.isText() && (this.content.style == I.TextStyle.ToggleHeader3);
 	};
 	
 	isTextNumbered (): boolean {

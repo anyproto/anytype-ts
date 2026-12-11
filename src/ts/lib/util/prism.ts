@@ -1,4 +1,4 @@
-const Components = require(`prismjs/components.js`);
+import Components from 'prismjs/components.js';
 
 class UtilPrism {
 
@@ -15,7 +15,7 @@ class UtilPrism {
 	 * @param {string} lang - The language key.
 	 * @returns {string[]} The array of dependencies.
 	 */
-	private getDependencies (lang: string): string[] {
+	getDependencies (lang: string): string[] {
 		const result = [];
 		const language = Components.languages[lang] || {};
 		// the type of `require`, `optional`, `alias` is one of `undefined`, `string[]` and `string`

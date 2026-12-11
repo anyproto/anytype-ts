@@ -1,13 +1,12 @@
 import React, { forwardRef, useEffect, useState, useImperativeHandle } from 'react';
-import { observer } from 'mobx-react';
-import { I, S, J, Dataview } from 'Lib';
 import Group from './group';
+import * as I from 'Interface';
 
 interface WidgetViewBoardRefProps {
 	load: (searchIds: string[]) => void;
 };
 
-const WidgetViewBoard = observer(forwardRef<WidgetViewBoardRefProps, I.WidgetViewComponent>((props, ref) => {
+const WidgetViewBoard = forwardRef<WidgetViewBoardRefProps, I.WidgetViewComponent>((props, ref) => {
 
 	const { rootId, block, getView, getObject, getViewLimit, isPreview } = props;
 	const view = getView();
@@ -24,10 +23,9 @@ const WidgetViewBoard = observer(forwardRef<WidgetViewBoardRefProps, I.WidgetVie
 		setSearchIds(searchIds);
 	};
 
-	let groups = Dataview.getGroups(rootId, blockId, view.id, false);
-	if (!isPreview && groups.length > limit) {
-		groups = groups.slice(0, limit);
-	};
+	// "No value" always stays mounted, even while it has no objects or is past the limit,
+	// so its own subscription keeps its count current for this view (GO-7638)
+	const { groups, drawnIds } = Dataview.getWidgetGroups(rootId, blockId, view.id, isPreview ? 0 : limit);
 
 	useEffect(() => load(searchIds), []);
 	useEffect(() => load(searchIds), [ view?.id ]);
@@ -40,15 +38,16 @@ const WidgetViewBoard = observer(forwardRef<WidgetViewBoardRefProps, I.WidgetVie
 		<div className="body">
 			{groups.map(group => (
 				<Group 
-					key={`widget-${view.id}-group-${block.id}-${group.id}`} 
+					key={`widget-${view.id}-group-${block.id}-${view.groupRelationKey}-${group.id}`}
 					{...props}
 					{...group}
+					isHiddenRow={!drawnIds.has(group.id)}
 					searchIds={searchIds}
 				/>
 			))}
 		</div>
 	);
 
-}));
+});
 
 export default WidgetViewBoard;

@@ -1,13 +1,40 @@
 import DOMPurify from 'dompurify';
 import slugify from '@sindresorhus/slugify';
 import parsePhoneNumber from 'libphonenumber-js';
-import { I, U, Mark } from 'Lib';
 
-const TEST_HTML = /<[^>]*>/;
-const UNSAFE_HTML_PATTERN = /<\s*(script|iframe|svg|img|math|object|embed|style|form|input|video|audio|source)\b|<[^>]+\s+on\w+\s*=|<[^>]+\s+style\s*=\s*["'][^"']*(?:javascript:|data:)|<[^>]+\s+(?:src|href|data|action)\s*=\s*["']?\s*(?:javascript:|data:)|<style[^>]*>[^<]*(?:javascript:|data:)/iu;
+// Tags that user content never needs. DOMPurify allows several of them by default (forms, media, canvas...),
+// and svg/math are intentionally kept because KaTeX output relies on them.
+const FORBIDDEN_TAGS = [
+	'meta', 'link', 'base', 'script', 'style', 'noscript', 'template', 'slot',
+	'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'portal',
+	'form', 'input', 'button', 'select', 'option', 'textarea', 'label', 'fieldset',
+	'picture', 'canvas', 'map', 'area', 'dialog', 'marquee',
+];
 const DOMAIN_REGEX = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)?(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[A-Za-z]{2,}(?::\d{1,5})?(?:\/[^\s?#]*)?(?:\?[^\s#]*)?(?:#[^\s]*)?$/;
 const URL_REGEX = /^(?:([a-zA-Z][a-zA-Z0-9+.-]*):([^\s]+)|(?:(?:[^:@\s]+(?::[^@\s]*)?@)?(?:localhost|(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)|(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[A-Za-z]{2,}))(?::\d{1,5})?(?:\/[^\s?#]*)?(?:\?[^\s#]*)?(?:#[^\s]*)?)$/i;
-const ALLOWED_PROTOCOLS = [ 'mailto', 'tel' ];
+const ALLOWED_PROTOCOLS = [ 'mailto', 'tel', 'anytype' ];
+const SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+
+// Characters an email may consist of: ASCII word characters, dot, dash and anything outside the Latin script
+const EMAIL_CHARS_REGEX = /^[-.\w\P{Script_Extensions=Latin}]+$/u;
+
+// Intentionally tight allowlist of TLDs eligible for auto-linking bare (scheme-less)
+// domains. Kept small on purpose so prose like "hey.how" or "readme.md" is not turned
+// into a link. URLs with an explicit scheme (https://…) bypass this list entirely.
+// Word-like ccTLDs (it, in, is, no, be, at, as, so, to, by, us, am) are deliberately
+// omitted to avoid linking sentences glued by a period.
+const AUTO_LINK_TLD = new Set([
+	// Generic
+	'com', 'org', 'net', 'edu', 'gov', 'mil', 'int', 'info', 'biz',
+	'io', 'ai', 'app', 'dev', 'xyz', 'co', 'me', 'tv', 'cc',
+	'online', 'site', 'shop', 'store', 'tech', 'cloud', 'pro',
+
+	// Country-code
+	'uk', 'de', 'fr', 'ru', 'jp', 'cn', 'br', 'au', 'ca', 'nl', 'se', 'ch',
+	'es', 'eu', 'pl', 'pt', 'cz', 'dk', 'fi', 'ie', 'nz', 'kr', 'tw', 'hk',
+	'sg', 'mx', 'ar', 'cl', 'za', 'ua', 'ro', 'hu', 'tr', 'il', 'ae', 'id',
+	'th', 'vn', 'ph', 'my', 'gr',
+]);
 const ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
 class UtilString {
@@ -161,7 +188,7 @@ class UtilString {
 			return '';
 		};
 
-		return String(str || '').replace(/[_-\s]([a-zA-Z])/g, (_, char) => char.toUpperCase()).replace(/^[A-Z]/, char => char.toLowerCase());
+		return String(str || '').replace(/[_-\s\\/]([a-zA-Z])/g, (_, char) => char.toUpperCase()).replace(/^[A-Z]/, char => char.toLowerCase());
 	};
 
 	/**
@@ -261,10 +288,14 @@ class UtilString {
 	 * @returns {string} The hostname without www or original URL.
 	 */
 	shortUrl (url: string, withPath?: boolean): string {
+		if (!url) {
+			return '';
+		};
+
 		let a: any = {};
 		let p = '';
-		try { 
-			a = new URL(url); 
+		try {
+			a = new URL(url);
 			if (withPath) {
 				p = U.String.shortMask(a.pathname, 3, 6);
 			};
@@ -278,7 +309,7 @@ class UtilString {
 	 * @returns {string} The converted string.
 	 */
 	lbBr (s: string) {
-		return s.toString().replace(new RegExp(/\n/gi), '<br/>');
+		return s.toString().replace(/\n/g, '<br/>');
 	};
 
 	/**
@@ -298,6 +329,10 @@ class UtilString {
 	matchUrl (s: string): string {
 		const m = String(s || '').match(URL_REGEX);
 		const ret = String(((m && m.length) ? m[0] : '') || '').trim();
+
+		if (!ret || !this.canAutoLink(ret)) {
+			return '';
+		};
 
 		try {
 			const url = new URL(ret);
@@ -325,10 +360,21 @@ class UtilString {
 			return '';
 		};
 
-		const uc = '\\P{Script_Extensions=Latin}';
-		const m = v.match(new RegExp(`^[-\\.\\w${uc}]+@([-\\.\\w${uc}]+\\.)+[-\\w${uc}]{2,12}$`, 'gu'));
+		if (!EMAIL_CHARS_REGEX.test(v)) {
+			return '';
+		};
 
-		return String(((m && m.length) ? m[0] : '') || '').trim();
+		// local@domain.tld with a 2-12 character tld, located with plain index lookups over characters (code points).
+		// A single pattern needs a repeated group over characters that include the dot, which backtracks exponentially on long input
+		const chars = Array.from(v);
+		const at = chars.indexOf('@', 1);
+		const dot = chars.lastIndexOf('.', chars.length - 3);
+
+		if ((at < 0) || (dot < at + 2) || (chars.length - dot - 1 > 12)) {
+			return '';
+		};
+
+		return v.trim();
 	};
 
 	/**
@@ -338,7 +384,55 @@ class UtilString {
 	 */
 	matchDomain(s: string): string {
 		const m = String(s || '').trim().match(DOMAIN_REGEX);
-		return m ? m[0] : '';
+		const ret = m ? m[0] : '';
+		return (ret && this.canAutoLink(ret)) ? ret : '';
+	};
+
+	/**
+	 * Extracts the bare host (no scheme, credentials, port, path, query or hash)
+	 * from a URL-like string, lowercased.
+	 * @param {string} s - The URL-like string.
+	 * @returns {string} The host or empty string.
+	 */
+	getHost (s: string): string {
+		let host = String(s || '').trim();
+
+		host = host.replace(SCHEME_REGEX, '');	// scheme://
+		host = host.replace(/^[^@/]*@/, '');	// user:pass@
+		host = host.split(/[\/?#]/)[0];			// path / query / hash
+		host = host.split(':')[0];				// port
+
+		return host.toLowerCase();
+	};
+
+	/**
+	 * Decides whether a URL-like token should be auto-converted into a link.
+	 * Bare (scheme-less) domains must end with an approved TLD so that prose like
+	 * "hey.how" or "readme.md" is left as plain text. Tokens with an explicit scheme,
+	 * or pointing at localhost / an IP address, are always allowed.
+	 * @param {string} s - The URL-like token.
+	 * @returns {boolean} True if the token may be auto-linked.
+	 */
+	canAutoLink (s: string): boolean {
+		s = String(s || '');
+
+		// Explicit scheme — user intent is clear, link as-is.
+		if (SCHEME_REGEX.test(s) || ALLOWED_PROTOCOLS.some(p => s.toLowerCase().startsWith(`${p}:`))) {
+			return true;
+		};
+
+		const host = this.getHost(s);
+		if (!host) {
+			return false;
+		};
+
+		// localhost and IPv4 hosts are unambiguous targets.
+		if ((host == 'localhost') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+			return true;
+		};
+
+		const parts = host.split('.');
+		return (parts.length > 1) && AUTO_LINK_TLD.has(parts[parts.length - 1]);
 	};
 
 	/**
@@ -388,11 +482,7 @@ class UtilString {
 	sanitize (s: string, withStyles?: boolean): string {
 		s = String(s || '');
 
-		if (!TEST_HTML.test(s)) {
-			return s;
-		};
-
-		if (!UNSAFE_HTML_PATTERN.test(s)) {
+		if (s.indexOf('<') < 0) {
 			return s;
 		};
 
@@ -400,7 +490,8 @@ class UtilString {
 		const param: any = { 
 			ADD_TAGS: tags,
 			ADD_ATTR: [ 'contenteditable' ],
-			ALLOWED_URI_REGEXP: /^(?:(?:[a-z]+):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
+			FORBID_TAGS: FORBIDDEN_TAGS,
+			ALLOWED_URI_REGEXP: /^(?!\s*(?:javascript|vbscript|data):)(?:(?:[a-z][a-z0-9+.\-]*):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
 			FORBID_ATTR: [],
 		};
 
@@ -458,7 +549,7 @@ class UtilString {
 	 * @returns {boolean} True if RTL, false otherwise.
 	 */
 	checkRtl (s: string): boolean {
-		return /^[\u0591-\u05EA\u05F0-\u05F4\u0600-\u06FF]/.test(s);
+		return /^\s*[\u0591-\u05EA\u05F0-\u05F4\u0600-\u06FF]/.test(s);
 	};
 
 	/**

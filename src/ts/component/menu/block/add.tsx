@@ -1,18 +1,18 @@
 import React, { forwardRef, useEffect, useRef, useImperativeHandle, useState } from 'react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
 import { AutoSizer, CellMeasurer, InfiniteLoader, List, CellMeasurerCache } from 'react-virtualized';
 import { MenuItemVertical, Icon, Cell } from 'Component';
-import { I, C, S, U, J, M, Mark, keyboard, focus, Action, Storage, translate, analytics, Relation } from 'Lib';
+import * as I from 'Interface';
+import * as M from 'Model';
+import Storage from 'Lib/storage';
+import { focus } from 'Lib/focus';
 
 const HEIGHT_ITEM = 32;
 const HEIGHT_SECTION = 42;
-const HEIGHT_DESCRIPTION = 56;
 const LIMIT = 10;
 
-const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
+const MenuBlockAdd = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	
-	const { param, getId, getSize, close, setActive, onKeyDown, position } = props;
+	const { param, getId, getContainer, getSize, close, setActive, onKeyDown, position } = props;
 	const { data, className, classNameWrap } = param;
 	const { rootId, blockId, onSelect, blockCreate } = data;
 	const { filter } = S.Common;
@@ -23,11 +23,11 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	const itemsRef = useRef([]);
 	const emptyLength = useRef(0);
 	const n = useRef(0);
+	const keydownHandler = useRef(null);
 
 	useEffect(() => {
 		rebind();
 		checkFilter();
-		resize();
 
 		return () => {
 			S.Menu.closeAll(J.Menu.add);
@@ -35,12 +35,6 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		};
 	}, [])	;
 	
-	useEffect(() => {
-		checkFilter();
-		resize();
-		setActive();
-	});
-
 	useEffect(() => {
 		const items = getItems();
 		const itemsWithoutSections = items.filter(it => !it.isSection);
@@ -58,18 +52,28 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		loadObjects();
 	}, [ filter.text ]);
 
+	useEffect(() => {
+		checkFilter();
+		position();
+		setActive();
+	});
+
 	const checkFilter = () => {
-		$(`#${getId()}`).toggleClass('withFilter', !!filter);
+		U.Dom.toggleClass(getContainer(), 'withFilter', !!filter);
 	};
-	
+
 	const rebind = () => {
 		unbind();
-		$(window).on('keydown.menu', e => onKeyDown(e));
+		keydownHandler.current = (e: any) => onKeyDown(e);
+		U.Dom.addEvent(window, 'keydown', keydownHandler.current);
 		window.setTimeout(() => setActive(), 15);
 	};
-	
+
 	const unbind = () => {
-		$(window).off('keydown.menu');
+		if (keydownHandler.current) {
+			U.Dom.removeEvent(window, 'keydown', keydownHandler.current);
+			keydownHandler.current = null;
+		};
 	};
 
 	const loadObjects = () => {
@@ -77,7 +81,7 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 		if (!filter) {
 			itemsRef.current = [];
-			setDummy(dummy + 1);
+			setDummy(d => d + 1);
 			return;
 		};
 
@@ -100,7 +104,7 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			limit: J.Constant.limit.menuRecords,
 		}, (message: any) => {
 			itemsRef.current = message.records || [];
-			setDummy(dummy + 1);
+			setDummy(d => d + 1);
 		});
 	};
 
@@ -142,15 +146,15 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		});
 
 		let sections: any[] = [
-			{ id: 'text', name: translate('menuBlockAddSectionText'), children: U.Menu.getBlockText(), isBig: true, withDescription: true },
-			{ id: 'list', name: translate('menuBlockAddSectionList'), children: U.Menu.getBlockList(), isBig: true, withDescription: true },
-			{ id: 'link', name: translate('menuBlockAddSectionLink'), children: U.Menu.getBlockLink(), isBig: true, withDescription: true },
-			{ id: 'media', name: translate('menuBlockAddSectionMedia'), children: U.Menu.getBlockMedia(), isBig: true, withDescription: true },
-			{ id: 'other', name: translate('menuBlockAddSectionOther'), children: U.Menu.getBlockOther(), isBig: true, withDescription: true },
-			{ id: 'type', name: translate('menuBlockAddSectionType'), children: U.Menu.getBlockObject(), isBig: true, withDescription: true },
-			{ id: 'relation', name: translate('menuBlockAddSectionRelations'), children: getRelations(), isBig: false, withDescription: false },
-			{ id: 'object', name: translate('menuBlockAddSectionObject'), children: items, isBig: false, withDescription: false },
-			{ id: 'embed', name: translate('menuBlockAddSectionEmbed'), children: U.Menu.getBlockEmbed(), isBig: false, withDescription: false },
+			{ id: 'text', name: translate('menuBlockAddSectionText'), children: U.Menu.getBlockText() },
+			{ id: 'list', name: translate('menuBlockAddSectionList'), children: U.Menu.getBlockList() },
+			{ id: 'link', name: translate('menuBlockAddSectionLink'), children: U.Menu.getBlockLink() },
+			{ id: 'media', name: translate('menuBlockAddSectionMedia'), children: U.Menu.getBlockMedia() },
+			{ id: 'other', name: translate('menuBlockAddSectionOther'), children: U.Menu.getBlockOther() },
+			{ id: 'type', name: translate('menuBlockAddSectionType'), children: U.Menu.getBlockObject() },
+			{ id: 'relation', name: translate('menuBlockAddSectionRelations'), children: getRelations() },
+			{ id: 'object', name: translate('menuBlockAddSectionObject'), children: items },
+			{ id: 'embed', name: translate('menuBlockAddSectionEmbed'), children: U.Menu.getBlockEmbed() },
 		].map(s => ({ 
 			...s, 
 			children: s.children.map(c => ({
@@ -163,11 +167,11 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			const actions = U.Menu.getActions({ count: 1 });
 
 			if (block.canTurnPage()) {
-				actions.push({ id: 'turnObject', icon: 'object', name: translate('commonTurnIntoObject'), arrow: true });
+				actions.push({ id: 'turnObject', iconParam: { name: 'object' }, name: translate('commonTurnIntoObject'), arrow: true });
 			};
 
 			sections = sections.concat([
-				{ id: 'action', icon: 'action', name: translate('commonActions'), color: '', children: actions },
+				{ id: 'action', iconParam: { name: 'action' }, name: translate('commonActions'), color: '', children: actions },
 			]);
 
 			if (block.canHaveAlign()) {
@@ -179,13 +183,13 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 					restricted.push(I.BlockHAlign.Center);
 				};
 
-				sections.push({ id: 'align', icon: 'align', name: translate('commonAlign'), color: '', children: U.Menu.getHAlign(restricted) });
+				sections.push({ id: 'align', iconParam: { name: 'align' }, name: translate('commonAlign'), color: '', children: U.Menu.getHAlign(restricted) });
 			};
 			if (block.canHaveColor()) {
-				sections.push({ id: 'color', icon: 'color', name: translate('menuBlockAddSectionTextColor'), color: '', children: U.Menu.getTextColors() });
+				sections.push({ id: 'color', iconParam: { name: 'color' }, name: translate('menuBlockAddSectionTextColor'), color: '', children: U.Menu.getTextColors() });
 			};
 			if (block.canHaveBackground()) {
-				sections.push({ id: 'bgColor', icon: 'bgColor', name: translate('menuBlockAddSectionBackgroundColor'), color: '', children: U.Menu.getBgColors() });
+				sections.push({ id: 'bgColor', iconParam: { name: 'bgColor' }, name: translate('menuBlockAddSectionBackgroundColor'), color: '', children: U.Menu.getBgColors() });
 			};
 			
 			sections = U.Menu.sectionsFilter(sections, filter.text);
@@ -249,13 +253,16 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		const menuParam: I.MenuParam = Object.assign(getMenuParam(), {
 			menuKey: item.itemId,
 			isSub: true,
-			element: `#${getId()} #item-${item.id}`,
+			element: `#${getId()} #item-${U.Common.esc(item.id)}`,
 		});
 
 		menuParam.data = Object.assign(menuParam.data, {
 			position,
 			onSelect: () => {
-				$(`#block-${blockId} .value`).text(text);
+				const blockValue = U.Dom.select(`#block-${U.Common.esc(blockId)} .value`);
+				if (blockValue) {
+					blockValue.textContent = text;
+				};
 
 				U.Data.blockSetText(rootId, block.id, text, block.content.marks, true, () => {
 					focus.set(blockId, { from: length, to: length });
@@ -268,7 +275,7 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 		let menuId = '';
 
-		switch (item.itemId) {	
+		switch (item.itemId) {
 			case 'move': {
 				menuId = 'searchObject';
 				menuParam.offsetY = -36;
@@ -291,8 +298,7 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 						{ relationKey: 'recommendedLayout', condition: I.FilterCondition.In, value: U.Object.getPageLayouts() },
 					],
 					onClick: (item: any) => {
-						menuParam.data.onSelect();
-
+						menuParam.data.onSelect?.();
 						moveToPage(item.id);
 						close();
 					},
@@ -322,7 +328,6 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		
 		keyboard.setFocus(false);
 
-		const win = $(window);
 		const text = String(data.text || '');
 		const length = text.length;
 		const onCommand = (id: string) => {
@@ -338,7 +343,7 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		let marks = data.marks || [];
 		let position = length ? I.BlockPosition.Bottom : I.BlockPosition.Replace; 
 
-		const rect = $(`#${getId()}`).get(0).getBoundingClientRect();
+		const rect = U.Dom.getElementRect(getContainer());
 		const menuParam: I.MenuParam = Object.assign(getMenuParam(), {
 			menuKey: item.itemId,
 			rect,
@@ -348,7 +353,10 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		menuParam.data = Object.assign(menuParam.data, {
 			position,
 			onSelect: () => {
-				$(`#block-${blockId} .value`).text(text);
+				const blockValue = U.Dom.select(`#block-${U.Common.esc(blockId)} .value`);
+				if (blockValue) {
+					blockValue.textContent = text;
+				};
 
 				U.Data.blockSetText(rootId, block.id, text, block.content.marks, true, () => {
 					focus.set(blockId, { from: length, to: length });
@@ -384,7 +392,7 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			if (item.isAction) {
 				switch (item.itemId) {
 					case 'download':
-						Action.downloadFile(block.getTargetObjectId(), analytics.route.menuAdd, block.isFileImage());
+						Action.downloadFile(block.getTargetObjectId(), analytics.route.menuAdd);
 						break;
 
 					case 'copy':
@@ -425,26 +433,17 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 						break;
 					};
 
-					case 'existingPage': {
+					case 'existingPage':
+					case 'existingFile': {
+						const condition = item.itemId == 'existingPage' ? I.FilterCondition.NotIn : I.FilterCondition.In;
+
 						menuId = 'searchObject';
 						menuParam.data = Object.assign(menuParam.data, {
-							canAdd: true,
 							type: I.NavigationType.Link,
+							placeholder: translate('commonSearchObjects'),
 							withPlural: true,
 							filters: [
-								{ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: U.Object.getFileLayouts() },
-							],
-						});
-						break;
-					};
-
-					case 'existingFile': {
-						menuId = 'searchObject';
-						menuParam.data = Object.assign(menuParam.data, {
-							canAdd: true,
-							type: I.NavigationType.Link,
-							filters: [
-								{ relationKey: 'resolvedLayout', condition: I.FilterCondition.In, value: U.Object.getFileLayouts() },
+								{ relationKey: 'resolvedLayout', condition, value: U.Object.getFileLayouts() },
 							],
 						});
 						break;
@@ -580,32 +579,32 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 					keyboard.setFocus(false);
 
 					blockCreate(blockId, position, param, (newBlockId: string) => {
-						window.setTimeout(() => { 
-							const element = $(`#block-${newBlockId}`);
+						window.setTimeout(() => {
+							const element = U.Dom.get(`block-${newBlockId}`);
 
 							// Auto-open BlockRelation suggest menu
 							if ((param.type == I.BlockType.Relation) && !param.content.key) {
-								element.find(`.info`).trigger('click');
+								U.Dom.select('.info', element)?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 							};
 
 							// Auto-open BlockEmbed edit mode
 							if (param.type == I.BlockType.Embed) {
-								element.find(`.focusable`).trigger('edit');
+								U.Dom.select('.focusable', element)?.dispatchEvent(new CustomEvent('edit', { bubbles: true }));
 							};
 
 							// Auto-open BlockDataview source menu
 							if (param.type == I.BlockType.Dataview) {
-								win.trigger(`setDataviewSource.${newBlockId}`);
+								U.Dom.eventDispatch(window, 'setDataviewSource');
 							};
 
-							// Auto-open BlockFile upload dialog
+							// Auto-open BlockFile media picker menu
 							if (param.type == I.BlockType.File) {
-								element.find(`.fileWrap`).trigger('mousedown');
+								U.Dom.select('.mediaPlaceholder', element)?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 							};
 
 							// Auto-focus bookmark input field
 							if (param.type == I.BlockType.Bookmark) {
-								element.find('.urlToggle').trigger('click');
+								U.Dom.select('.urlToggle', element)?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 							};
 						}, S.Menu.getTimeout());
 					});
@@ -622,7 +621,10 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		marks = Mark.adjust(marks, filter.from - 1, -1);
 
 		// Hack to prevent onBlur save
-		$(`#block-${blockId} #value`).first().text(text);
+		const blockValueEl = U.Dom.select(`#block-${U.Common.esc(blockId)} #value`);
+		if (blockValueEl) {
+			blockValueEl.textContent = text;
+		};
 		U.Data.blockSetText(rootId, blockId, text, marks, true, cb);
 	};
 
@@ -637,27 +639,23 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		U.Data.moveToPage(rootId, ids, typeId, analytics.route.powertool);
 	};
 
-	const resize = () => {
+	const beforePosition = () => {
 		const items = getItems().slice(0, LIMIT);
-		const obj = $(`#${getId()} .content`);
-		
+		const content = U.Dom.select('.content', getContainer());
+
 		let height = 16;
 		for (let i = 0; i < items.length; ++i) {
 			height += getRowHeight(items[i], i);
 		};
 		height = Math.max(HEIGHT_ITEM + 18, height);
 
-		obj.css({ height });
-		position();
+		U.Dom.css(content, { height: `${height}px` });
 	};
 
 	const getRowHeight = (item: any, index: number) => {
 		let h = HEIGHT_ITEM;
 		if (item.isSection && (index > 0)) {
 			h = HEIGHT_SECTION;
-		} else 
-		if (item.withDescription) {
-			h = HEIGHT_DESCRIPTION;
 		};
 		return h;
 	};
@@ -708,11 +706,11 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 					onMouseEnter={e => onMouseEnter(e, item)} 
 					style={param.style}
 				>
-					<Icon className="plus" />
+					<Icon name="plus/menu" className="plus" />
 					<div className="name">{item.name}</div>
 				</div>
 			);
-		} else 
+		} else
 		if (item.isRelation) {
 			content = (
 				<div 
@@ -737,7 +735,6 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 							getRecord={() => S.Detail.get(rootId, rootId, [ item.relationKey ])}
 							viewType={I.ViewType.Grid}
 							idPrefix={getId()}
-							pageContainer={U.Common.getCellContainer('menuBlockAdd')}
 							readonly={true}
 							canOpen={false}
 							placeholder={translate('placeholderCellCommon')}
@@ -762,28 +759,22 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 				item.inner = <div className={icn.join(' ')} />;
 			};
 
-			if (item.isBig) {
-				cn.push('isBig');
-			};
-
 			if (item.isHidden) {
 				cn.push('isHidden');
 			};
 
 			if (item.isObject) {
 				item.object = { ...item, layout: I.ObjectLayout.Type };
-				item.iconSize = 40;
 			};
 			
 			content = (
-				<MenuItemVertical 
-					key={[ item.id, index ].join('-')} 
-					{...item} 
+				<MenuItemVertical
+					key={[ item.id, index ].join('-')}
+					{...item}
 					index={index}
 					className={cn.join(' ')}
-					withDescription={item.withDescription} 
-					onMouseEnter={e => onMouseEnter(e, item)} 
-					onClick={e => onClick(e, item)} 
+					onMouseEnter={e => onMouseEnter(e, item)}
+					onClick={e => onClick(e, item)}
 					style={param.style}
 				/>
 			);
@@ -791,7 +782,8 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 		return (
 			<CellMeasurer
-				{...param}
+				key={param.key}
+				parent={param.parent}
 				cache={cache.current}
 				columnIndex={0}
 				rowIndex={index}
@@ -804,6 +796,7 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	useImperativeHandle(ref, () => ({
 		rebind,
 		unbind,
+		beforePosition,
 		getItems,
 		getIndex: () => n.current,
 		setIndex: (i: number) => n.current = i,
@@ -848,6 +841,6 @@ const MenuBlockAdd = observer(forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		</div>
 	);
 	
-}));
+});
 
 export default MenuBlockAdd;

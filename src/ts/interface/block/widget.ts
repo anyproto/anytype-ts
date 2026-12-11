@@ -1,4 +1,4 @@
-import { I } from 'Lib';
+import * as I from 'Interface';
 
 export enum WidgetSection {
 	Pin			 = 0,
@@ -6,15 +6,23 @@ export enum WidgetSection {
 	Unread		 = 2,
 	RecentEdit	 = 3,
 	Bin			 = 4,
+	MyFavorites	 = 5,
+	Tree		 = 6,
 };
+
+export const FIXED_WIDGET_SECTIONS: WidgetSection[] = [
+	WidgetSection.Pin,
+	WidgetSection.Unread,
+];
 
 export interface WidgetSectionParam {
-	id: I.WidgetSection; 
-	isClosed: boolean; 
+	id: I.WidgetSection;
+	isClosed: boolean;
 	isHidden: boolean;
+	view?: string;
 };
 
-export enum WidgetLayout { 
+export enum WidgetLayout {
 	Link	 	 = 0,
 	Tree	 	 = 1,
 	List		 = 2,
@@ -25,9 +33,15 @@ export enum WidgetLayout {
 	Object		 = 101,
 };
 
+export enum SidebarView {
+	Widgets		= 'widgets',
+	Links		= 'links',
+};
+
 export interface WidgetComponent {
 	parent?: I.Block;
 	block?: I.Block;
+	rootId?: string;
 	isPreview?: boolean;
 	canCreate?: boolean;
 	canEdit?: boolean;
@@ -68,12 +82,28 @@ export interface WidgetTreeItem extends I.WidgetComponent {
 	depth: number; // the depth of the node in the tree
 	numChildren: number; // the number of children of the node
 	isSection?: boolean;
+	isMore?: boolean; // the "Show more" row closing a paged list of children
 	branch: string;
+};
+
+/**
+ * Where a tree widget takes its nodes from: the links of its target object by default,
+ * or the created-in hierarchy for the Tree sidebar section.
+ * Sorted levels are loaded with a regular subscription, which leaves out hidden, archived and
+ * deleted objects, so a source returning sorts must only return ids that pass those filters.
+ */
+export interface WidgetTreeSource {
+	isLoading: boolean;
+	getRootIds: () => string[];
+	getChildIds: (node: I.WidgetTreeDetails) => string[];
+	getSorts: (depth: number) => I.Sort[]; // empty keeps the id order
+	getPageSize: (depth: number) => number; // 0 shows all children without "Show more"
 };
 
 export interface WidgetTreeDetails { 
 	id: string; 
 	type: string; 
+	layout?: I.ObjectLayout;
 	links: string[];
 	isSection?: boolean;
 };

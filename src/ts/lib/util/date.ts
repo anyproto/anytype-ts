@@ -1,4 +1,4 @@
-import { I, U, J, S, translate } from 'Lib';
+import * as I from 'Interface';
 
 /**
  * Utility class for date and time manipulation, formatting, and calculations.
@@ -80,7 +80,10 @@ class UtilDate {
 				break;
 			};
 
-			case I.DateFormat.ShortUS: {
+			case I.DateFormat.ShortUS:
+			case I.DateFormat.MonthAbbrBeforeDay:
+			case I.DateFormat.Long:
+			case I.DateFormat.Default: {
 				[ m, d, y ] = String(date || '').split('.');
 				break;
 			};
@@ -415,6 +418,66 @@ class UtilDate {
 		const s = Number(this.date('s', time));
 		
 		return this.timestamp(y, m, d, h, i, s);
+	};
+
+	/**
+	 * Parses a time string into hour and minute components.
+	 * Accepts 24h values (14:30) and 12h values with a meridiem suffix (2:30 PM).
+	 * Inputmask placeholders (_) are stripped, so partially typed values simply fail to parse.
+	 * @param {string} value - The time string.
+	 * @returns {{ h: number, i: number } | null} The parsed components, or null when the value is not a complete valid time.
+	 */
+	parseTime (value: string): { h: number, i: number } | null {
+		const v = String(value || '').replace(/_/g, '').trim();
+		const match = v.match(/^(\d{1,2}):(\d{1,2})\s*(am|pm)?$/i);
+
+		if (!match) {
+			return null;
+		};
+
+		const meridiem = String(match[3] || '').toLowerCase();
+		const i = Number(match[2]);
+
+		let h = Number(match[1]);
+
+		if ((i < 0) || (i > 59)) {
+			return null;
+		};
+
+		if (meridiem) {
+			if ((h < 1) || (h > 12)) {
+				return null;
+			};
+
+			h = h % 12;
+
+			if (meridiem == 'pm') {
+				h += 12;
+			};
+		} else
+		if ((h < 0) || (h > 23)) {
+			return null;
+		};
+
+		return { h, i };
+	};
+
+	/**
+	 * Applies a time string to the date part of a timestamp, dropping seconds.
+	 * @param {number} t - The base Unix timestamp.
+	 * @param {string} value - The time string, see parseTime.
+	 * @returns {number | null} The new Unix timestamp, or null when the time string is invalid.
+	 */
+	withTime (t: number, value: string): number | null {
+		const time = this.parseTime(value);
+
+		if (!time) {
+			return null;
+		};
+
+		const { d, m, y } = this.getCalendarDateParam(t);
+
+		return this.timestamp(y, m, d, time.h, time.i, 0);
 	};
 
 	/**

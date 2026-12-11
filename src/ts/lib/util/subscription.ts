@@ -1,5 +1,51 @@
-import { I, S, J, C, U, Action, Relation } from 'Lib';
 import sha1 from 'sha1';
+import * as I from 'Interface';
+
+/**
+ * Computes the next record id list for a SubscriptionAdd / SubscriptionPosition event.
+ * Returns null when the list must not change.
+ *
+ * A SubscriptionAdd for an id that is already in the list keeps the client's position:
+ * optimistic inserts pick the index the user chose, and in manually ordered views the
+ * middleware position must not override it. Sorted subscriptions are the exception —
+ * there the middleware position is authoritative, and keeping the optimistic position
+ * desyncs the client from the subscription window permanently, because follow-up
+ * SubscriptionPosition events are only sent when the order changes middleware-side (GO-7387).
+ *
+ * @param {string[]} records - The current record id list.
+ * @param {string} id - The record id from the event.
+ * @param {string} afterId - The id to place the record after; empty string means head.
+ * @param {boolean} isAdding - Whether the event is a SubscriptionAdd (vs SubscriptionPosition).
+ * @param {boolean} isSorted - Whether the subscription order is defined by explicit view sorts.
+ * @returns {string[] | null} The new record id list, or null when no change should be applied.
+ */
+export const applySubscriptionPosition = (records: string[], id: string, afterId: string, isAdding: boolean, isSorted: boolean): string[] | null => {
+	const oldIndex = records.indexOf(id);
+
+	if (isAdding && (oldIndex >= 0) && !isSorted) {
+		return null;
+	};
+
+	records = [ ...records ];
+
+	let newIndex = records.indexOf(afterId);
+
+	if (!afterId) {
+		newIndex = 0;
+	} else
+	if ((newIndex >= 0) && (newIndex < oldIndex)) {
+		newIndex++;
+	};
+
+	if (oldIndex < 0) {
+		records.splice(afterId ? newIndex + 1 : 0, 0, id);
+	} else
+	if (oldIndex !== newIndex) {
+		records.splice(newIndex < 0 ? records.length + newIndex : newIndex, 0, records.splice(oldIndex, 1)[0]);
+	};
+
+	return records;
+};
 
 /**
  * Utility class for managing subscriptions, search, and data synchronization in the application.
@@ -8,6 +54,7 @@ import sha1 from 'sha1';
 class UtilSubscription {
 
 	private map = new Map<string, string>();
+	private spaceSubIds: Set<string> = new Set();
 
 	/**
 	 * Generates a SHA-1 hash from the provided arguments.
@@ -17,6 +64,16 @@ class UtilSubscription {
 	makeHash (...args: any[]): string {
 		args = args || [];
 		return sha1(JSON.stringify(args));
+	};
+
+	/**
+	 * Returns a space-qualified subscription ID by appending the spaceId.
+	 * @param {string} subId - The base subscription ID.
+	 * @param {string} [spaceId] - Optional space ID; defaults to S.Common.space.
+	 * @returns {string} The space-qualified subscription ID.
+	 */
+	spaceSubId (subId: string, spaceId?: string): string {
+		return [ subId, spaceId || S.Common.space ].join('-');
 	};
 
 	/**
@@ -58,6 +115,28 @@ class UtilSubscription {
 	};
 
 	/**
+	 * Applies the position stashed for a position-locked record and releases the lock.
+	 * Called when inline name editing of a freshly created record ends, moving the row
+	 * to the position the middleware reported while the lock was held (GO-7387).
+	 * @param {string} subId - The subscription ID.
+	 */
+	applyPendingPosition (subId: string) {
+		const lock = S.Record.getPositionLock(subId, '');
+
+		S.Record.positionLockClear(subId, '');
+
+		if (!lock || !lock.hasPending) {
+			return;
+		};
+
+		const records = applySubscriptionPosition(S.Record.getRecordIds(subId, ''), lock.id, lock.afterId, false, true);
+
+		if (records) {
+			S.Record.recordsSet(subId, '', records);
+		};
+	};
+
+	/**
 	 * Returns the default filters for a subscription/search, based on provided parameters.
 	 * @param {any} param - Parameters for filter construction.
 	 * @returns {any[]} The array of filter objects.
@@ -76,9 +155,14 @@ class UtilSubscription {
 		const filters = U.Common.objectCopy(param.filters || []);
 		
 		let skipLayouts = [];
+		let ignoreChat = param.ignoreChat;
 
-		if (spaceview.isChat || spaceview.isOneToOne) {
-			skipLayouts = skipLayouts.concat([ I.ObjectLayout.Chat, I.ObjectLayout.ChatOld ]);
+		if (undefined === ignoreChat) {
+			ignoreChat = spaceview.isOneToOne;
+		};
+
+		if (ignoreChat) {
+			skipLayouts = skipLayouts.concat([ I.ObjectLayout.Chat, I.ObjectLayout.ChatOld, I.ObjectLayout.Discussion ]);
 		};
 
 		if (skipLayouts.length) {
@@ -126,6 +210,14 @@ class UtilSubscription {
 
 		if (keys.includes('layout')) {
 			keys.push('resolvedLayout');
+		};
+
+		// createdInContext is only half the story: the locator is what lets "Created in" deep-link
+		// to the block, message or relation rather than just opening the context object. A view's
+		// relation list never names it (it is a hidden relation), so pair it here — otherwise a
+		// dataview column, widget or list renders the property but degrades to a plain open.
+		if (keys.includes('createdInContext')) {
+			keys.push('createdInContextRef');
 		};
 
 		return keys;
@@ -279,10 +371,11 @@ class UtilSubscription {
 		};
 
 		C.ObjectSubscribeIds(spaceId, subId, ids, keys, noDeps, (message: any) => {
+			const idxMap = new Map<string, number>(ids.map((id, i) => [ id, i ]));
 			(message.records || []).sort((c1: any, c2: any) => {
-				const i1 = ids.indexOf(c1.id);
-				const i2 = ids.indexOf(c2.id);
-				if (i1 > i2) return 1; 
+				const i1 = idxMap.get(c1.id) ?? ids.length;
+				const i2 = idxMap.get(c2.id) ?? ids.length;
+				if (i1 > i2) return 1;
 				if (i1 < i2) return -1;
 				return 0;
 			});
@@ -294,7 +387,7 @@ class UtilSubscription {
 	};
 
 	/**
-	 * Performs a search for objects matching the given parameters.
+	 * Performs a search for objects matching the given parameters without highlight metadata.
 	 * @param {Partial<I.SearchSubscribeParam> & { fullText?: string }} param - Search parameters.
 	 * @param {(message: any) => void} [callBack] - Optional callback for search results.
 	 */
@@ -389,9 +482,9 @@ class UtilSubscription {
 	 * Creates global subscriptions for the current account.
 	 * @param {() => void} [callBack] - Optional callback after creation.
 	 */
-	createGlobal (callBack?: () => void) {
+	createGlobal (callBack?: () => void, lite?: boolean) {
 		const { account } = S.Auth;
-	
+
 		if (!account) {
 			callBack?.();
 			return;
@@ -436,9 +529,36 @@ class UtilSubscription {
 				noDeps: true,
 				crossSpace: true,
 			},
+			{
+				subId: J.Constant.subId.discussionGlobal,
+				filters: [
+					{ relationKey: 'discussionId', condition: I.FilterCondition.NotEmpty, value: null },
+				],
+				keys: this.discussionRelationKeys(),
+				noDeps: true,
+				crossSpace: true,
+				onSubscribe: message => {
+					(message.records || []).forEach(it => {
+						S.Chat.discussionParentMapSet(it.spaceId, it.id, it.discussionId);
+					});
+				},
+			},
 		];
-
-		this.createList(list, () => this.createSubSpace(null, callBack));
+		
+		// Lite (quick search panel boot) keeps this whole list: the search popup's Messages
+		// scope gates its chip on the cross-space chat subscriptions, and resolves the chat
+		// behind every message row through them. Lite drops only the per-space subSpace
+		// fan-out below (one subscription per space), which serves vault UI that window
+		// never renders
+		this.destroyList(list.map(it => it.subId), true, () => {
+			this.createList(list, () => {
+				if (lite) {
+					callBack?.();
+				} else {
+					this.createSubSpace(null, callBack);
+				};
+			});
+		});
 	};
 
 	/**
@@ -473,8 +593,12 @@ class UtilSubscription {
 				U.Space.getParticipantId(space.targetSpaceId, account.id),
 			];
 
-			if (!skipIds.includes(space.spaceDashboardId)) {
-				ids.push(space.spaceDashboardId);
+			if (space.isOneToOne && space.oneToOneIdentity) {
+				ids.push(U.Space.getParticipantId(space.targetSpaceId, space.oneToOneIdentity));
+			};
+
+			if (!skipIds.includes(space.homepage)) {
+				ids.push(space.homepage);
 			};
 
 			list.push({
@@ -484,11 +608,17 @@ class UtilSubscription {
 				filters: [
 					{ relationKey: 'id', condition: I.FilterCondition.In, value: ids },
 				],
+				// these objects are looked up by id, not discovered: a hidden flag must not drop
+				// the own participant, or every ownership check reads it as missing
+				ignoreHidden: false,
+				ignoreArchived: false,
 				noDeps: true,
 			});
 		});
 
-		this.createList(list, callBack);
+		this.destroyList(list.map(it => it.subId), true, () => {
+			this.createList(list, callBack);
+		});
 	};
 
 	/**
@@ -499,7 +629,7 @@ class UtilSubscription {
 		const spaceview = U.Space.getSpaceview();
 		const list: any[] = [
 			{
-				subId: J.Constant.subId.deleted,
+				subId: this.spaceSubId(J.Constant.subId.deleted),
 				keys: [],
 				filters: [
 					{ relationKey: 'isDeleted', condition: I.FilterCondition.Equal, value: true },
@@ -508,7 +638,7 @@ class UtilSubscription {
 				noDeps: true,
 			},
 			{
-				subId: J.Constant.subId.archived,
+				subId: this.spaceSubId(J.Constant.subId.archived),
 				keys: [],
 				filters: [
 					{ relationKey: 'isArchived', condition: I.FilterCondition.Equal, value: true },
@@ -517,17 +647,17 @@ class UtilSubscription {
 				noDeps: true,
 			},
 			{
-				subId: J.Constant.subId.type,
+				subId: this.spaceSubId(J.Constant.subId.type),
 				keys: this.typeRelationKeys(false),
 				filters: [
 					{ relationKey: 'resolvedLayout', condition: I.FilterCondition.Equal, value: I.ObjectLayout.Type },
 				],
 				sorts: [
 					{ relationKey: 'orderId', type: I.SortType.Asc, empty: I.EmptyType.End },
-					{ 
-						relationKey: 'uniqueKey', 
-						type: I.SortType.Custom, 
-						customOrder: U.Data.typeSortKeys(spaceview.isChat || spaceview.isOneToOne),
+					{
+						relationKey: 'uniqueKey',
+						type: I.SortType.Custom,
+						customOrder: U.Data.typeSortKeys(spaceview.isOneToOne),
 					},
 					{ relationKey: 'name', type: I.SortType.Asc },
 				],
@@ -542,7 +672,7 @@ class UtilSubscription {
 				},
 			},
 			{
-				subId: J.Constant.subId.chat,
+				subId: this.spaceSubId(J.Constant.subId.chat),
 				keys: this.chatRelationKeys(),
 				filters: [
 					{ relationKey: 'resolvedLayout', condition: I.FilterCondition.Equal, value: I.ObjectLayout.Chat },
@@ -554,12 +684,29 @@ class UtilSubscription {
 				noDeps: true,
 			},
 			{
-				subId: J.Constant.subId.recentEditMe,
+				subId: this.spaceSubId(J.Constant.subId.discussion),
+				keys: this.discussionRelationKeys(),
+				filters: [
+					{ relationKey: 'discussionId', condition: I.FilterCondition.NotEmpty, value: null },
+				],
+				sorts: [
+					{ relationKey: 'lastMessageDate', type: I.SortType.Desc, format: I.RelationType.Date, includeTime: true },
+					{ relationKey: 'name', type: I.SortType.Asc },
+				],
+				noDeps: true,
+				onSubscribe: message => {
+					(message.records || []).forEach(it => {
+						S.Chat.discussionParentMapSet(it.spaceId, it.id, it.discussionId);
+					});
+				},
+			},
+			{
+				subId: this.spaceSubId(J.Constant.subId.recentEditMe),
 				filters: [
 					{ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: U.Object.getFileAndSystemLayouts().concat(I.ObjectLayout.Participant).filter(it => !U.Object.isTypeLayout(it)) },
 					{ relationKey: 'recommendedLayout', condition: I.FilterCondition.NotIn, value: [ I.ObjectLayout.Participant ] },
 					{ relationKey: 'type.uniqueKey', condition: I.FilterCondition.NotEqual, value: J.Constant.typeKey.template },
-					{ relationKey: 'lastModifiedDate', condition: I.FilterCondition.Greater, value: spaceview.createdDate + 10 },
+					{ relationKey: 'lastModifiedDate', condition: I.FilterCondition.Greater, value: spaceview.createdDate + 10, includeTime: true },
 					{ relationKey: 'lastModifiedBy', condition: I.FilterCondition.Equal, value: U.Space.getCurrentParticipantId() },
 				],
 				sorts: [
@@ -570,12 +717,12 @@ class UtilSubscription {
 				limit: 10,
 			},
 			{
-				subId: J.Constant.subId.recentEditAll,
+				subId: this.spaceSubId(J.Constant.subId.recentEditAll),
 				filters: [
 					{ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: U.Object.getFileAndSystemLayouts().concat(I.ObjectLayout.Participant).filter(it => !U.Object.isTypeLayout(it)) },
 					{ relationKey: 'recommendedLayout', condition: I.FilterCondition.NotIn, value: [ I.ObjectLayout.Participant ] },
 					{ relationKey: 'type.uniqueKey', condition: I.FilterCondition.NotEqual, value: J.Constant.typeKey.template },
-					{ relationKey: 'lastModifiedDate', condition: I.FilterCondition.Greater, value: spaceview.createdDate + 10 },
+					{ relationKey: 'lastModifiedDate', condition: I.FilterCondition.Greater, value: spaceview.createdDate + 10, includeTime: true },
 				],
 				sorts: [
 					{ relationKey: 'lastModifiedDate', type: I.SortType.Desc, format: I.RelationType.Date, includeTime: true },
@@ -585,7 +732,7 @@ class UtilSubscription {
 				limit: 10,
 			},
 			{
-				subId: J.Constant.subId.relation,
+				subId: this.spaceSubId(J.Constant.subId.relation),
 				keys: J.Relation.relation,
 				filters: [
 					{ relationKey: 'resolvedLayout', condition: I.FilterCondition.Equal, value: I.ObjectLayout.Relation },
@@ -601,7 +748,7 @@ class UtilSubscription {
 				},
 			},
 			{
-				subId: J.Constant.subId.option,
+				subId: this.spaceSubId(J.Constant.subId.option),
 				keys: this.optionRelationKeys(false),
 				filters: [
 					{ relationKey: 'resolvedLayout', condition: I.FilterCondition.Equal, value: I.ObjectLayout.Option },
@@ -609,7 +756,7 @@ class UtilSubscription {
 				noDeps: true,
 			},
 			{
-				subId: J.Constant.subId.participant,
+				subId: this.spaceSubId(J.Constant.subId.participant),
 				keys: this.participantRelationKeys(),
 				filters: [
 					{ relationKey: 'resolvedLayout', condition: I.FilterCondition.Equal, value: I.ObjectLayout.Participant },
@@ -622,7 +769,13 @@ class UtilSubscription {
 			},
 		];
 
-		this.createList(list, () => this.createTypeCheck(callBack));
+		const oldIds = [ ...this.spaceSubIds ];
+
+		this.destroyList(oldIds, true, () => {
+			this.spaceSubIds.clear();
+			list.forEach(it => this.spaceSubIds.add(it.subId));
+			this.createList(list, () => this.createTypeCheck(callBack));
+		});
 	};
 
 	/**
@@ -704,12 +857,25 @@ class UtilSubscription {
 		};
 	};
 
+	destroyTypeCheck (callBack?: () => void) {
+		const ids = S.Record.getTypes().map(type => this.typeCheckSubId(type.uniqueKey));
+		this.destroyList(ids, true, callBack);
+	};
+
 	/**
 	 * Destroys all active subscriptions and optionally clears state.
 	 * @param {() => void} [callBack] - Optional callback after destruction.
 	 */
 	destroyAll (callBack?: () => void): void {
 		this.destroyList([ ...this.map.keys() ], true, callBack);
+	};
+
+	/**
+	 * Clears all internal subscription state immediately without making gRPC calls.
+	 */
+	clear (): void {
+		this.map.clear();
+		this.spaceSubIds.clear();
 	};
 
 	/**
@@ -778,16 +944,44 @@ class UtilSubscription {
 		return J.Relation.default.concat([ 'source', 'picture', 'widthInPixels', 'heightInPixels', 'syncStatus', 'syncError' ]);
 	};
 
+	/**
+	 * Returns the relation keys for the discussion-parent subscription.
+	 * @returns {string[]} The list of relation keys.
+	 */
+	discussionRelationKeys () {
+		return J.Relation.default.concat([ 'snippet', 'lastMessageDate', 'unreadMessageCount', 'unreadMentionCount', 'notificationSubscribers' ]);
+	};
+
+	/**
+	 * Filters every created-in tree query shares: excluded layouts and templates never enter the
+	 * tree, neither as nodes nor as parents. Bookmarks are excluded too unless asked for, as
+	 * pasted links would bury the structure.
+	 * @param {boolean} showBookmarks - Whether bookmark objects take part.
+	 * @returns {I.Filter[]} The filters.
+	 */
+	createdTreeFilters (showBookmarks: boolean): I.Filter[] {
+		const skipLayouts = U.Object.getFileAndSystemLayouts().concat([ I.ObjectLayout.Participant ]);
+
+		if (!showBookmarks) {
+			skipLayouts.push(I.ObjectLayout.Bookmark);
+		};
+
+		return [
+			{ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: skipLayouts },
+			{ relationKey: 'type.uniqueKey', condition: I.FilterCondition.NotEqual, value: J.Constant.typeKey.template },
+		];
+	};
+
 	getRecentSubId (): string {
 		let subId = '';
 		switch (S.Common.recentEditMode) {
-			case I.RecentEditMode.All: {
-				subId = J.Constant.subId.recentEditAll;
+			default: {
+				subId = this.spaceSubId(J.Constant.subId.recentEditAll);
 				break;
 			};
 
 			case I.RecentEditMode.Me: {
-				subId = J.Constant.subId.recentEditMe;
+				subId = this.spaceSubId(J.Constant.subId.recentEditMe);
 				break;
 			};
 		};

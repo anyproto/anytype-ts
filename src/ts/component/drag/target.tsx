@@ -1,5 +1,5 @@
-import React, { FC } from 'react';
-import { I, U } from 'Lib';
+import React, { FC, ReactNode } from 'react';
+import * as I from 'Interface';
 
 interface Props {
 	id: string;
@@ -16,7 +16,7 @@ interface Props {
 	isTargetBottom?: boolean;
 	isTargetColumn?: boolean;
 	isReversed?: boolean;
-	children?: React.ReactNode;
+	children?: ReactNode;
 	onClick?(e: any): void;
 	onContextMenu?(e: any): void;
 };

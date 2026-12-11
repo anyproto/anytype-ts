@@ -1,15 +1,15 @@
-import React, { forwardRef, useRef, useEffect, useImperativeHandle } from 'react';
+import React, { forwardRef, useRef, useEffect, useLayoutEffect, useImperativeHandle, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import $ from 'jquery';
-import { observer } from 'mobx-react';
 import { Icon, LoadMore, Cell } from 'Component';
-import { I, S, U, translate, Dataview } from 'Lib';
 import Card from './card';
+import * as I from 'Interface';
 
 interface Props extends I.ViewComponent {
 	id: string;
 	value: any;
 	recordIdx?: number;
+	isHiddenEmpty?: () => boolean;
+	onHiddenChange?: () => void;
 	onDragStartColumn?: (e: any, groupId: string) => void;
 	onDragStartCard?: (e: any, groupId: string, record: any) => void;
 	getSubId?: () => string;
@@ -17,13 +17,14 @@ interface Props extends I.ViewComponent {
 
 interface RefProps {
 	getItems: () => any[];
+	forceUpdate: () => void;
 };
 
-const BoardColumn = observer(forwardRef<RefProps, Props>((props, ref) => {
+const BoardColumn = forwardRef<RefProps, Props>((props, ref) => {
 
 	const { 
-		id, rootId, block, value, isCollection, getSubId, getView, getLimit, onDragStartColumn, getTarget, onRefRecord, applyObjectOrder, 
-		getSearchIds, getKeys, onRecordAdd,
+		id, rootId, block, value, isCollection, isHiddenEmpty, getSubId, getView, getLimit, onDragStartColumn, getTarget, onRefRecord, applyObjectOrder,
+		getSearchIds, getKeys, onRecordAdd, onHiddenChange,
 	} = props;
 	const view = getView();
 	const { coverRelationKey, hideIcon } = view;
@@ -47,6 +48,16 @@ const BoardColumn = observer(forwardRef<RefProps, Props>((props, ref) => {
 		cnbg.push(`bgColor bgColor-${orderGroup.bgColor || group.bgColor || 'grey'}`);
 	};
 
+	// "No value" stays mounted to keep its subscription, see Dataview.isGroupHiddenEmpty.
+	// Read here, not in the board, so a flip re-renders this column only
+	const isHidden = isHiddenEmpty ? isHiddenEmpty() : false;
+	const wasHidden = useRef(isHidden);
+	const [ , setDummy ] = useState(0);
+
+	if (isHidden) {
+		cn.push('dn');
+	};
+
 	head[view.groupRelationKey] = value;
 
 	const load = (clear: boolean) => {
@@ -66,8 +77,8 @@ const BoardColumn = observer(forwardRef<RefProps, Props>((props, ref) => {
 		const filters: I.Filter[] = [
 			{ relationKey: 'resolvedLayout', condition: I.FilterCondition.NotIn, value: U.Object.excludeFromSet() },
 			Dataview.getGroupFilter(relation, value),
-		].concat(view.filters as any[]);
-		const sorts: I.Sort[] = [].concat(view.sorts);
+		].concat(Dataview.getActiveFilters(view) as any[]);
+		const sorts: I.Sort[] = [].concat(Dataview.getFilteredSorts(view.sorts));
 		const searchIds = getSearchIds();
 
 		if (objectIds.length) {
@@ -98,7 +109,7 @@ const BoardColumn = observer(forwardRef<RefProps, Props>((props, ref) => {
 	};
 
 	const getItems = () => {
-		return applyObjectOrder(id, U.Common.objectCopy(S.Record.getRecordIds(getSubId(), ''))).map(id => ({ id }));
+		return applyObjectOrder(id, [ ...S.Record.getRecordIds(getSubId(), '') ]).map(id => ({ id }));
 	};
 
 	const getCoverObject = (id: string) => {
@@ -128,20 +139,20 @@ const BoardColumn = observer(forwardRef<RefProps, Props>((props, ref) => {
 		e.preventDefault();
 		e.stopPropagation();
 
-		const node = $(nodeRef.current);
-		const element = `#button-${id}-more`;
+		const node = nodeRef.current;
+		const element = `#button-${U.Common.esc(id)}-more`;
 
 		S.Menu.open('dataviewGroupEdit', {
 			element,
 			horizontal: I.MenuDirection.Center,
 			offsetY: 4,
 			onOpen: () => {
-				$(element).addClass('active');
-				node.addClass('active');
+				U.Dom.addClass(U.Dom.select(element), 'active');
+				U.Dom.addClass(node, 'active');
 			},
 			onClose: () => {
-				$(element).removeClass('active');
-				node.removeClass('active');
+				U.Dom.removeClass(U.Dom.select(element), 'active');
+				U.Dom.removeClass(node, 'active');
 			},
 			data: {
 				rootId,
@@ -163,8 +174,18 @@ const BoardColumn = observer(forwardRef<RefProps, Props>((props, ref) => {
 		load(true);
 	}, []);
 
+	// Only "No value" flips, and the board sizes itself after it renders: tell it about changes, not mounts.
+	// A layout effect, so the board is sized before a drag measures the columns
+	useLayoutEffect(() => {
+		if (wasHidden.current != isHidden) {
+			wasHidden.current = isHidden;
+			onHiddenChange?.();
+		};
+	}, [ isHidden ]);
+
 	useImperativeHandle(ref, () => ({
 		getItems,
+		forceUpdate: () => setDummy(v => v + 1),
 	}));
 
 	return (
@@ -195,7 +216,7 @@ const BoardColumn = observer(forwardRef<RefProps, Props>((props, ref) => {
 								subId={subId}
 								block={block}
 								relationKey={view.groupRelationKey} 
-								viewType={I.ViewType.Board}
+								viewType={I.ViewType.Grid}
 								getRecord={() => head}
 								readonly={true} 
 								arrayLimit={4}
@@ -205,8 +226,8 @@ const BoardColumn = observer(forwardRef<RefProps, Props>((props, ref) => {
 						</div>
 
 						<div className="side right">
-							<Icon id={`button-${id}-more`} className="more" tooltipParam={{ text: translate('blockDataviewBoardColumnSettings') }} onClick={onMore} />
-							{isAllowedObject ? <Icon className="add" tooltipParam={{ text: tooltip }} onClick={e => onAdd(e, -1)} /> : ''}
+							<Icon id={`button-${id}-more`} name="common/more" className="more" withBackground={true} tooltipParam={{ text: translate('blockDataviewBoardColumnSettings') }} onClick={onMore} />
+							{isAllowedObject ? <Icon name="plus/menu" className="add" withBackground={true} tooltipParam={{ text: tooltip }} onClick={e => onAdd(e, -1)} /> : ''}
 						</div>
 					</div>
 
@@ -235,7 +256,7 @@ const BoardColumn = observer(forwardRef<RefProps, Props>((props, ref) => {
 
 					{isAllowedObject ? (
 						<div id={`record-${id}-add`} className="card add" onClick={e => onAdd(e, 1)}>
-							<Icon className="plus" />
+							<Icon name="plus/menu" className="plus" />
 						</div>
 					) : ''}
 
@@ -245,6 +266,6 @@ const BoardColumn = observer(forwardRef<RefProps, Props>((props, ref) => {
 		</div>
 	);
 
-}));
+});
 
 export default BoardColumn;

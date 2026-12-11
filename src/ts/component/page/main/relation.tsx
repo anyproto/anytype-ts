@@ -1,10 +1,9 @@
 import React, { forwardRef, useRef, useState, useEffect } from 'react';
-import { observer } from 'mobx-react';
 import { Header, Footer, Loader, ListObject, Deleted, Icon, HeadSimple, IconObject, ObjectName, Tag, Switch } from 'Component';
-import { I, C, S, U, J, Action, translate, analytics, sidebar, keyboard, Relation } from 'Lib';
 import { observable } from 'mobx';
+import * as I from 'Interface';
 
-const PageMainRelation = observer(forwardRef<I.PageRef, I.PageComponent>((props, ref) => {
+const PageMainRelation = forwardRef<I.PageRef, I.PageComponent>((props, ref) => {
 
 	const [ isLoading, setIsLoading ] = useState(false);
 	const [ isDeleted, setIsDeleted ] = useState(false);
@@ -57,7 +56,7 @@ const PageMainRelation = observer(forwardRef<I.PageRef, I.PageComponent>((props,
 
 			headerRef.current?.forceUpdate();
 			headRef.current?.forceUpdate();
-			listRef.current?.getData(1);
+			listRef.current?.reload();
 			S.Common.setRightSidebarState(isPopup, { rootId });
 			setDummy(dummy + 1);
 
@@ -95,7 +94,7 @@ const PageMainRelation = observer(forwardRef<I.PageRef, I.PageComponent>((props,
 
 			case I.RelationType.Select:
 			case I.RelationType.MultiSelect: {
-				const relationsOptions = Relation.getOptions(S.Record.getRecordIds(J.Constant.subId.option, ''))
+				const relationsOptions = Relation.getOptions(S.Record.getRecordIds(U.Subscription.spaceSubId(J.Constant.subId.option), ''))
 					.filter(it => (it.relationKey == object.relationKey) && !it.isArchived && !it.isDeleted)
 					.sort((c1, c2) => {
 						if (c1.createdDate > c2.createdDate) return -1;
@@ -251,7 +250,7 @@ const PageMainRelation = observer(forwardRef<I.PageRef, I.PageComponent>((props,
 						const type = S.Record.getTypeById(item.id);
 
 						S.Menu.open('select', {
-							element: `#${props.getId()} #item-${item.id} .icon.more`,
+							element: `#${props.getId()} #item-${U.Common.esc(item.id)} .icon.more`,
 							horizontal: I.MenuDirection.Center,
 							offsetY: 4,
 							className,
@@ -381,7 +380,7 @@ const PageMainRelation = observer(forwardRef<I.PageRef, I.PageComponent>((props,
 	};
 
 	if (options && canAdd && !isReadonlyRelation) {
-		const add = <Icon key="optionAdd" className="add" onClick={onOptionAdd} />;
+		const add = <Icon key="optionAdd" name="plus/menu" className="add" onClick={onOptionAdd} />;
 		withMore ? options.unshift(add) : options.push(add);
 	};
 
@@ -430,7 +429,7 @@ const PageMainRelation = observer(forwardRef<I.PageRef, I.PageComponent>((props,
 						<div className="side right">
 							<Icon
 								id="button-create"
-								className="more withBackground"
+								name="common/more" className="more" withBackground={true}
 								onClick={onMore}
 							/>
 						</div>
@@ -446,6 +445,8 @@ const PageMainRelation = observer(forwardRef<I.PageRef, I.PageComponent>((props,
 							rootId={rootId}
 							columns={columnsObject}
 							route={analytics.route.screenRelation}
+							useInfiniteScroll={true}
+							isPopup={isPopup}
 						/>
 					</div>
 				</div>
@@ -455,6 +456,6 @@ const PageMainRelation = observer(forwardRef<I.PageRef, I.PageComponent>((props,
 		</>
 	);
 
-}));
+});
 
 export default PageMainRelation;

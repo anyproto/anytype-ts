@@ -1,22 +1,25 @@
 import React, { forwardRef } from 'react';
-import { observer } from 'mobx-react';
 import { Title, Button } from 'Component';
-import { I, C, S, U, translate, analytics, Preview } from 'Lib';
+import * as I from 'Interface';
+import Back from '../../back';
 
-const PageMainSettingsImportNotionWarning = observer(forwardRef<I.PageRef, I.PageSettingsComponent>((props, ref) => {
+const PageMainSettingsImportNotionWarning = forwardRef<I.PageRef, I.PageSettingsComponent>((props, ref) => {
 
 	const onImport = () => {
+		const targetId = U.Space.getImportTargetId();
+
 		Preview.toastShow({ text: translate('toastImportStart') });
 
-		C.ObjectImport(S.Common.space, { apiKey: S.Common.notionToken }, [], true, I.ImportType.Notion, I.ImportMode.IgnoreErrors, false, false, false, false);
-		U.Space.openDashboard();
+		C.ObjectImport(targetId, { apiKey: S.Common.notionToken, aiParams: U.Data.getImportAiParams() }, [], true, I.ImportType.Notion, I.ImportMode.IgnoreErrors, false, false, false, false);
+		U.Space.openImportTarget(targetId);
 
-		analytics.event('ImportNotionProceed');
+		analytics.event('ImportNotionProceed', U.Data.getImportAiAnalytics(I.ImportType.Notion));
 	};
 
 	return (
 		<div>
 			<Title text={translate('popupSettingsImportNotionWarningTitle')} />
+			<Back page="importIndex" />
 
 			<div className="listWrapper">
 				<ol className="list">
@@ -27,10 +30,10 @@ const PageMainSettingsImportNotionWarning = observer(forwardRef<I.PageRef, I.Pag
 				</ol>
 			</div>
 
-			<Button className="c36" text={translate('popupSettingsImportNotionWarningProceed')} onClick={onImport} />
+			<Button size={36} text={translate('popupSettingsImportNotionWarningProceed')} onClick={onImport} />
 		</div>
 	);
 
-}));
+});
 
 export default PageMainSettingsImportNotionWarning;

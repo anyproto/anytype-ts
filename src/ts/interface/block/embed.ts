@@ -1,4 +1,4 @@
-import { I } from 'Lib';
+import * as I from 'Interface';
 
 export enum EmbedProcessor {
 	Latex			 = 0,
@@ -28,6 +28,7 @@ export enum EmbedProcessor {
 	Spotify			 = 24,
 	Bandcamp		 = 25,
 	AppleMusic 		 = 26,
+	AnytypeMiniApp	 = 27,
 };
 
 export interface ContentEmbed {

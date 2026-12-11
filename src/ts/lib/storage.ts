@@ -1,58 +1,90 @@
-import { I, S, U, keyboard } from 'Lib';
+import * as I from 'Interface';
 
-const electron = U.Common.getElectron();
+let _electron: any = null;
+const electron = () => _electron || (_electron = U.Common.getElectron());
 
-const ACCOUNT_KEYS = [
+const ACCOUNT_KEYS = new Set([
 	'spaceId',
-];
+	'importAi',
+]);
 
-const SPACE_KEYS = [
+const SPACE_KEYS = new Set([
 	'toggle',
 	'lastOpenedSimple',
 	'scroll',
+	'scrollAnchor',
 	'defaultType',
 	'chat',
+	'comment',
 	'popupSearch',
 	'focus',
 	'openUrl',
 	'graphData',
+	'graphGlobal',
+	'graphDataview',
 	'recentEditMode',
+	'treeSortMode',
+	'treeShowBookmarks',
 	'widgetSections',
-];
+	'binViewMode',
+	'pendingMembers',
+	'inviteSecurityDismissed',
+]);
 
-const LOCAL_KEYS = [
+const LOCAL_KEYS = new Set([
 	'toggle',
 	'scroll',
+	'scrollAnchor',
 	'focus',
 	'graphData',
-	'progress',
 	'updateBanner',
 	'lastOpenedSimple',
-	'sidebarData',
-];
+	'inviteSecurityDismissed',
+]);
+
+const cache: Map<string, any> = new Map();
+
+const cacheKey = (key: string, isLocal: boolean): string => {
+	return isLocal ? `local:${key}` : key;
+};
 
 const Api = {
 	get: (key: string, isLocal: boolean) => {
+		const ck = cacheKey(key, isLocal);
+
+		if (cache.has(ck)) {
+			return cache.get(ck);
+		};
+
 		let ret = {};
-		if (electron.storeGet && !isLocal) {
-			ret = electron.storeGet(key);
+		if (electron().storeGet && !isLocal) {
+			ret = electron().storeGet(key);
 		} else {
 			ret = Api.parse(localStorage.getItem(key));
 		};
+
+		cache.set(ck, ret);
 		return ret;
 	},
 
 	set: (key: string, obj: any, isLocal: boolean) => {
-		if (electron.storeSet && !isLocal) {
-			electron.storeSet(key, obj);
+		const str = JSON.stringify(obj);
+		const clean = JSON.parse(str);
+
+		cache.set(cacheKey(key, isLocal), clean);
+
+		if (electron().storeSet && !isLocal) {
+			electron().storeSet(key, clean);
 		} else {
-			localStorage.setItem(key, JSON.stringify(obj));
+			localStorage.setItem(key, str);
 		};
 	},
 
 	delete: (key: string, isLocal: boolean) => {
-		if (electron.storeDelete && !isLocal) {
-			electron.storeDelete(key);
+		cache.delete(cacheKey(key, isLocal));
+
+		if (electron().storeDelete && !isLocal) {
+			electron().storeDelete(key);
 		} else {
 			localStorage.removeItem(key);
 		};
@@ -64,10 +96,10 @@ const Api = {
 		};
 
 		let ret = '';
-		try { 
-			ret = JSON.parse(s); 
-		} catch (e) { 
-			console.error(e); 
+		try {
+			ret = JSON.parse(s);
+		} catch (e) {
+			console.error('[Storage] JSON parse failed:', e);
 		};
 		return ret;
 	},
@@ -81,9 +113,9 @@ class Storage {
 	 * @returns {boolean} True if the key is a local key.
 	 */
 	isLocal (key: string): boolean {
-		return LOCAL_KEYS.includes(key);
+		return LOCAL_KEYS.has(key);
 	};
-	
+
 	/**
 	 * Gets a value from storage by key, handling space and account keys.
 	 * @param {string} key - The storage key.
@@ -96,29 +128,13 @@ class Storage {
 			return;
 		};
 
-		let o = Api.get(key, isLocal);
-		if (undefined === o) {
-			o = Api.parse(String(localStorage.getItem(key) || ''));
-		};
-
 		if (this.isSpaceKey(key)) {
-			if (o) {
-				localStorage.removeItem(key);
-				Api.delete(key, isLocal);
-				this.set(key, o, isLocal);
-			};
-
 			return this.getSpaceKey(key, isLocal);
 		} else 
 		if (this.isAccountKey(key)) {
-			if (o) {
-				localStorage.removeItem(key);
-				this.set(key, o, isLocal);
-			};
-
 			return this.getAccountKey(key, isLocal);
 		} else {
-			return o;
+			return Api.get(key, isLocal);
 		};
 	};
 
@@ -129,8 +145,6 @@ class Storage {
 	 * @param {boolean} isLocal - Whether to store locally.
 	 */
 	set (key: string, obj: any, isLocal?: boolean): void {
-		obj = U.Common.objectCopy(obj);
-
 		if (!key) {
 			console.log('[Storage].set: key not specified');
 			return;
@@ -159,7 +173,6 @@ class Storage {
 			this.deleteAccountKey(key, isLocal);
 		} else {
 			Api.delete(key, isLocal);
-			localStorage.removeItem(key);
 		};
 	};
 
@@ -169,7 +182,7 @@ class Storage {
 	 * @returns {boolean} True if the key is a space key.
 	 */
 	isSpaceKey (key: string): boolean {
-		return SPACE_KEYS.includes(key);
+		return SPACE_KEYS.has(key);
 	};
 
 	/**
@@ -200,10 +213,13 @@ class Storage {
 	 */
 	getSpaceKey (key: string, isLocal: boolean, spaceId?: string) {
 		spaceId = spaceId || S.Common.space;
+		if (!spaceId) {
+			return;
+		};
 
 		const obj = this.getSpace(isLocal, spaceId);
 
-		return obj[spaceId][key];
+		return obj[spaceId]?.[key];
 	};
 
 	/**
@@ -276,7 +292,7 @@ class Storage {
 	 * @returns {boolean} True if the key is an account key.
 	 */
 	isAccountKey (key: string): boolean {
-		return ACCOUNT_KEYS.includes(key);
+		return ACCOUNT_KEYS.has(key);
 	};
 
 	/**
@@ -298,23 +314,29 @@ class Storage {
 	/**
 	 * Gets an account key value for the current account.
 	 * @param {string} key - The account key.
+	 * @param {string} [accountId] - The account ID (defaults to the current account).
 	 * @returns {any} The value for the account key.
 	 */
-	getAccountKey (key: string, isLocal: boolean) {
-		const obj = this.getAccount(isLocal);
-		const accountId = this.getAccountId();
+	getAccountKey (key: string, isLocal: boolean, accountId?: string) {
+		accountId = accountId || this.getAccountId();
+		if (!accountId) {
+			return;
+		};
 
-		return obj[accountId][key];
+		const obj = this.getAccount(isLocal, accountId);
+
+		return obj[accountId]?.[key];
 	};
 
 	/**
 	 * Gets the account object from storage.
+	 * @param {string} [accountId] - The account ID (defaults to the current account).
 	 * @returns {any} The account object.
 	 */
-	getAccount (isLocal: boolean) {
+	getAccount (isLocal: boolean, accountId?: string) {
 		const obj = this.get('account', isLocal) || {};
-		const accountId = this.getAccountId();
 
+		accountId = accountId || this.getAccountId();
 		obj[accountId] = obj[accountId] || {};
 
 		return obj;
@@ -343,10 +365,18 @@ class Storage {
 	/**
 	 * Deletes an account key for the current account.
 	 * @param {string} key - The account key to delete.
+	 * @param {string} [accountId] - The account ID (defaults to the current account).
 	 */
-	deleteAccountKey (key: string, isLocal: boolean) {
-		const obj = this.getAccount(isLocal);
-		const accountId = this.getAccountId();
+	deleteAccountKey (key: string, isLocal: boolean, accountId?: string) {
+		accountId = accountId || this.getAccountId();
+
+		// Without an id every account key would resolve under '', deleting nothing and
+		// persisting an empty bucket
+		if (!accountId) {
+			return;
+		};
+
+		const obj = this.getAccount(isLocal, accountId);
 
 		delete(obj[accountId][key]);
 
@@ -366,16 +396,17 @@ class Storage {
 	 * Gets the last opened objects from storage.
 	 * @returns {any} The last opened objects.
 	 */
-	getLastOpened () {
-		return this.get('lastOpenedSimple', this.isLocal('lastOpenedSimple')) || {};
+	getLastOpened (spaceId?: string) {
+		return this.getSpaceKey('lastOpenedSimple', this.isLocal('lastOpenedSimple'), spaceId) || {};
 	};
 
 	/**
 	 * Sets the last opened object for a window.
 	 * @param {any} param - The parameters to set.
+	 * @param {string} [spaceId] - The space the object belongs to (defaults to the current space).
 	 */
-	setLastOpened (param: any) {
-		this.set('lastOpenedSimple', param, this.isLocal('lastOpenedSimple'));
+	setLastOpened (param: any, spaceId?: string) {
+		this.setSpaceKey('lastOpenedSimple', param, this.isLocal('lastOpenedSimple'), spaceId);
 	};
 
 	/**
@@ -425,6 +456,20 @@ class Storage {
 	};
 
 	/**
+	 * Toggles or sets the filter visibility for a dataview view.
+	 * @param {string} rootId - The root object ID.
+	 * @param {string} viewId - The view ID.
+	 * @param {boolean} [value] - Optional value to set. If not provided, toggles current value.
+	 * @returns {any} The updated toggle object.
+	 */
+	toggleViewFilter (rootId: string, viewId: string, value?: boolean): any {
+		const filtersId = U.String.toCamelCase(`view-${viewId}-filters`);
+		const newValue = value !== undefined ? value : !this.checkToggle(rootId, filtersId);
+
+		return this.setToggle(rootId, filtersId, newValue);
+	};
+
+	/**
 	 * Deletes toggle values for a root object.
 	 * @param {string} rootId - The root object ID.
 	 */
@@ -451,7 +496,7 @@ class Storage {
 			obj[key][rootId] = Number(scroll) || 0;
 
 			this.set('scroll', obj, this.isLocal('scroll'));
-		} catch (e) { /**/ };
+		} catch (e) { console.warn('[Storage] scroll save failed:', e); };
 		return obj;
 	};
 
@@ -477,6 +522,47 @@ class Storage {
 	 */
 	getScrollKey (key: string, isPopup: boolean) {
 		return isPopup ? `${key}Popup` : key;
+	};
+
+	/**
+	 * Sets the element-anchored scroll position for a root object.
+	 * @param {string} key - The scroll key.
+	 * @param {string} rootId - The root object ID.
+	 * @param {{ id: string; offset: number } | null} anchor - Topmost element id + viewport offset, or null to clear.
+	 * @param {boolean} isPopup - Whether the context is a popup.
+	 */
+	setScrollAnchor (key: string, rootId: string, anchor: { id: string; offset: number } | null, isPopup: boolean) {
+		key = this.getScrollKey(key, isPopup);
+
+		const obj = this.get('scrollAnchor', this.isLocal('scrollAnchor')) || {};
+		try {
+			obj[key] = obj[key] || {};
+
+			if (anchor && anchor.id) {
+				obj[key][rootId] = { id: String(anchor.id), offset: Number(anchor.offset) || 0 };
+			} else {
+				delete obj[key][rootId];
+			};
+
+			this.set('scrollAnchor', obj, this.isLocal('scrollAnchor'));
+		} catch (e) { console.warn('[Storage] scroll anchor save failed:', e); };
+		return obj;
+	};
+
+	/**
+	 * Gets the element-anchored scroll position for a root object.
+	 * @param {string} key - The scroll key.
+	 * @param {string} rootId - The root object ID.
+	 * @param {boolean} isPopup - Whether the context is a popup.
+	 * @returns {{ id: string; offset: number } | null} The saved anchor, or null.
+	 */
+	getScrollAnchor (key: string, rootId: string, isPopup: boolean): { id: string; offset: number } | null {
+		key = this.getScrollKey(key, isPopup);
+
+		const obj = this.get('scrollAnchor', this.isLocal('scrollAnchor')) || {};
+		const v = (obj[key] || {})[rootId];
+
+		return (v && v.id) ? { id: String(v.id), offset: Number(v.offset) || 0 } : null;
 	};
 
 	/**
@@ -579,6 +665,16 @@ class Storage {
 	};
 
 	/**
+	 * Clears the survey state for a survey type.
+	 * @param {I.SurveyType} type - The survey type.
+	 */
+	clearSurvey (type: I.SurveyType) {
+		const obj = this.get('survey', this.isLocal('survey')) || {};
+		delete obj[type];
+		this.set('survey', obj, this.isLocal('survey'));
+	};
+
+	/**
 	 * Checks if an array is valid (non-empty).
 	 * @param {any} a - The array to check.
 	 * @returns {boolean} True if valid.
@@ -594,12 +690,13 @@ class Storage {
 	 * Logs out the current user and clears storage.
 	 */
 	logout () {
-		const keys = [ 
-			'accountId',
-			'pin',
-		];
+		// Logout can run before AccountSelect ever set an account (Cancel on the boot loader and
+		// the setup page), so the account-scoped keys take the id stored on this device
+		const accountId = this.getAccountId() || String(this.get('accountId', this.isLocal('accountId')) || '');
 
-		keys.forEach(key => this.delete(key, this.isLocal(key)));
+		this.deleteAccountKey('spaceId', this.isLocal('spaceId'), accountId);
+
+		[ 'accountId', 'pin' ].forEach(key => this.delete(key, this.isLocal(key)));
 	};
 
 	/**
@@ -615,7 +712,7 @@ class Storage {
 		const map = this.get('chat', this.isLocal('chat')) || {};
 
 		map[id] = Object.assign(map[id] || {}, obj);
-		this.set('chat', map, false);
+		this.set('chat', map, this.isLocal('chat'));
 	};
 
 	/**
@@ -629,11 +726,61 @@ class Storage {
 	};
 
 	/**
-	 * Gets the list of keyboard shortcuts from storage.
+	 * Sets comment draft data for an object ID.
+	 * @param {string} id - The object ID.
+	 * @param {any} obj - The comment draft data to set.
+	 */
+	setComment (id: string, obj: any) {
+		if (!id) {
+			return;
+		};
+
+		const map = this.get('comment', this.isLocal('comment')) || {};
+
+		map[id] = Object.assign(map[id] || {}, obj);
+		this.set('comment', map, this.isLocal('comment'));
+	};
+
+	/**
+	 * Gets comment draft data for an object ID.
+	 * @param {string} id - The object ID.
+	 * @returns {any} The comment draft data.
+	 */
+	getComment (id: string) {
+		const map = this.get('comment', this.isLocal('comment')) || {};
+		return map[id] || {};
+	};
+
+	/**
+	 * Deletes comment draft data for an object ID.
+	 * @param {string} id - The object ID.
+	 */
+	deleteComment (id: string) {
+		if (!id) {
+			return;
+		};
+
+		const map = this.get('comment', this.isLocal('comment')) || {};
+
+		delete map[id];
+		this.set('comment', map, this.isLocal('comment'));
+	};
+
+	/**
+	 * Gets the list of keyboard shortcuts from storage. Values recorded by builds that
+	 * stored the raw e.key for Space carry a literal ' ' where J.Shortcut uses 'space' -
+	 * heal them on read so display, matching and the next write all agree.
 	 * @returns {any} The shortcuts data.
 	 */
 	getShortcuts () {
-		return this.get('shortcuts', this.isLocal('shortcuts')) || {};
+		const list = this.get('shortcuts', this.isLocal('shortcuts')) || {};
+		const ret: Record<string, string[]> = {};
+
+		for (const id in list) {
+			ret[id] = Array.isArray(list[id]) ? list[id].map((key: string) => (key == ' ') ? 'space' : key) : [];
+		};
+
+		return ret;
 	};
 
 	/**

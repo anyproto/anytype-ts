@@ -1,9 +1,8 @@
 import React, { forwardRef, useState, useEffect, useImperativeHandle } from 'react';
-import { observer } from 'mobx-react';
 import { Icon, IconObject, ObjectName, Label, HeaderBanner } from 'Component';
-import { I, S, U, J, keyboard, translate, analytics, Action, sidebar } from 'Lib';
+import * as I from 'Interface';
 
-const HeaderMainObject = observer(forwardRef<{}, I.HeaderComponent>((props, ref) => {
+const HeaderMainObject = forwardRef<{}, I.HeaderComponent>((props, ref) => {
 
 	const { rootId, isPopup, onSearch, onTooltipShow, onTooltipHide, renderLeftIcons, menuOpen } = props;
 	const [ templatesCnt, setTemplateCnt ] = useState(0);
@@ -21,7 +20,9 @@ const HeaderMainObject = observer(forwardRef<{}, I.HeaderComponent>((props, ref)
 	const showShare = S.Block.isAllowed(object.restrictions, [ I.RestrictionObject.Publish ], true) && !isDeleted && !object.isArchived;
 	const showRelations = !isTypeOrRelation && !isDate && !isDeleted;
 	const showMenu = !isDeleted;
-	const showPin = canWrite && !isRelation && !isTemplate;
+	const showPin = false; //canWrite && !isRelation && !isTemplate && U.Space.isMyOwner();
+	const showFavorite = canWrite && !isRelation && !isTemplate;
+	const isFavorite = !!S.Block.getWidgetsForTargetIn(rootId, U.Object.getPersonalWidgetsId()).length;
 	const allowedTemplateSelect = (object.internalFlags || []).includes(I.ObjectFlag.SelectTemplate);
 	const bannerProps = { type: I.BannerType.None, isPopup, object, count: 0 };
 	const readonly = object.isArchived || isLocked;
@@ -61,12 +62,12 @@ const HeaderMainObject = observer(forwardRef<{}, I.HeaderComponent>((props, ref)
 				<div
 					className="path"
 					onClick={onSearch}
-					onMouseOver={e => onTooltipShow(e, translate('headerTooltipPath'))}
-					onMouseOut={onTooltipHide}
+					onMouseEnter={e => onTooltipShow(e, translate('headerTooltipPath'))}
+					onMouseLeave={onTooltipHide}
 				>
 					<IconObject object={object} size={18} />
 					<ObjectName object={object} withPlural={true} />
-					{label ? <Label text={label} /> : ''}
+					{label ? <Label text={label} iconParam={isLocked ? { name: 'common/lock', width: 8, height: 12 } : undefined} /> : ''}
 				</div>
 			);
 		} else {
@@ -108,12 +109,16 @@ const HeaderMainObject = observer(forwardRef<{}, I.HeaderComponent>((props, ref)
 		analytics.event('ClickShareObject', { objectType: object.type });
 	};
 
+	const onRelation = () => {
+		sidebar.rightPanelToggle(isPopup, { page: 'object/relation', rootId, readonly });
+	};
+
 	const onPin = () => {
 		Action.toggleWidgetsForObject(rootId, analytics.route.header);
 	};
 
-	const onRelation = () => {
-		sidebar.rightPanelToggle(isPopup, { page: 'object/relation', rootId, readonly });
+	const onFavorite = () => {
+		Action.togglePersonalWidgetsForObject(rootId, analytics.route.header);
 	};
 
 	const updateTemplatesCnt = () => {
@@ -160,43 +165,56 @@ const HeaderMainObject = observer(forwardRef<{}, I.HeaderComponent>((props, ref)
 					/>
 				) : ''}
 
-				{showRelations ? (
-					<Icon 
-						id="button-header-relation" 
-						tooltipParam={{ text: translate('commonRelations'), caption: keyboard.getCaption('relation'), typeY: I.MenuDirection.Bottom }}
-						className={[ 'relation', 'withBackground', (isRelationOpen ? 'active' : '') ].join(' ')}
-						onClick={onRelation} 
+				{showFavorite ? (
+					<Icon
+						id="button-header-favorite"
+						tooltipParam={{
+							text: translate(isFavorite ? 'menuWidgetUnfavorite' : 'menuWidgetFavorite'),
+							typeY: I.MenuDirection.Bottom,
+						}}
+						name={isFavorite ? 'menu/action/unfav' : 'menu/action/fav'} withBackground={true}
+						onClick={onFavorite}
 						onDoubleClick={e => e.stopPropagation()}
-					/> 
+					/>
 				) : ''}
 
 				{showPin ? (
-					<Icon 
-						id="button-header-pin" 
-						tooltipParam={{ 
-							text: hasWidget ? translate('commonRemovePinned') : translate('commonAddPinned'), 
-							caption: keyboard.getCaption('addFavorite'), 
+					<Icon
+						id="button-header-pin"
+						tooltipParam={{
+							text: translate(hasWidget ? 'menuWidgetUnpinFromChannel' : 'menuWidgetPinToChannel'),
+							caption: keyboard.getCaption('addFavorite'),
 							typeY: I.MenuDirection.Bottom,
 						}}
-						className={[ (hasWidget ? 'unpin' : 'pin'), 'withBackground' ].join(' ')}
+						name={hasWidget ? 'header/pin1' : 'header/pin0'} withBackground={true}
 						onClick={onPin}
 						onDoubleClick={e => e.stopPropagation()}
-					/> 
+					/>
+				) : ''}
+
+				{showRelations ? (
+					<Icon
+						id="button-header-relation"
+						tooltipParam={{ text: translate('commonRelations'), caption: keyboard.getCaption('relation'), typeY: I.MenuDirection.Bottom }}
+						name="header/relation" className={isRelationOpen ? 'active' : ''} withBackground={true}
+						onClick={onRelation}
+						onDoubleClick={e => e.stopPropagation()}
+					/>
 				) : ''}
 
 				{showMenu ? (
-					<Icon 
+					<Icon
 						id="button-header-more"
 						tooltipParam={{ text: translate('commonMenu'), typeY: I.MenuDirection.Bottom }}
-						className="more withBackground"
-						onClick={onMore} 
+						name="common/more" withBackground={true}
+						onClick={onMore}
 						onDoubleClick={e => e.stopPropagation()}
-					/> 
+					/>
 				) : ''}
 			</div>
 		</>
 	);
 
-}));
+});
 
 export default HeaderMainObject;

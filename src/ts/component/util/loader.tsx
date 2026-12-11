@@ -1,6 +1,6 @@
 import React, { forwardRef, useEffect, useRef } from 'react';
 import raf from 'raf';
-import { I, U } from 'Lib';
+import * as I from 'Interface';
 
 interface Props {
 	id?: string;
@@ -19,9 +19,6 @@ const Loader = forwardRef<HTMLDivElement, Props>(({
 }, ref) => {
 
 	const nodeRef = useRef(null);
-	const resizeObserver = new ResizeObserver(() => {
-		raf(() => resize());
-	});
 
 	let content = null;
 	switch (type) {
@@ -48,11 +45,17 @@ const Loader = forwardRef<HTMLDivElement, Props>(({
 			return;
 		};
 
-		const container = U.Common.getScrollContainer(isPopup);
-		$(nodeRef.current).css({ height: container.height() });
+		const container = U.Dom.getScrollContainer(isPopup);
+		if (nodeRef.current && container) {
+			U.Dom.css(nodeRef.current, { height: `${container.clientHeight}px` });
+		};
 	};
 
 	useEffect(() => {
+		const resizeObserver = new ResizeObserver(() => {
+			raf(() => resize());
+		});
+
 		if (nodeRef.current) {
 			resizeObserver.observe(nodeRef.current);
 		};
@@ -60,9 +63,7 @@ const Loader = forwardRef<HTMLDivElement, Props>(({
 		resize();
 
 		return () => {
-			if (nodeRef.current) {
-				resizeObserver.disconnect();
-			};
+			resizeObserver.disconnect();
 		};
 	}, []);
 

@@ -1,6 +1,10 @@
-import $ from 'jquery';
-import raf from 'raf';
-import { I, C, S, U, J, Storage, focus, history as historyPopup, analytics, Renderer, sidebar, Preview, Action, translate } from 'Lib';
+import { history as historyPopup } from 'Lib/history';
+import * as I from 'Interface';
+import * as Sentry from '@sentry/browser';
+import Storage from 'Lib/storage';
+import { focus } from 'Lib/focus';
+import { membership } from 'Lib/membership';
+import { getResizeDecision } from 'Lib/sidebar';
 
 class Keyboard {
 
@@ -9,9 +13,12 @@ class Keyboard {
 		client: { x: 0, y: 0 },
 	};
 	timeoutSidebarHide = 0;
+	timeoutQuickSearchPopup = 0;
 	source: any = null;
 	selection: any = null;
 	shortcuts: any = {};
+
+	private _handlers: { [key: string]: (e: any) => void } = {};
 	
 	isDragging = false;
 	isResizing = false;
@@ -31,6 +38,10 @@ class Keyboard {
 	isComposition = false;
 	isCommonDropDisabled = false;
 	isShortcutEditing = false;
+	isShiftPressed = false;
+
+	// Window width at the last resize check: only a narrower window may collapse the vault
+	windowWidth = 0;
 
 	/**
 	 * Initializes keyboard event listeners and shortcuts.
@@ -38,28 +49,38 @@ class Keyboard {
 	init () {
 		this.unbind();
 		this.initShortcuts();
-		
-		const win = $(window);
+		this.onResize();
 
 		S.Common.isOnlineSet(navigator.onLine);
 
-		win.on('keydown.common', e => this.onKeyDown(e));
-		win.on('keyup.common', e => this.onKeyUp(e));
-		win.on('mousedown.common', e => this.onMouseDown(e));
-		win.on('scroll.common', () => this.onScroll());
-		win.on('mousemove.common', e => this.onMouseMove(e));
-		win.on('resize.common', () => this.onResize());
-
-		win.on('online.common offline.common', () => {
+		this._handlers.keydown = (e: any) => this.onKeyDown(e);
+		this._handlers.keyup = (e: any) => this.onKeyUp(e);
+		this._handlers.mousedown = (e: any) => this.onMouseDown(e);
+		this._handlers.scroll = () => this.onScroll();
+		this._handlers.mousemove = (e: any) => this.onMouseMove(e);
+		this._handlers.resize = () => this.onResize();
+		this._handlers.online = () => {
 			S.Common.isOnlineSet(navigator.onLine);
 
-			if (!S.Membership.products.length) {
-				U.Data.getMembershipData();
+			if (navigator.onLine) {
+				// Any resource still unknown, STALE or failed, not only an empty catalog
+				membership.trigger('online');
+				Action.processPendingMembers();
+			} else {
+				membership.pause();
 			};
-		});
-
-		win.on('focus.common', () => {
+		};
+		
+		this._handlers.offline = this._handlers.online;
+		this._handlers.focus = () => {
 			S.Common.windowIsFocusedSet(true);
+			membership.trigger('focus');
+
+			// Restore editor focus when window regains focus with a from-block menu open
+			// (e.g., OS keyboard layout popup on Linux temporarily steals focus)
+			if (S.Menu.isOpenList([ 'blockAdd', 'blockMention', 'blockEmoji' ])) {
+				focus.apply();
+			};
 
 			// Check if PIN timeout has elapsed since last activity
 			const { pin, pinTime } = S.Common;
@@ -68,36 +89,82 @@ class Keyboard {
 			};
 
 			this.initPinCheck();
-		});
-		
-		win.on('blur.common', () => {
+		};
+
+		this._handlers.blur = () => {
 			Preview.tooltipHide(true);
 			Preview.previewHide(true);
-			S.Common.windowIsFocusedSet(false);
-			S.Menu.closeAll([ 'blockContext' ]);
 
-			$('.dropTarget.isOver').removeClass('isOver');
-		});
+			S.Common.windowIsFocusedSet(false);
+			membership.pause();
+			S.Menu.closeAll([ 'blockContext' ]);
+			S.Common.getRef('dragProvider')?.clearStyle();
+
+			// Window blur aborts any in-flight IME composition, but the compositionend event can get
+			// lost (Alt+Tab, switching windows/tabs), leaving the flag stuck and swallowing keys
+			this.setComposition(false);
+
+			// Modifier keyups can be lost while the window is unfocused — reset the tracked state
+			this.isShiftPressed = false;
+		};
+
+		// Track the physical Shift key in capture phase, before any handler can stop propagation
+		this._handlers.shiftTracker = (e: any) => this.trackShift(e);
+		U.Dom.addEvent(window, 'keydown', this._handlers.shiftTracker, true);
+		U.Dom.addEvent(window, 'keyup', this._handlers.shiftTracker, true);
+
+		U.Dom.addEvents(window, [
+			[ 'keydown', this._handlers.keydown ],
+			[ 'keyup', this._handlers.keyup ],
+			[ 'mousedown', this._handlers.mousedown ],
+			[ 'scroll', this._handlers.scroll ],
+			[ 'mousemove', this._handlers.mousemove ],
+			[ 'resize', this._handlers.resize ],
+			[ 'online', this._handlers.online ],
+			[ 'offline', this._handlers.offline ],
+			[ 'focus', this._handlers.focus ],
+			[ 'blur', this._handlers.blur ],
+		]);
+
+		U.Dom.removeEvent(document, 'copy', this.onCopyEvent);
+		U.Dom.addEvent(document, 'copy', this.onCopyEvent);
 
 		Renderer.remove('commandGlobal');
 		Renderer.on('commandGlobal', (e: any, cmd: string, arg: any) => this.onCommand(cmd, arg));
+
+		Renderer.remove('analyticsEvent');
+		Renderer.on('analyticsEvent', (e: any, code: string, data: any) => analytics.event(code, data));
 
 		this.onResize();
 	};
 
 	onResize () {
-		const { ww } = U.Common.getWindowDimensions();
-		const key = J.Constant.storageKey.sidebarData;
-		const stored = Storage.get(key, Storage.isLocal(key));
-		const data = stored?.[I.SidebarPanel.Left] || {};
+		const container = U.Dom.getPageContainer(false);
 
-		if (data.isClosed) {
+		// Nothing to measure before the page renders; the first real measurement counts as a narrowing
+		if (!container) {
 			return;
 		};
 
-		if (ww <= 900) {
+		const data = sidebar.getData(I.SidebarPanel.Left, false);
+		const windowWidth = window.innerWidth;
+		const { close, open } = getResizeDecision({
+			windowWidth,
+			prevWindowWidth: this.windowWidth,
+			containerWidth: container.clientWidth,
+			leftClosed: data.isClosed,
+			leftSavedClosed: data.savedClosed,
+			leftWidth: data.width,
+			threshold: J.Size.sidebar.left.threshold.close,
+			hideSidebar: S.Common.hideSidebar,
+		});
+
+		this.windowWidth = windowWidth;
+
+		if (close) {
 			sidebar.leftPanelClose(false, false);
-		} else {
+		} else
+		if (open) {
 			sidebar.leftPanelOpen(data.width, false, false);
 		};
 	};
@@ -110,10 +177,70 @@ class Keyboard {
 	};
 	
 	/**
+	 * Strips zero-width space characters from native browser copy events.
+	 */
+	onCopyEvent = (e: ClipboardEvent) => {
+		if (e.defaultPrevented) {
+			return;
+		};
+
+		// Skip if the copy originates from a Lexical editor — it handles its own clipboard
+		const target = e.target as HTMLElement;
+		if (target?.closest?.('[data-lexical-editor]')) {
+			return;
+		};
+
+		const selection = window.getSelection();
+		if (!selection || selection.isCollapsed) {
+			return;
+		};
+
+		const text = selection.toString();
+		const hasZws = text.includes('\u200B');
+
+		const range = selection.getRangeAt(0);
+		const div = document.createElement('div');
+		div.appendChild(range.cloneContents());
+
+		const html = div.innerHTML;
+		const hasMarkup = /markup(bold|italic|strike|underline|code)/i.test(html);
+
+		if (!hasZws && !hasMarkup) {
+			return;
+		};
+
+		e.preventDefault();
+
+		e.clipboardData.setData('text/plain', text.replace(/\u200B/g, ''));
+		e.clipboardData.setData('text/html', Mark.toStandardHtml(html.replace(/\u200B/g, '')));
+	};
+
+	/**
 	 * Unbinds all keyboard event listeners.
 	 */
 	unbind () {
-		$(window).off('keyup.common keydown.common mousedown.common scroll.common mousemove.common blur.common online.common offline.common resize.common');
+		const events: [string, EventListenerOrEventListenerObject][] = [
+			'keyup',
+			'keydown',
+			'mousedown',
+			'scroll',
+			'mousemove',
+			'blur',
+			'focus',
+			'online',
+			'offline',
+			'resize',
+		].filter(event => this._handlers[event]).map(event => [ event, this._handlers[event] ]);
+
+		U.Dom.removeEvents(window, events);
+
+		if (this._handlers.shiftTracker) {
+			U.Dom.removeEvent(window, 'keydown', this._handlers.shiftTracker, true);
+			U.Dom.removeEvent(window, 'keyup', this._handlers.shiftTracker, true);
+		};
+
+		this._handlers = {};
+		U.Dom.removeEvent(document, 'copy', this.onCopyEvent);
 	};
 
 	/**
@@ -129,7 +256,7 @@ class Keyboard {
 	 */
 	onMouseDown (e: any) {
 		const { focused } = focus.state;
-		const target = $(e.target);
+		const target = e.target as HTMLElement;
 		const isPopup = this.isPopup();
 
 		// Mouse back
@@ -145,8 +272,9 @@ class Keyboard {
 		};
 
 		// Remove isFocusable from focused block
-		if (target.parents(`#block-${focused}`).length <= 0) {
-			$(`.focusable.c${focused}`).removeClass('isFocused');
+		if (!target.closest(`#block-${U.Common.esc(focused)}`)) {
+			const focusable = U.Dom.select(`.focusable.c${U.Common.esc(focused)}`);
+			U.Dom.removeClass(focusable, 'isFocused');
 		};
 	};
 
@@ -177,6 +305,7 @@ class Keyboard {
 		const cmd = this.cmdKey();
 		const isMain = this.isMain();
 		const canWrite = U.Space.canMyParticipantWrite();
+		const canModerate = U.Space.canMyParticipantModerate();
 		const selection = S.Common.getRef('selectionProvider');
 		const rootId = this.getRootId();
 		const object = S.Detail.get(rootId, rootId);
@@ -184,18 +313,15 @@ class Keyboard {
 		const data = sidebar.getData(I.SidebarPanel.Right, isPopup);
 		const route = analytics.route.shortcut;
 		const electron = U.Common.getElectron();
-
-		this.shortcut('toggleSidebar', e, () => {
-			e.preventDefault();
-
-			sidebar.leftPanelToggle();
-		});
+		const selectedBlockIds = selection?.get(I.SelectType.Block) || [];
+		const selectedRecordIds = selection?.get(I.SelectType.Record) || [];
 
 		if (this.isMainEditor()) {
 			this.shortcut('tableOfContents', e, () => {
 				e.preventDefault();
 
 				sidebar.rightPanelToggle(isPopup, { page: 'object/tableOfContents', rootId });
+				analytics.event('ScreenTableOfContents');
 			});
 		};
 
@@ -216,15 +342,13 @@ class Keyboard {
 				let canClose = true;
 
 				if (this.isPopup()) {
-					if (U.Common.getSelectionRange()) {
-						U.Common.clearSelection();
+					if (U.Dom.getSelectionRange()) {
+						U.Dom.clearSelection();
 						canClose = false;
 					} else
-					if (selection) {
-						const ids = selection?.get(I.SelectType.Block) || [];
-						if (ids.length) {
-							canClose = false;
-						};
+					if (selectedBlockIds.length || selectedRecordIds.length) {
+						selection.clear();
+						canClose = false;
 					};
 				};
 
@@ -235,6 +359,9 @@ class Keyboard {
 					};
 				};
 			} else 
+			if (selectedBlockIds.length || selectedRecordIds.length) {
+				selection.clear();
+			} else
 			if (electron.isFullScreen()) {
 				Renderer.send('toggleFullScreen');
 			} else
@@ -245,7 +372,7 @@ class Keyboard {
 				if (this.isMainSettings()) {
 					U.Space.openDashboard({ replace: false });
 				} else 
-				if (!this.isAuth()) {
+				if (!this.isAuth() && !S.Menu.isAnimating() && !S.Popup.isAnimating()) {
 					this.onBack(isPopup);
 				};
 			};
@@ -276,6 +403,48 @@ class Keyboard {
 				};
 
 				this.onSearchPopup(route);
+			});
+
+			// Global (cross-space) search: Cmd+K widened by Shift. Raw combo on purpose -
+			// the named cmd+shift+k belongs to textLink, which owns the key while a text
+			// or block selection is active; without a selection it falls through to search
+			this.shortcut(`${cmd}+shift+k`, e, () => {
+				if (pin && !this.isPinChecked) {
+					return;
+				};
+
+				const openGlobal = () => this.onSearchPopup(route, { data: { isGlobal: true } });
+
+				// The open popup owns the combo - it toggles its space scope token in
+				// place (object pickers ignore it, leaving the combo inert)
+				if (S.Popup.isOpen('search')) {
+					return;
+				};
+
+				// The combo doubles as "insert link" - yield it to whoever consumes it:
+				// any editable with a real text selection (editor and chat bind the link
+				// action on selections only), and the comment editor, which binds it even
+				// at a collapsed caret. A collapsed caret elsewhere falls through here
+				const ae = document.activeElement as HTMLElement;
+				const tag = String(ae?.tagName || '').toLowerCase();
+
+				let ownsCombo = false;
+
+				if ([ 'input', 'textarea' ].includes(tag)) {
+					const input = ae as HTMLInputElement;
+					ownsCombo = input.selectionStart !== input.selectionEnd;
+				} else
+				if (ae?.isContentEditable) {
+					const sel = window.getSelection();
+					ownsCombo = Boolean(sel && !sel.isCollapsed) || Boolean(ae.closest('.commentEditorWrap'));
+				};
+
+				if (ownsCombo || selectedBlockIds.length) {
+					return;
+				};
+
+				e.preventDefault();
+				openGlobal();
 			});
 
 			// Navigation links
@@ -310,12 +479,12 @@ class Keyboard {
 
 			// Relation panel
 			this.shortcut('relation', e, () => {
-				$('#button-header-relation').trigger('click');
+				U.Dom.get('button-header-relation')?.click();
 			});
 
 			// Select type
 			this.shortcut('selectType', e, () => {
-				$('#button-create-arrow').trigger('click');
+				U.Dom.get('button-create-arrow')?.click();
 			});
 
 			// Lock the app
@@ -338,6 +507,7 @@ class Keyboard {
 						onConfirm: () => U.Common.copyToast('ID', this.getRootId()),
 					}
 				});
+				analytics.event('ScreenObjectId');
 			});
 
 			// Copy page link
@@ -350,6 +520,19 @@ class Keyboard {
 			this.shortcut('copyDeepLink', e, () => {
 				e.preventDefault();
 				U.Object.copyLink(object, space, 'deeplink', route);
+			});
+
+			// Copy object link when nothing is selected
+			this.shortcut(`${cmd}+c`, e, () => {
+				const tag = (document.activeElement?.tagName || '').toLowerCase();
+				if (['input', 'textarea'].includes(tag)) {
+					return;
+				};
+
+				if (!this.checkSelection()) {
+					e.preventDefault();
+					U.Object.copyLink(object, space, 'web', route);
+				};
 			});
 
 			// Settings
@@ -366,9 +549,24 @@ class Keyboard {
 				S.Popup.open('logout', {});
 			});
 
+			// Left panel
+			this.shortcut('toggleSidebar', e, () => {
+				e.preventDefault();
+				sidebar.leftPanelToggle(true, true);
+			});
+
 			// Widget panel
 			this.shortcut('widget', e, () => {
-				sidebar.leftPanelSubPageToggle('widget');
+				e.preventDefault();
+
+				sidebar.leftPanelSubPageToggle('widget', true, true);
+			});
+
+			// Both panels
+			this.shortcut('toggleSidebarAndWidgets', e, () => {
+				e.preventDefault();
+
+				sidebar.toggleBothPanels();
 			});
 
 			if (canWrite) {
@@ -381,11 +579,12 @@ class Keyboard {
 				};
 
 				// Pin/Unpin
-				this.shortcut('pin', e, () => {
-					e.preventDefault();
-
-					Action.toggleWidgetsForObject(rootId, analytics.route.header);
-				});
+				if (canModerate) {
+					this.shortcut('pin', e, () => {
+						e.preventDefault();
+						Action.toggleWidgetsForObject(rootId, analytics.route.header);
+					});
+				};
 
 				// Lock/Unlock
 				this.shortcut('pageLock', e, () => this.onToggleLock());
@@ -396,13 +595,16 @@ class Keyboard {
 
 					Action[object.isArchived ? 'restore' : 'archive']([ rootId ], route);
 				});
-
-				// Add to favorites
-				this.shortcut('addFavorite', e, () => {
-					e.preventDefault();
-					Action.toggleWidgetsForObject(rootId, route);
-				});
 			};
+
+			// Pin/Unpin Tab
+			this.shortcut('pinTab', e, () => {
+				e.preventDefault();
+
+				const isPinned = S.Common.isPinned;
+				Renderer.send(isPinned ? 'unpinTab' : 'pinTab', S.Common.tabId);
+				analytics.event(isPinned ? 'UnpinTab' : 'PinTab');
+			});
 
 			// Switch space
 			for (let i = 1; i <= 9; i++) {
@@ -410,11 +612,14 @@ class Keyboard {
 				this.shortcut(`space${i}`, e, () => {
 					const spaces = U.Menu.getVaultItems();
 					const item = spaces[id];
-	
+
 					if (!item) {
 						return;
 					};
 
+					if (S.Common.isPinned) {
+						Renderer.send('openSpaceInTab', item.targetSpaceId, item.spaceType);
+					} else
 					if (item.targetSpaceId != S.Common.space) {
 						U.Router.switchSpace(item.targetSpaceId, '', true, {}, false);
 					} else {
@@ -444,8 +649,8 @@ class Keyboard {
 		let horizontal = I.MenuDirection.Left;
 		let vertical = I.MenuDirection.Top;
 
-		if (!$(element).length) {
-			const { ww, wh } = U.Common.getWindowDimensions();
+		if (!U.Dom.select(element)) {
+			const { ww, wh } = U.Dom.getWindowDimensions();
 
 			rect = { x: ww / 2, y: wh / 2, width: 0, height: 0 };
 			horizontal = I.MenuDirection.Center;
@@ -466,7 +671,7 @@ class Keyboard {
 	 * Checks the current selection and updates state.
 	 */
 	checkSelection () {
-		const range = U.Common.getSelectionRange();
+		const range = U.Dom.getSelectionRange();
 		const selection = S.Common.getRef('selectionProvider');
 		const ids = selection?.get(I.SelectType.Block) || [];
 
@@ -530,11 +735,28 @@ class Keyboard {
 			};
 
 			if (prev) {
-				const route = U.Router.getParam(prev.pathname);
+				let route = U.Router.getParam(prev.pathname);
 
 				let substituteIndex = -1;
 				let substitute = '';
+				// AI apps is opened as one entry by its own entry points (a link, Help, the nudge, a backlink): Back is
+				// one ordinary step to where it was opened from, version history included
+				const fromAiApps = (current.page == 'main') && (current.action == 'settings') && (current.id == 'aiApps');
 
+				if (fromAiApps) {
+					substituteIndex = -1;
+
+					// A PIN round trip (… → AI apps → PIN → AI apps) is collapsed first: the PIN entry and the copy of
+					// this page before it go, so Back reaches what was before and Forward this page (B4)
+					const i = this.getAiAppsBackIndex();
+
+					if (i < history.index - 1) {
+						history.entries = [ ...history.entries.slice(0, i + 1), ...history.entries.slice(history.index) ];
+						history.index = i + 1;
+						history.length = history.entries.length;
+					};
+					route = U.Router.getParam(history.entries[history.index - 1]?.pathname);
+				} else
 				if (U.Router.isDoubleRedirect(route.page, route.action)) {
 					substituteIndex = history.index - 2;
 				} else
@@ -568,7 +790,28 @@ class Keyboard {
 
 		S.Menu.closeAll();
 		this.restoreSource();
+		this.closeTocSidebar(isPopup);
 		analytics.event('HistoryBack');
+	};
+
+	/**
+	 * Where Back from AI apps lands: the history entry before it, past a PIN round trip (… → AI apps → PIN → AI apps)
+	 * and the copy of the page before the PIN. Reads the history only; onBack collapses it.
+	 * @returns {number} The history index, -1 when there is none.
+	 */
+	getAiAppsBackIndex (): number {
+		const history = U.Router.history;
+		const isPin = (p: any) => (p.page == 'auth') && (p.action == 'pin-check');
+
+		let i = history.index - 1;
+
+		while ((i >= 0) && isPin(U.Router.getParam(history.entries[i].pathname))) {
+			i--;
+		};
+		if ((i < history.index - 1) && (i >= 0) && (history.entries[i].pathname == history.location.pathname)) {
+			i--;
+		};
+		return i;
 	};
 
 	/**
@@ -580,14 +823,15 @@ class Keyboard {
 		};
 
 		if (isPopup) {
-			historyPopup.goForward((match: any) => { 
-				S.Popup.updateData('page', { matchPopup: match }); 
+			historyPopup.goForward((match: any) => {
+				S.Popup.updateData('page', { matchPopup: match });
 			});
 		} else {
 			U.Router.history.goForward();
 		};
 
 		S.Menu.closeAll();
+		this.closeTocSidebar(isPopup);
 		analytics.event('HistoryForward');
 	};
 
@@ -663,7 +907,7 @@ class Keyboard {
 	 * @param {any} arg - The command argument.
 	 */
 	onCommand (cmd: string, arg: any) {
-		if (!this.isMain() && [ 'search', 'print' ].includes(cmd) || this.isShortcutEditing) {
+		if (!this.isMain() && [ 'search', 'print', 'quickSearchShow', 'aiConnect' ].includes(cmd) || this.isShortcutEditing) {
 			return;
 		};
 
@@ -678,6 +922,13 @@ class Keyboard {
 		switch (cmd) {
 			case 'search': {
 				this.onSearchText('', route);
+				break;
+			};
+
+			// The quick search panel was re-shown - make sure its popup is up
+			// (the very first open is handled by the quick search page mount)
+			case 'quickSearchShow': {
+				this.onQuickSearchPopup();
 				break;
 			};
 
@@ -708,6 +959,11 @@ class Keyboard {
 
 			case 'contact': {
 				this.onContactUrl();
+				break;
+			};
+
+			case 'aiConnect': {
+				Action.openAiApps(undefined, analytics.route.menuHelp);
 				break;
 			};
 
@@ -832,6 +1088,15 @@ class Keyboard {
 				break;
 			};
 
+			case 'debugNetLog': {
+				// The account start-up run: folded state, last snapshot and every update received.
+				// An app-menu click is no page gesture, so the renderer's execCommand copy would be
+				// a no-op here: the main process writes the clipboard instead
+				Renderer.send('clipboardWrite', JSON.stringify(S.Recovery.getDebugInfo(), null, 2));
+				Preview.toastShow({ text: U.String.sprintf(translate('toastCopy'), translate('recoveryStatusDebugLabel')) });
+				break;
+			};
+
 			case 'debugNet': {
 				const { networkConfig } = S.Auth;
 				const { path } = networkConfig;
@@ -870,10 +1135,81 @@ class Keyboard {
 			};
 
 			case 'debugProfiler': {
-				C.DebugRunProfiler(30, (message: any) => {
+				C.DebugRunProfiler(30, I.ProfilerReason.UserRequest, '', (message: any) => {
 					if (!message.error.code) {
 						Action.openPath(message.path);
 					};
+				});
+				break;
+			};
+
+			case 'debugReport': {
+				const full = arg?.full || false;
+
+				Action.openDirectoryDialog({ buttonLabel: translate('commonExport') }, paths => {
+					C.DebugRunProfiler(0, I.ProfilerReason.UserRequest, '', () => {
+						C.DebugExportReport(paths[0], full, (message: any) => {
+							if (message.error.code) {
+								return;
+							};
+
+							S.Popup.open('confirm', {
+								data: {
+									title: translate('popupConfirmDebugReportTitle'),
+									text: translate('popupConfirmDebugReportText'),
+									textConfirm: translate('commonShowInFolder'),
+									canCancel: true,
+									onConfirm: () => Action.openPath(U.Common.getElectron().dirName(message.path)),
+								},
+							});
+						});
+					});
+				});
+				break;
+			};
+
+			case 'submitReport': {
+				S.Popup.open('submitReport', {
+					data: {
+						onSubmit: (description: string) => {
+							C.DebugRunProfiler(0, I.ProfilerReason.UserRequest, '', () => {
+								C.DebugExportReport(electron.commonPath(), false, (message: any) => {
+									if (message.error.code) {
+										return;
+									};
+
+									// Sentry envelope limit is ~20MB; keep attachments under ~10MB to be safe.
+									const data = electron.logRead(message.path);
+
+									Sentry.withScope(scope => {
+										scope.setLevel('info');
+										scope.setTag('report', 'user_submitted');
+										scope.setFingerprint([ 'debug-report' ]);
+
+										if (description) {
+											scope.setContext('report', { description });
+										};
+
+										try {
+											scope.setContext('summary', JSON.parse(message.summary));
+										} catch (e) {
+											scope.setExtra('summary', message.summary);
+										};
+
+										scope.addAttachment({
+											filename: 'debug-report.zip',
+											data,
+											contentType: 'application/zip',
+										});
+										Sentry.captureMessage('Debug report');
+									});
+
+									C.DebugCleanupReport(message.lastModifiedTs);
+									Preview.toastShow({ text: translate('commonDone') });
+								});
+							});
+						},
+					},
 				});
 				break;
 			};
@@ -891,26 +1227,6 @@ class Keyboard {
 				break;
 			};
 
-			case 'systemInfo': {
-				const props: any = {};
-				const { cpu, graphics, memLayout, diskLayout } = arg;
-				const { manufacturer, brand, speed, cores } = cpu;
-				const { controllers, displays } = graphics;
-
-				props.systemCpu = [ manufacturer, brand ].join(', ');
-				props.systemCpuSpeed = [ `${speed}GHz`, `${cores} cores` ].join(', ');
-				props.systemVideo = (controllers || []).map(it => it.model).join(', ');
-				props.systemDisplay = (displays || []).map(it => it.model).join(', ');
-				props.systemResolution = `${window.screen.width}x${window.screen.height}`;
-				props.systemMemory = (memLayout || []).map(it => U.File.size(it.size)).join(', ');
-				props.systemMemoryType = (memLayout || []).map(it => it.type).join(', ');
-				props.systemDisk = (diskLayout || []).map(it => U.File.size(it.size)).join(', ');
-				props.systemDiskName = (diskLayout || []).map(it => it.name).join(', ');
-
-				analytics.setProperty(props);
-				break;
-			};
-
 			case 'releaseChannel': {
 				const cb = () => Renderer.send('setChannel', arg);
 
@@ -920,7 +1236,7 @@ class Keyboard {
 					S.Popup.open('confirm', {
 						className: 'isLeft',
 						data: {
-							icon: 'warning',
+							iconParam: { name: 'popup/header/warning', color: 'orange' },
 							title: translate('commonWarning'),
 							text: translate('popupConfirmReleaseChannelText'),
 							onConfirm: () => cb(),
@@ -1086,35 +1402,33 @@ class Keyboard {
 	 */
 	printApply (className: string, clearTheme: boolean) {
 		const isPopup = this.isPopup();
-		const html = $('html');
-		const body = $('body');
-		const theme = S.Common.getThemeClass();
-
-		html.addClass('printMedia');
+		const html = document.documentElement;
+		const body = document.body;
+		U.Dom.addClass(html, 'printMedia');
 
 		if (isPopup) {
-			html.addClass('withPopup');
+			U.Dom.addClass(html, 'withPopup');
 		};
 
 		if (className) {
-			html.addClass(className);
+			U.Dom.addClass(html, className);
 		};
 
 		if (clearTheme) {
-			U.Common.addBodyClass('theme', '');
+			U.Dom.addBodyClass('theme', '');
 		};
 
 		// Set background color for dark mode to ensure it's captured in PDF
-		if (theme && !clearTheme) {
-			const bgColor = getComputedStyle(document.body).getPropertyValue('--color-bg-primary').trim();
+		if (U.Dom.hasClass(html, 'themeDark') && !clearTheme) {
+			const bgColor = getComputedStyle(body).getPropertyValue('--color-bg-primary').trim();
 			if (bgColor) {
-				html.css('background-color', bgColor);
-				body.css('background-color', bgColor);
+				U.Dom.css(html, { backgroundColor: bgColor });
+				U.Dom.css(body, { backgroundColor: bgColor });
 			};
 		};
 
 		// Convert table column widths from pixels to percentages to preserve proportions
-		$('.block.blockTable .row').each((_, row) => {
+		U.Dom.selectAll('.block.blockTable .row').forEach((row) => {
 			const style = row.style.gridTemplateColumns;
 			if (!style) {
 				return;
@@ -1137,22 +1451,22 @@ class Keyboard {
 	 * Removes print styles from the document.
 	 */
 	printRemove () {
-		const html = $('html');
-		const body = $('body');
+		const html = document.documentElement;
+		const body = document.body;
 
-		html.removeClass('withPopup printMedia print save');
-		html.css('background-color', '');
-		body.css('background-color', '');
+		U.Dom.removeClass(html, 'withPopup printMedia print save');
+		U.Dom.css(html, { backgroundColor: '' });
+		U.Dom.css(body, { backgroundColor: '' });
 
 		S.Common.setThemeClass();
 
 		// Clean up table print columns
-		$('.block.blockTable .row[data-print-columns]').each((_, row) => {
+		U.Dom.selectAll('.block.blockTable .row[data-print-columns]').forEach((row: HTMLElement) => {
 			row.style.removeProperty('--print-columns');
 			row.removeAttribute('data-print-columns');
 		});
 
-		$(window).trigger('resize');
+		U.Dom.eventDispatch(window, 'resize');
 	};
 
 	/**
@@ -1190,14 +1504,17 @@ class Keyboard {
 	onPrintToPDF (options: any) {
 		const rootId = this.getRootId();
 		const object = S.Detail.get(rootId, rootId);
-		const theme = S.Common.getThemeClass();
+		const isDark = options.background === 'dark';
 
-		if (theme) {
+		if (isDark) {
 			options.printBackground = true;
 			options.margins = { top: 0, bottom: 0, left: 0, right: 0 };
+
+			// Temporarily apply dark theme so CSS variables are active for PDF capture
+			U.Dom.addBodyClass('theme', 'dark');
 		};
 
-		this.printApply('print', false);
+		this.printApply('print', !isDark);
 
 		// Wait for styles to be applied before capturing PDF
 		requestAnimationFrame(() => {
@@ -1213,31 +1530,34 @@ class Keyboard {
 	onSearchText (value: string, route?: string) {
 		const isPopup = this.isPopup();
 		const popupMatch = this.getPopupMatch();
+		const match = this.getMatch();
+		const isChat = match.params.action == 'chat';
 
 		let isDisabled = false;
 		if (!isPopup) {
 			isDisabled = this.isMainSet() || this.isMainGraph() || this.isMainVoid() || this.isMainArchive();
 		} else {
-			isDisabled = [ 'set', 'store', 'graph', 'chat', 'archive' ].includes(popupMatch.params.action);
+			isDisabled = [ 'set', 'store', 'graph', 'archive' ].includes(popupMatch.params.action);
 		};
 
 		if (isDisabled) {
 			return;
 		};
 
-		const menuId = this.isMainChat() ? 'searchChat' : 'searchText';
+		const menuId = isChat ? 'searchChat' : 'searchText';
+		const element = U.Dom.getScrollContainer(isPopup) ? U.Dom.select('#header .side.center', U.Dom.getScrollContainer(isPopup)) : null;
 		const menuParam: Partial<I.MenuParam> = {
-			element: '#header .side.center',
+			element,
 			horizontal: I.MenuDirection.Center,
 			vertical: I.MenuDirection.Bottom,
 			classNameWrap: 'fromHeader',
 			noBorderY: true,
 			noFlipY: true,
-			fixedY: 0,
+			offsetY: -52,
 			data: {},
 		};
 
-		if (this.isMainChat()) {
+		if (isChat) {
 			const rootId = this.getRootId();
 			const object = S.Detail.get(rootId, rootId, [ 'chatId' ]);
 			const chatId = object.chatId || rootId;
@@ -1248,7 +1568,7 @@ class Keyboard {
 				chatId,
 				route,
 				scrollToMessage: (id: string) => {
-					$(window).trigger('scrollToMessage', { id });
+					U.Dom.eventDispatch(window, 'scrollToMessage', { id });
 				},
 			});
 		} else {
@@ -1259,6 +1579,8 @@ class Keyboard {
 				route,
 			});
 		};
+
+		analytics.event('ScreenSearchObject');
 
 		S.Menu.closeAll(null, () => {
 			S.Menu.open(menuId, menuParam);
@@ -1282,6 +1604,42 @@ class Keyboard {
 				data: { ...param.data, isPopup: this.isPopup(), route },
 			});
 		};
+	};
+
+	/**
+	 * Opens the search popup inside the quick search window. The popup fills the
+	 * whole panel; closing it (Esc) dismisses the panel itself.
+	 */
+	onQuickSearchPopup () {
+		if (S.Popup.isOpen('search')) {
+			// Still up and settled - the panel was re-shown over its own popup, nothing to do
+			if (!S.Popup.isAnimating('search')) {
+				return;
+			};
+
+			// A fast panel close -> reopen lands inside the popup's close animation: onClose
+			// (which hides the panel) fired on the spot, but the popup only leaves the list
+			// J.Constant.delay.popup later, against the list as it looked when the close
+			// began. Opening now would be worse than not opening - that pending write would
+			// take the new popup with it and leave the panel an empty window. Let the close
+			// land and open behind it; a reopen has to remount anyway to replay its animation
+			window.clearTimeout(this.timeoutQuickSearchPopup);
+			this.timeoutQuickSearchPopup = window.setTimeout(() => this.onQuickSearchPopup(), J.Constant.delay.popup);
+			return;
+		};
+
+		window.clearTimeout(this.timeoutQuickSearchPopup);
+
+		S.Popup.open('search', {
+			className: 'isQuickSearch',
+			preventCloseByEscape: true,
+			onClose: () => Renderer.send('quickSearchClose'),
+			data: {
+				isPopup: false,
+				isGlobal: true,
+				route: analytics.route.globalShortcut,
+			},
+		});
 	};
 
 	/**
@@ -1353,20 +1711,22 @@ class Keyboard {
 		let title = titles[action];
 
 		if (action == 'settings') {
-			const map = U.Menu.settingsSectionsMap();
-			const mapped = map[id];
+			if (id == 'spaceIndex') {
+				title = translate('pageSettingsSpaceGeneralTab');
+			} else
+			if (id == 'account') {
+				title = translate('popupSettingsProfileTitleTab');
+			} else {
+				const map = U.Menu.settingsSectionsMap();
+				const mapped = map[id];
 
-			title = [ translate('commonSettings') ];
-			if (mapped) {
-				title.push(mapped);
+				title = mapped || translate('commonSettings');
 			};
-
-			title = title.join(' › ');
 		};
 
 		if (title) {
 			U.Data.setWindowTitleText(title);
-			U.Data.setTabTitleText(title);
+			U.Data.setTabTitleText(title, { action, id });
 		} else {
 			U.Data.setWindowTitle(rootId, rootId);
 			U.Data.setTabTitle(rootId, rootId);
@@ -1605,6 +1965,25 @@ class Keyboard {
 	};
 
 	/**
+	 * The PIN was entered: on to where the app was going in this tab (the restored route U.Data.onSpaceSwitch kept
+	 * through the PIN, so a pinned tab gets its page back and a waiting AI link opens, B3), else the dashboard.
+	 */
+	onPinChecked () {
+		const { account } = S.Auth;
+		const { redirect } = S.Common;
+
+		this.setPinChecked(true);
+
+		if (account) {
+			redirect ? U.Router.go(redirect, {}) : U.Space.openDashboard();
+		} else {
+			U.Router.go('/auth/select', { replace: true });
+		};
+
+		S.Common.redirectSet('');
+	};
+
+	/**
 	 * Sets the source object.
 	 * @param {any} source - The source object.
 	 */
@@ -1644,11 +2023,7 @@ class Keyboard {
 		const { account } = S.Auth;
 		const { pin, windowIsFocused } = S.Common;
 
-		if (!account || !pin) {
-			return;
-		};
-
-		if (!windowIsFocused) {
+		if (!account || !pin || !windowIsFocused) {
 			return;
 		};
 
@@ -1659,6 +2034,12 @@ class Keyboard {
 	/**
 	 * Restores the source object from backup.
 	 */
+	closeTocSidebar (isPopup: boolean) {
+		if (S.Common.getRightSidebarState(isPopup).page == 'object/tableOfContents') {
+			sidebar.rightPanelClose(isPopup, false);
+		};
+	};
+
 	restoreSource () {
 		if (!this.source) {
 			return;
@@ -1786,7 +2167,7 @@ class Keyboard {
 	 * @returns {boolean}
 	 */
 	isSpecial(e: any): boolean {
-		const fk = Array.from({ length: 12 }, (_, i) => `F${i + 1}`);
+		const fk = Array.from({ length: 24 }, (_, i) => `F${i + 1}`);
 		const sk = new Set([
 			Key.escape, Key.backspace, Key.delete, Key.tab, Key.enter, Key.shift, Key.ctrl, Key.alt, Key.meta,
 			Key.left, Key.up, Key.right, Key.down,
@@ -1826,13 +2207,56 @@ class Keyboard {
 	};
 
 	/**
+	 * Tracks the physical Shift key state from capture-phase key events. The browser keeps
+	 * reporting a stale e.shiftKey when the Shift keyup is lost (Alt+Tab, window switch),
+	 * which makes plain Enter behave as Shift+Enter until Shift is pressed again.
+	 *
+	 * Known tradeoff: the state resets on window blur, and re-focusing while physically
+	 * holding Shift fires no Shift keydown to re-arm it, so the first shifted shortcut
+	 * after re-focus can be treated as unshifted. Partially self-heals below: a shifted
+	 * printable character (uppercase with e.shiftKey, CapsLock off) proves a physical Shift.
+	 * @param {any} e - The keyboard event.
+	 */
+	trackShift (e: any) {
+		const key = String(e.key || '');
+
+		if (this.eventKey(e) == Key.shift) {
+			this.isShiftPressed = (e.type == 'keydown');
+		} else
+		if (!e.shiftKey) {
+			this.isShiftPressed = false;
+		} else
+		if (
+			(e.type == 'keydown') &&
+			(key.length == 1) &&
+			(key != key.toLowerCase()) &&
+			!e.getModifierState?.('CapsLock')
+		) {
+			// An uppercase printable character cannot come from a phantom modifier alone —
+			// the OS shifted it, so a physical Shift is being held: re-arm the tracker
+			this.isShiftPressed = true;
+		};
+	};
+
+	/**
+	 * Cross-checks e.shiftKey against the tracked physical Shift state, to ignore a
+	 * phantom modifier left behind by a lost Shift keyup (e.g. after Alt+Tab).
+	 * @param {any} e - The keyboard event.
+	 * @returns {boolean} Whether Shift is genuinely held.
+	 */
+	isRealShift (e: any): boolean {
+		return e.shiftKey && (this.isShiftPressed || (this.eventKey(e) == Key.shift));
+	};
+
+	/**
 	 * Gets the meta keys from the event object.
 	 * @param {any} e - The event object.
 	 * @returns {string[]} The meta keys.
 	 */
 	metaKeys (e: any): string[] {
 		const ret = [];
-		if (e.shiftKey) {
+
+		if (this.isRealShift(e)) {
 			ret.push(Key.shift);
 		};
 		if (e.altKey) {
@@ -1843,10 +2267,6 @@ class Keyboard {
 		};
 		if (e.metaKey) {
 			ret.push('cmd');
-		};
-		// Add CapsLock as a modifier if active
-		if (e.getModifierState && e.getModifierState('CapsLock')) {
-			ret.push('capslock');
 		};
 		return ret;
 	};
@@ -1918,6 +2338,10 @@ class Keyboard {
 		};
 
 		if (res) {
+			if (this.shortcuts[res]) {
+				analytics.event('UseShortcut', { name: res });
+			};
+
 			callBack(res);
 		};
 	};
@@ -1941,7 +2365,7 @@ class Keyboard {
 	 * @returns {string[]} The keys.
 	 */
 	getKeys (id: string) {
-		return this.shortcuts[id].keys || [];
+		return this.shortcuts[id]?.keys || [];
 	};
 
 	/**
@@ -2033,12 +2457,17 @@ class Keyboard {
 			U.String.toCamelCase([ prefix, page ].join('-')),
 			U.String.toCamelCase([ prefix, page, action, id ].join('-')),
 			U.String.toCamelCase([ prefix, page, action ].join('-')),
-			U.Common.getContainerClassName(isPopup),
-			U.Data.spaceClass(spaceview.uxType),
+			U.Dom.getContainerClassName(isPopup),
+			U.Data.spaceClass(spaceview.spaceType),
 		].join(' ');
 	};
 
 	setBodyClass () {
+		// Extension manages its own html classes
+		if (window.isExtension) {
+			return;
+		};
+
 		const { config, singleTab, isFullScreen, vaultIsMinimal } = S.Common;
 		const { alwaysShowTabs, debug } = config;
 		const platform = U.Common.getPlatform();
@@ -2064,8 +2493,11 @@ class Keyboard {
 		if (vaultIsMinimal) {
 			cn.push('vaultIsMinimal');
 		};
+		if (!config.showMenuBar) {
+			cn.push('noMenuBar');
+		};
 
-		$('html').attr({ class: cn.join(' ') });
+		document.documentElement.className = cn.join(' ');
 	};
 
 };

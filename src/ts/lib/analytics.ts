@@ -1,14 +1,50 @@
 import amplitude from 'amplitude-js';
-import { I, C, S, U, J, Relation, Renderer } from 'Lib';
+import * as I from 'Interface';
+import type { AiErrorCategory, AiErrorStage, AiMethod, AiNextStep, AiRoute } from 'Interface';
+import { CATALOG } from 'Lib/aiConnect/catalog';
+import { OPEN_ROUTES } from 'Lib/aiConnect/deeplink';
 
 const KEYS = [ 
 	'method', 'id', 'action', 'style', 'code', 'route', 'format', 'color', 'step',
 	'type', 'objectType', 'linkType', 'embedType', 'relationKey', 'layout', 'align', 'template', 'index', 'condition',
 	'tab', 'document', 'page', 'count', 'suggestCount', 'context', 'originalId', 'length', 'group', 'view', 'limit', 'usecase', 'name',
 	'processor', 'emptyType', 'status', 'sort', 'origin', 'apiAppName', 'unreadMessageCount', 'hasMentions',
-	'uxType', 'usage', 'chatId',
+	'spaceType', 'usage', 'chatId', 'hasMention', 'hasAttachments',
+	'errorType', 'filesCount', 'app', 'stage', 'category', 'by',
 ];
 const URL = 'amplitude.anytype.io';
+
+/** The keys of an exhaustive map: a value added to the type must be added here too */
+const domain = <T extends string>(o: Record<T, true>): string[] => Object.keys(o);
+
+const AI_APPS: string[] = CATALOG.map(it => it.id);
+const AI_ROUTES = domain<AiRoute>({ http: true, stdio: true, skill: true });
+const AI_METHODS = domain<AiMethod>({ cli: true, package: true, config: true, deeplink: true, manual: true });
+const AI_STEPS = domain<AiNextStep>({ none: true, confirmInApp: true, restart: true, newSession: true, reloadServer: true, toggle: true });
+const AI_STAGES = domain<AiErrorStage>({
+	validate: true, detect: true, read: true, parse: true, write: true, verify: true, cli: true, open: true, restart: true, probe: true, key: true,
+});
+const AI_CATEGORIES = domain<AiErrorCategory>({
+	unparseable: true, unsupportedForm: true, permission: true, notFound: true, cliFailed: true, cliTooOld: true, timeout: true, changed: true,
+	conflict: true, stale: true, outsideHome: true, unsupportedPackage: true, keyNotFound: true, unreachable: true, unauthorized: true, apiOff: true,
+	unknown: true, unsaved: true, storeDenied: true, installFailed: true, bundleMissing: true,
+});
+
+/**
+ * Connect to AI apps: each event's payload is exactly these fields, each one required and from its finite domain
+ * (R2-26, Z10). Nothing else is added: no space, participant, context or object data. An event with a missing
+ * or unknown value, and any AiConnect* code missing here (AiConnectConnected), is dropped whole.
+ */
+export const AI_CONNECT_EVENTS: Record<string, Record<string, string[]>> = {
+	AiConnectOpen: { route: OPEN_ROUTES },
+	AiConnectStart: { app: AI_APPS, route: AI_ROUTES },
+	AiConnectDelivered: { app: AI_APPS, method: AI_METHODS },
+	AiConnectNextStep: { app: AI_APPS, step: AI_STEPS },
+	AiConnectProbeOk: { app: AI_APPS },
+	AiConnectFailed: { app: AI_APPS, stage: AI_STAGES, category: AI_CATEGORIES },
+	AiConnectRemoved: { app: AI_APPS, by: [ 'user', 'selfheal' ] },
+	AiConnectUnsupportedShown: { app: AI_APPS },
+};
 
 class Analytics {
 	
@@ -26,6 +62,7 @@ class Analytics {
 		settings: 'Settings',
 		featured: 'FeaturedRelations',
 		notification: 'Notification',
+		deeplink: 'Deeplink',
 		deleted: 'Deleted',
 		banner: 'Banner',
 		widget: 'Widget',
@@ -62,6 +99,8 @@ class Analytics {
 		screenRelation: 'ScreenRelation',
 		screenType: 'ScreenType',
 
+		globalShortcut: 'GlobalShortcut',
+
 		menuOnboarding: 'MenuOnboarding',
 		menuObject: 'MenuObject',
 		menuSystem: 'MenuSystem',
@@ -82,11 +121,14 @@ class Analytics {
 		settingsMembership: 'ScreenSettingsMembership',
 		settingsStorage: 'ScreenSettingsSpaceStorage',
 		settingsAccount: 'ScreenSettingsAccount',
+		settingsApi: 'ScreenSettingsApi',
 
 		inviteLink: 'InviteLink',
 		inviteConfirm: 'ScreenInviteConfirm',
+		inviteSecurity: 'InviteSecurity',
 
 		authSetup: 'ScreenAuthSetup',
+		authLogin: 'ScreenAuthLogin',
 
 		addWidgetMain: 'Main',
 		addWidgetEditor: 'Editor',
@@ -104,6 +146,14 @@ class Analytics {
 		editor: 'Editor',
 
 		stripe: 'Stripe',
+
+		uploadGlobalMenu: 'GlobalMenu',
+		uploadTypePage: 'TypePage',
+		uploadTypeWidget: 'TypeWidget',
+		uploadDnDSet: 'DnDSet',
+		uploadDnDEditor: 'DnDEditor',
+		uploadDnDWidget: 'DnDWidget',
+		uploadClipboardPaste: 'ClipboardPaste',
 	};
 
 	/**
@@ -137,8 +187,7 @@ class Analytics {
 		const platform = U.Common.getPlatform();
 		const hasDefaultPath = electron.userPath() == electron.defaultPath();
 
-		this.instance = amplitude.getInstance();
-		this.instance.init(J.Constant.amplitude, null, Object.assign({
+		const initOptions: any = {
 			apiEndpoint: URL,
 			batchEvents: true,
 			saveEvents: true,
@@ -148,7 +197,15 @@ class Analytics {
 			trackingOptions: {
 				ipAddress: false,
 			},
-		}, options || {}));
+		};
+
+		initOptions.storage = 'none';
+		initOptions.saveEvents = false;
+
+		this.clearAmplitudeStorage();
+
+		this.instance = amplitude.getInstance();
+		this.instance.init(J.Constant.amplitude, null, Object.assign(initOptions, options || {}));
 
 		const props: any = { 
 			deviceType: 'Desktop',
@@ -181,6 +238,11 @@ class Analytics {
 		};
 
 		this.log('[Analytics].init');
+	};
+
+	reinit () {
+		this.instance = null;
+		this.init();
 	};
 
 	/**
@@ -250,11 +312,11 @@ class Analytics {
 	 */
 	setProduct () {
 		const { data } = S.Membership;
-		if (!data) {
+		if (!data || !S.Membership.isStatusKnown) {
 			return;
 		};
 
-		const products = (data.products || []).map(it => S.Membership.getProduct(it.product.id)).filter(it => it);
+		const products = (data.products || []).map(it => data.resolveProduct(it)).filter(it => it);
 		const extraPurchase = products.filter(it => it.isTopLevel);
 		const extraStorage = products.reduce((sum, it) => sum + (it.features.storageBytes || 0), 0) / 1024 / 1024;
 		const extraSeat = products.reduce((sum, it) => sum + (it.features.teamSeats || 0), 0);
@@ -293,27 +355,32 @@ class Analytics {
 			return;
 		};
 
+		if (code.startsWith('AiConnect')) {
+			this.aiConnectEvent(code, data);
+			return;
+		};
+
 		const converted: any = {};
 		const spaceview = U.Space.getSpaceview();
 		const participant = U.Space.getMyParticipant();
 
 		let param: any = {};
-		let uxType = I.SpaceUxType.Data;
+		let spaceType = I.SpaceType.Data;
 		
 		if (spaceview) {
-			param.spaceType = I.SpaceType[Number(spaceview.spaceAccessType) || 0];
+			param.spaceType = I.SpaceAccessType[Number(spaceview.spaceAccessType) || 0];
 			param.spaceId = String(spaceview.analyticsSpaceId || '');
 
-			if (undefined !== spaceview.uxType) {
-				uxType = spaceview.uxType;
+			if (undefined !== spaceview.spaceType) {
+				spaceType = spaceview.spaceType;
 			};
 		};
 
-		if (undefined !== data.uxType) {
-			uxType = data.uxType;
+		if (undefined !== data.spaceType) {
+			spaceType = data.spaceType;
 		};
 
-		data.uxType = I.SpaceUxType[Number(uxType) || 0];
+		data.spaceType = I.SpaceType[Number(spaceType) || 0];
 
 		if (participant) {
 			param.permissions = Number(participant.permissions) || 0;
@@ -410,9 +477,9 @@ class Analytics {
 				break;
 			};
 
-			case 'ChangeSpaceUxType': {
+			case 'ChangeSpaceType': {
 				data.type = Number(data.type) || 0;
-				data.type = I.SpaceUxType[data.type];
+				data.type = I.SpaceType[data.type];
 				break;
 			};
 
@@ -438,7 +505,10 @@ class Analytics {
 			};
 
 			case 'AddFilter':
+			case 'RemoveFilter':
 			case 'ChangeFilterValue': {
+				data.format = Number(data.format) || 0;
+				data.format = I.RelationType[data.format];
 				data.condition = Number(data.condition) || 0;
 				data.condition = I.FilterCondition[data.condition];
 				break;
@@ -649,6 +719,11 @@ class Analytics {
 				break;
 			};
 
+			case 'CreateSpace': {
+				data.type = I.SpaceCreateType[Number(data.type) || 0];
+				break;
+			};
+
 		};
 
 		param.middleTime = Number(data.middleTime) || 0;
@@ -678,7 +753,35 @@ class Analytics {
 		};
 
 		param = Object.assign(param, converted);
-		
+
+		this.instance.logEvent(code, param);
+		this.log(`[Analytics].event: ${code}`, param);
+	};
+
+	/**
+	 * An AiConnect* event: the payload is built from the event's allow-list and nothing else (AI_CONNECT_EVENTS).
+	 * Every field is required and must be one of its domain's values; otherwise nothing is sent or logged.
+	 * @param {string} code - The event code.
+	 * @param {any} data - The event data.
+	 */
+	aiConnectEvent (code: string, data: any) {
+		const spec = Object.prototype.hasOwnProperty.call(AI_CONNECT_EVENTS, code) ? AI_CONNECT_EVENTS[code] : null;
+
+		if (!spec) {
+			return;
+		};
+
+		const param: any = {};
+
+		for (const k of Object.keys(spec)) {
+			const v = data?.[k];
+
+			if ((typeof v != 'string') || !spec[k].includes(v)) {
+				return;
+			};
+			param[k] = v;
+		};
+
 		this.instance.logEvent(code, param);
 		this.log(`[Analytics].event: ${code}`, param);
 	};
@@ -768,6 +871,7 @@ class Analytics {
 			'main/settings/exportIndex':	 'ScreenSettingsExportIndex',
 			'main/settings/exportMarkdown':	 'ScreenSettingsExportMarkdown',
 			'main/settings/exportProtobuf':	 'ScreenSettingsExportProtobuf',
+			'main/settings/exportAnyBlockV2': 'ScreenSettingsExportAnyBlockV2',
 
 			'main/settings/dataIndex':		 'ScreenSettingsDataIndex',
 			'main/settings/dataPublish':	 'ScreenSettingsDataPublish',
@@ -784,7 +888,6 @@ class Analytics {
 	popupMapper (params: any): string {
 		const { id } = params;
 		const map = {
-			spaceCreate:		 'ScreenSettingsSpaceCreate',
 		};
 
 		return map[id] || '';
@@ -896,6 +999,17 @@ class Analytics {
 		args.splice(1, 0, 'font-weight: bold; color: #cc4506;');
 
 		console.log.apply(this, args);
+	};
+
+	clearAmplitudeStorage () {
+		const keys = [];
+		for (let i = 0; i < localStorage.length; i++) {
+			const key = localStorage.key(i);
+			if (key && (key.startsWith('amplitude_') || key.startsWith('amp_'))) {
+				keys.push(key);
+			};
+		};
+		keys.forEach(key => localStorage.removeItem(key));
 	};
 
 };

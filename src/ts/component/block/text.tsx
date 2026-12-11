@@ -1,18 +1,37 @@
-import React, { forwardRef, useRef, useEffect } from 'react';
+import React, { forwardRef, useRef, useState, useEffect } from 'react';
 import * as Prism from 'prismjs';
-import $ from 'jquery';
+
 import raf from 'raf';
-import { trace } from 'mobx';
-import { observer } from 'mobx-react';
 import { Select, Marker, IconObject, Icon, Editable } from 'Component';
-import { I, C, S, U, J, keyboard, Preview, Mark, focus, Storage, translate, analytics } from 'Lib';
+import * as I from 'Interface';
+import Storage from 'Lib/storage';
+import { focus } from 'Lib/focus';
+import { presence } from 'Lib/presence';
+import { virtualBlock } from 'Lib/virtualBlock';
+
+// Prism language plugins expect `Prism` on the global scope
+(window as any).Prism = Prism;
+
+// Use import.meta.glob so Rollup emits one lazy chunk per language. A plain
+// dynamic import with a template literal works only for relative paths —
+// bare-specifier templates like `prismjs/components/prism-${lang}.js` are
+// left unresolved in production and Prism.languages.<lang> stays undefined.
+const prismLangModules = import.meta.glob([
+	'/node_modules/prismjs/components/prism-*.js',
+	'!/node_modules/prismjs/components/prism-*.min.js',
+]);
+
+(async () => {
+	for (const lang of U.Prism.components) {
+		const loader = prismLangModules[`/node_modules/prismjs/components/prism-${lang}.js`];
+		if (loader) {
+			try { await loader(); } catch (e) {};
+		};
+	};
+})();
 
 interface Props extends I.BlockComponent {
 	onToggle?(e: any): void;
-};
-
-for (const lang of U.Prism.components) {
-	require(`prismjs/components/prism-${lang}.js`);
 };
 
 const TWIN_PAIRS = {
@@ -30,7 +49,7 @@ const TWIN_PAIRS = {
 	'$': '$',
 };
 
-const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
+const BlockText = forwardRef<I.BlockRef, Props>((props, ref) => {
 
 	const {
 		rootId, block, readonly, isPopup, isInsideTable,
@@ -41,11 +60,11 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	const fields = block.fields || {};
 	const { text, marks, style, checked, color, iconEmoji, iconImage } = content;
 	const { theme } = S.Common;
-	const { focused } = focus.state;
 	const root = S.Block.getLeaf(rootId, rootId);
 	const cn = [ 'flex' ];
 	const cv = [ 'value', 'focusable', `c${id}` ];
-	const checkRtl = U.String.checkRtl(text) || fields.isRtlDetected;
+	const isRtlFromText = U.String.checkRtl(text);
+	const checkRtl = isRtlFromText || fields.isRtlDetected;
 	const nodeRef = useRef(null);
 	const langRef = useRef(null);
 	const editableRef = useRef(null);
@@ -55,17 +74,43 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	const prevMarksRef = useRef<I.Mark[]>(marks || []);
 	const timeoutFilter = useRef(0);
 	const timeoutClick = useRef(0);
+	const timeoutText = useRef(0);
+	const pendingSavesRef = useRef(0);
+	const sentTextsRef = useRef<string[]>([]);
 	const preventMenu = useRef(false);
 	const clickCnt = useRef(0);
+	const prevStyleRef = useRef(style);
+	const phantomNewlineRef = useRef(false);
+
+	// live presence: carriages of the people editing this block right now (see Lib/presence).
+	// The parent Block observes S.Presence and re-renders us, so plain reads stay fresh here.
+	const [ carriages, setCarriages ] = useState([]);
+	const remote = S.Presence.getBlockTypers(rootId, id).filter(it => it.range);
+	const remoteKey = remote.map(it => [ it.identity, it.sessionId, it.range.from ].join(':')).join(',');
 
 	useEffect(() => {
 		setValue(text);
 		renderLatex();
 
 		return () => {
+			const { focused } = focus.state;
+
 			S.Common.clearTimeout('blockContext');
 			window.clearTimeout(timeoutFilter.current);
 			window.clearTimeout(timeoutClick.current);
+
+			// Flush any pending debounced text save before unmount to prevent
+			// data loss when navigating away from the page while typing
+			if (timeoutText.current) {
+				window.clearTimeout(timeoutText.current);
+				timeoutText.current = 0;
+
+				// Force-save current text to middleware immediately
+				const value = String(editableRef.current?.getTextValue?.() || '');
+				if (value && (value !== textRef.current || value !== text)) {
+					U.Data.blockSetText(rootId, block.id, value, marksRef.current, true);
+				};
+			};
 
 			if (focused == block.id) {
 				focus.clear(true);
@@ -73,13 +118,96 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 	}, []);
 
+	// Measures where every remote carriage lands in our DOM. Runs after the text is
+	// in place, so an incoming edit and the caret that follows it stay in sync.
 	useEffect(() => {
+		if (!remote.length) {
+			setCarriages(list => (list.length ? [] : list));
+			return;
+		};
+
+		const frame = raf(() => {
+			const node = nodeRef.current;
+			const el = node ? U.Dom.select('.editable', node) : null;
+
+			if (!el) {
+				return;
+			};
+
+			const nodeRect = node.getBoundingClientRect();
+			const hasZws = Mark.hasZws(el);
+
+			setCarriages(remote.map(it => {
+				const offset = hasZws ? Mark.modelToDom(it.range.from, el) : it.range.from;
+				const rect = U.Dom.getCarriageRect(el, offset);
+
+				if (!rect) {
+					return null;
+				};
+
+				return {
+					id: [ it.identity, it.sessionId ].join(':'),
+					style: {
+						left: rect.left - nodeRect.left,
+						top: rect.top - nodeRect.top,
+						height: rect.height,
+					},
+				};
+			}).filter(it => it));
+		});
+
+		return () => raf.cancel(frame);
+	}, [ remoteKey, text ]);
+
+	useEffect(() => {
+		const { focused } = focus.state;
+
+		// Never touch the composing editable's DOM or its selection while an IME
+		// composition is in progress: replacing innerHTML or re-applying the
+		// (stale) focus range aborts the composition and commits the candidate
+		// text at the old caret position — e.g. wedged between the caret and an
+		// adjacent mention/object mark (JS-7510). Scoped to the focused block so
+		// a composition elsewhere (chat input, search filter) doesn't stop other
+		// visible blocks from syncing store updates to their DOM. Skip without
+		// updating prevTextRef / prevMarksRef so the store change is re-applied
+		// on the next render; onCompositionEnd reconciles value, marks and range
+		// once the composition settles.
+		if (keyboard.isComposition && (focused == block.id)) {
+			return;
+		};
 		const textChanged = prevTextRef.current !== text;
 		const marksChanged = !U.Common.compareJSON(prevMarksRef.current, marks || []);
 
+		// When focused, the local editable DOM may be ahead of the store during
+		// active editing. Skip setValue if the store update is just echoing back
+		// what we already sent — prevents a race where a stale middleware response
+		// overwrites the user's latest keystrokes (e.g. code block text reverting).
+		// Only suppress when text hasn't changed AND marks haven't changed — mark
+		// toggles (bold, italic, etc.) need setValue to re-render markup.
+		const isOwnEcho = (focused == block.id) && (text === textRef.current) && !marksChanged;
+
+		// A store text matching an earlier in-flight save (but not the latest one)
+		// is a stale echo arriving late — e.g. the debounced save racing the
+		// immediate save on blur. Suppress it independent of focus: after
+		// focus.clear() the guard above no longer applies and the stale echo would
+		// revert the just-typed content (JS-9285)
+		const sent = sentTextsRef.current;
+		const isStaleEcho = (pendingSavesRef.current > 0) && sent.includes(text) && (text !== sent[sent.length - 1]);
+		const isEcho = isOwnEcho || isStaleEcho;
+
 		if (textChanged || marksChanged) {
-			marksRef.current = marks || [];
-			setValue(text);
+			// Don't absorb marks from a stale echo — they belong to the older save
+			if (!isStaleEcho) {
+				marksRef.current = marks || [];
+			};
+
+			// Only sync contenteditable from props when not focused or when content
+			// actually changed. When focused, the local editable state is the source
+			// of truth — skipping setValue prevents expensive DOM rebuilds that cause
+			// typing lag on every keystroke echo from middleware.
+			if (!isEcho) {
+				setValue(text);
+			};
 
 			prevTextRef.current = text;
 			prevMarksRef.current = marks || [];
@@ -89,8 +217,6 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			// newly loaded details for mentions/objects
 			renderMarkup();
 		};
-
-		setValue(text);
 
 		if (text) {
 			placeholderHide();
@@ -105,7 +231,27 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		onUpdate?.();
 	});
 
+	useEffect(() => {
+		const styleChanged = prevStyleRef.current !== style;
+		prevStyleRef.current = style;
+
+		if (!styleChanged) {
+			return;
+		};
+
+		const isRtl = U.String.checkRtl(text);
+
+		if (fields.isRtlDetected && !isRtl && text) {
+			U.Data.setRtl(rootId, block, false);
+		} else
+		if ((fields.isRtlDetected || isRtl) && (block.hAlign !== I.BlockHAlign.Right)) {
+			C.BlockListSetAlign(rootId, [ id ], I.BlockHAlign.Right);
+		};
+	}, [ style ]);
+
 	const setValue = (v: string, restoreRange?: I.TextRange) => {
+		const { focused } = focus.state;
+		
 		let text = String(v || '');
 		if (text == '\n') {
 			text = '';
@@ -116,9 +262,15 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		if (block.isTextCode()) {
 			const lang = U.Prism.aliasMap[fields.lang] || 'plain';
-			const grammar = Prism.languages[lang] || {};
+			const grammar = Prism.languages[lang];
 
-			html = Prism.highlight(html, grammar, lang);
+			// Zero-width spaces ride along with pasted text (AI answers are full of them).
+			// The model never keeps them — getTextValue strips them on read — so leaving
+			// them in the DOM creates characters the user cannot see but the browser can:
+			// Backspace silently eats one instead of deleting a visible character (JS-9857)
+			html = Mark.stripZws(html);
+
+			html = grammar ? Prism.highlight(html, grammar, lang) : Prism.util.encode(html) as string;
 			langRef.current?.setValue(lang);
 		} else {
 			if (!keyboard.isComposition) {
@@ -133,11 +285,24 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		html = html.replace(/\n/g, '<br/>');
 
-		// Add extra <br/> at end for code blocks to ensure trailing newlines are visible
+		// Add extra <br/> at end to ensure trailing newlines are visible
 		// (contenteditable collapses a single trailing <br/>)
 		// Only add when focused to avoid extra line when blurred
-		if (block.isTextCode() && text.endsWith('\n') && (focused == block.id)) {
+		phantomNewlineRef.current = false;
+		if (text.endsWith('\n') && (focused == block.id)) {
 			html += '<br/>';
+			phantomNewlineRef.current = true;
+		};
+
+		// For code blocks, save scroll position before replacing innerHTML.
+		// Syntax highlighting replaces the entire DOM content, which causes
+		// the browser to scroll the page container when restoring the cursor.
+		let savedScrollTop: number | null = null;
+		if (block.isTextCode()) {
+			const container = U.Dom.getScrollContainer(isPopup);
+			if (container) {
+				savedScrollTop = container.scrollTop;
+			};
 		};
 
 		editableRef.current?.setValue(html);
@@ -145,6 +310,14 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		// Restore cursor position if provided
 		if (restoreRange) {
 			editableRef.current?.setRange(restoreRange);
+		};
+
+		// Restore scroll position for code blocks
+		if (savedScrollTop !== null) {
+			const container = U.Dom.getScrollContainer(isPopup);
+			if (container) {
+				container.scrollTop = savedScrollTop;
+			};
 		};
 
 		if (!block.isTextCode() && (html != text) && marksRef.current.length) {
@@ -157,9 +330,9 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	};
 
 	const renderMarkup = () => {
-		renderMentions(rootId, nodeRef.current, marksRef.current, () => text);
-		renderObjects(rootId, nodeRef.current, marksRef.current, () => text, props);
-		renderLinks(rootId, nodeRef.current, marksRef.current, () => text, props);
+		renderMentions(rootId, nodeRef.current, marksRef.current, getTextValue);
+		renderObjects(rootId, nodeRef.current, marksRef.current, getTextValue, props);
+		renderLinks(rootId, nodeRef.current, marksRef.current, getTextValue, props);
 		renderEmoji(nodeRef.current);
 	};
 	
@@ -184,7 +357,16 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	};
 
 	const getTextValue = (): string => {
-		return String(editableRef.current?.getTextValue() || '');
+		let value = String(editableRef.current?.getTextValue() || '');
+
+		// Strip phantom trailing newline: setValue() adds an extra <br/> after
+		// trailing newlines in code blocks so they remain visible in contenteditable.
+		// innerText includes that phantom <br/> as a real \n, so strip it here.
+		if (phantomNewlineRef.current && value.endsWith('\n')) {
+			value = value.slice(0, -1);
+		};
+
+		return value;
 	};
 
 	const getHtmlValue = (): string => {
@@ -195,10 +377,16 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		return editableRef.current?.getRange();
 	};
 	
-	const getMarksFromHtml = (): { marks: I.Mark[], text: string } => {
-		const value = getHtmlValue();
+	const getMarksFromHtml = (): I.FromHtmlResult => {
+		let value = getHtmlValue();
+
+		// Strip phantom <br/> that was added to make trailing newlines visible in contenteditable
+		if (phantomNewlineRef.current) {
+			value = value.replace(/<br\/?>$/, '');
+		};
+
 		const restricted: I.MarkType[] = block.isTextHeader() ? [ I.MarkType.Bold ] : [];
-		
+
 		return Mark.fromHtml(value, restricted);
 	};
 
@@ -208,6 +396,10 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	
 	const onKeyDownHandler = (e: any) => {
 		e.persist();
+
+		// Flush any pending debounced text save to prevent stale overwrites
+		// when structural keys (Enter, Backspace, etc.) trigger their own save
+		window.clearTimeout(timeoutText.current);
 
 		if (S.Menu.isOpenList([ 'blockStyle', 'blockColor', 'blockBackground', 'object' ])) {
 			e.preventDefault();
@@ -230,6 +422,7 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		const menuOpen = S.Menu.isOpen('', '', [ 'onboarding', 'searchText' ]);
 		const menuOpenAdd = S.Menu.isOpen('blockAdd');
 		const menuOpenMention = S.Menu.isOpen('blockMention');
+		const menuOpenEmoji = S.Menu.isOpen('blockEmoji');
 		const menuOpenSmile = S.Menu.isOpen('smile');
 		const saveKeys: any[] = [
 			{ key: 'moveSelectionUp', preventDefault: true },
@@ -242,31 +435,26 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			{ key: 'zoomIn' },
 			{ key: 'zoomOut' },
 			{ key: 'zoomReset' },
-			{ key: 'turnBlock0' },
-			{ key: 'turnBlock1' },
-			{ key: 'turnBlock2' },
-			{ key: 'turnBlock3' },
-			{ key: 'turnBlock4' },
-			{ key: 'turnBlock5' },
-			{ key: 'turnBlock6' },
-			{ key: 'turnBlock7' },
-			{ key: 'turnBlock8' },
-			{ key: 'turnBlock9' },
 			{ key: 'menuAction' },
-			{ key: 'indent', preventDefault: true },
-			{ key: 'outdent', preventDefault: true },
 			{ key: 'pageLock' },
-			{ key: `${cmd}+shift+arrowleft` },
-			{ key: `${cmd}+shift+arrowright` },
 			{ key: `${cmd}+v` },
 			{ key: `${cmd}+c`, preventDefault: true },
 			{ key: `${cmd}+x`, preventDefault: true },
 			{ key: `shift+space` },
-			{ key: `shift+arrowleft` },
-			{ key: `shift+arrowright` },
 			{ key: `ctrl+shift+/` },
 			{ key: 'theme' },
 		];
+
+		for (let i = 0; i <= 9; i++) {
+			saveKeys.push({ key: `turnBlock${i}`, preventDefault: true });
+		};
+
+		// Non-code blocks: saveKeys handles save + onKeyDown for block indentation.
+		// Code blocks handle indent/outdent separately (tab characters in text).
+		if (!block.isTextCode()) {
+			saveKeys.push({ key: 'indent', preventDefault: true });
+			saveKeys.push({ key: 'outdent', preventDefault: true });
+		};
 
 		if (isInsideTable) {
 			if (!range.to) {
@@ -292,9 +480,9 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		});
 
 		if (newBlock.type && (!isInsideTable && !block.isTextCode())) {
-			C.BlockCreate(rootId, id, I.BlockPosition.Top, newBlock, () => {
+			C.BlockCreate(rootId, virtualBlock.resolve(id), I.BlockPosition.Top, newBlock, () => {
 				setValue('');
-				
+
 				focus.set(block.id, { from: 0, to: 0 });
 				focus.apply();
 			});
@@ -305,6 +493,41 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			if (menuOpen) {
 				e.preventDefault();
 				return;
+			};
+
+			// Convert ``` (+ optional language) followed by Enter into a code block
+			if ((pressed == 'enter') && block.isText() && !block.isTextCode() && !block.isTextTitle() && !block.isTextDescription()) {
+				const codeMatch = value.trim().match(/^```(\w*)$/);
+
+				if (codeMatch) {
+					const langInput = codeMatch[1] || '';
+
+					if (!langInput || Prism.languages[langInput]) {
+						e.preventDefault();
+
+						const lang = langInput || Storage.get('codeLang') || J.Constant.default.codeLang;
+
+						marksRef.current = [];
+						setValue('');
+
+						U.Data.blockSetText(rootId, block.id, '', [], true, () => {
+							// Runs after a queued materialization of the virtual placeholder — resolve the id
+							const blockId = virtualBlock.resolve(block.id);
+
+							C.BlockListSetFields(rootId, [
+								{ blockId, fields: { ...block.fields, lang } }
+							], () => {
+								C.BlockListTurnInto(rootId, [ blockId ], I.TextStyle.Code, () => {
+									focus.set(blockId, { from: 0, to: 0 });
+									focus.apply();
+								});
+							});
+						});
+
+						ret = true;
+						return;
+					};
+				};
 			};
 
 			// Handle enter manually in the code blocks to keep caret and new lines in sync
@@ -328,18 +551,34 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				return;
 			};
 
-			let pd = true;
+			// Handle shift+enter manually in non-code text blocks to avoid browser
+			// contenteditable bugs (browser can incorrectly split inline elements like
+			// <markupcode> when inserting <br>)
 			if (block.isText() && !block.isTextCode() && pressed.match('shift')) {
-				pd = false;
-			};
-			if (block.isTextCallout() || block.isTextQuote()) {
-				pd = true;
+				e.preventDefault();
+
+				const insert = '\n';
+				const caret = range.from + insert.length;
+				const newValue = U.String.insert(value, insert, range.from, range.to);
+				const caretRange = { from: caret, to: caret };
+
+				if (range.from != range.to) {
+					marksRef.current = Mark.adjust(marksRef.current, range.from, -(range.to - range.from));
+				};
+				marksRef.current = Mark.adjust(marksRef.current, range.from, insert.length);
+
+				focus.set(block.id, caretRange);
+
+				U.Data.blockSetText(rootId, block.id, newValue, marksRef.current, true, () => {
+					focus.apply();
+				});
+
+				ret = true;
+				return;
 			};
 
-			if (pd) {
-				e.preventDefault();
-			};
-			
+			e.preventDefault();
+
 			U.Data.blockSetText(rootId, block.id, value, marksRef.current, true, () => {
 				onKeyDown(e, value, marksRef.current, range, props);
 			});
@@ -347,8 +586,57 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			ret = true;
 		});
 
-		keyboard.shortcut('arrowleft, arrowright, arrowdown, arrowup', e, () => {
+		keyboard.shortcut('arrowleft, arrowright, arrowdown, arrowup', e, (pressed: string) => {
 			keyboard.disableContextClose(false);
+
+			const isArrowRight = pressed == 'arrowright';
+			const isArrowLeft = pressed == 'arrowleft';
+
+			// When cursor is at model boundary but DOM has ZWS to traverse, let browser handle natively
+			if (isArrowRight && (range.to == value.length) && !editableRef.current?.isAtDomEnd()) {
+				ret = true;
+			} else
+			if (isArrowLeft && !range.from && !editableRef.current?.isAtDomStart()) {
+				ret = true;
+			};
+
+			// Atomic cursor navigation over emoji/mention marks (skip when menus are open)
+			if (!menuOpen && !menuOpenMention && !menuOpenEmoji && !menuOpenSmile) {
+				const atomicTypes = [ I.MarkType.Emoji, I.MarkType.Mention ];
+				const atomicMarks = (marksRef.current || []).filter(it => atomicTypes.includes(it.type));
+				const isShift = e.shiftKey;
+
+				if (isArrowRight && atomicMarks.length) {
+					const pos = isShift ? range.to : range.from;
+					const mark = atomicMarks.find(it => (it.range.from == pos) && (it.range.to > pos));
+
+					if (mark) {
+						e.preventDefault();
+
+						const newRange = isShift
+							? { from: range.from, to: mark.range.to }
+							: { from: mark.range.to, to: mark.range.to };
+
+						editableRef.current?.setRange(newRange);
+						ret = true;
+					};
+				} else
+				if (isArrowLeft && atomicMarks.length) {
+					const pos = isShift ? range.from : range.to;
+					const mark = atomicMarks.find(it => (it.range.to == pos) && (it.range.from < pos));
+
+					if (mark) {
+						e.preventDefault();
+
+						const newRange = isShift
+							? { from: mark.range.from, to: range.to }
+							: { from: mark.range.from, to: mark.range.from };
+
+						editableRef.current?.setRange(newRange);
+						ret = true;
+					};
+				};
+			};
 		});
 
 		saveKeys.forEach((item: any) => {
@@ -364,25 +652,96 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			});
 		});
 
-		keyboard.shortcut('indent', e, () => {
-			e.preventDefault();
+		// Code blocks: indent/outdent inserts/removes tab characters in text
+		if (block.isTextCode()) {
+			keyboard.shortcut('indent, outdent', e, (pressed: string) => {
+				e.preventDefault();
 
-			if (block.isTextCode()) {
-				value = U.String.insert(value, '\t', range.from, range.from);
+				const isOutdent = pressed == 'outdent';
+				const lineStart = value.lastIndexOf('\n', range.from - 1) + 1;
 
-				U.Data.blockSetText(rootId, block.id, value, marksRef.current, true, () => {
-					focus.set(block.id, { from: range.from + 1, to: range.from + 1 });
+				let lineEnd = value.indexOf('\n', range.to);
+				if (lineEnd == -1) {
+					lineEnd = value.length;
+				};
+
+				const block_text = value.substring(lineStart, lineEnd);
+				const lines = block_text.split('\n');
+				const isMultiLine = (range.from != range.to) && (lines.length > 1);
+
+				let newValue = value;
+				let newRange = { from: range.from, to: range.to };
+
+				if (isOutdent) {
+					let firstLineAdded = 0;
+					let totalAdded = 0;
+
+					const processed = lines.map((line, i) => {
+						let removed = 0;
+
+						const match = line.match(/^ {1,4}/);
+
+						if (line.startsWith('\t')) {
+							line = line.substring(1);
+							removed = 1;
+						} else
+						if (match) {
+							const spaces = match[0].length;
+							line = line.substring(spaces);
+							removed = spaces;
+						};
+
+						if (i == 0) {
+							firstLineAdded = -removed;
+						};
+						totalAdded += -removed;
+						return line;
+					});
+
+					newValue = value.substring(0, lineStart) + processed.join('\n') + value.substring(lineEnd);
+
+					if (isMultiLine) {
+						newRange = {
+							from: Math.max(lineStart, range.from + firstLineAdded),
+							to: Math.max(lineStart, range.to + totalAdded),
+						};
+					} else {
+						const caret = Math.max(lineStart, range.from + firstLineAdded);
+						newRange = { from: caret, to: caret };
+					};
+				} else {
+					if (isMultiLine) {
+						let firstLineAdded = 0;
+						let totalAdded = 0;
+
+						const processed = lines.map((line, i) => {
+							if (i == 0) {
+								firstLineAdded = 1;
+							};
+							totalAdded += 1;
+							return '\t' + line;
+						});
+
+						newValue = value.substring(0, lineStart) + processed.join('\n') + value.substring(lineEnd);
+						newRange = {
+							from: range.from + firstLineAdded,
+							to: range.to + totalAdded,
+						};
+					} else {
+						newValue = U.String.insert(value, '\t', range.from, range.from);
+						newRange = { from: range.from + 1, to: range.from + 1 };
+					};
+				};
+
+				focus.set(block.id, newRange);
+
+				U.Data.blockSetText(rootId, block.id, newValue, marksRef.current, true, () => {
 					focus.apply();
 				});
-			} else {
-				setText(marksRef.current, true, () => {
-					focus.apply();
-					onKeyDown(e, value, marksRef.current, range, props);
-				});
-			};
 
-			ret = true;
-		});
+				ret = true;
+			});
+		};
 
 		keyboard.shortcut('backspace', e, () => {
 			if (range.to) {
@@ -403,7 +762,7 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 					ret = true;
 				};
 			} else 
-			if (!menuOpenAdd && !menuOpenMention && !range.to) {
+			if (!menuOpenAdd && !menuOpenMention && !menuOpenEmoji && !range.to) {
 				if (block.canHaveMarks()) {
 					const parsed = getMarksFromHtml();
 
@@ -422,6 +781,10 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 			if (menuOpenMention && ((oneSymbolBefore == '@') || (oneSymbolBefore == '['))) {
 				S.Menu.close('blockMention');
+			};
+
+			if (menuOpenEmoji && (oneSymbolBefore == ':')) {
+				S.Menu.close('blockEmoji');
 			};
 		});
 
@@ -502,12 +865,17 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		const { filter } = S.Common;
 		const range = getRange();
+
+		publishPresence(range);
 		const langCodes = Object.keys(Prism.languages).join('|');
 		const langKey = '```(' + langCodes + ')?';
 
 		const Markdown = {
 			'[\\*\\-\\+]':	 I.TextStyle.Bulleted,
 			'\\[\\]':		 I.TextStyle.Checkbox,
+			'###\\>':		 I.TextStyle.ToggleHeader3,
+			'##\\>':		 I.TextStyle.ToggleHeader2,
+			'#\\>':			 I.TextStyle.ToggleHeader1,
 			'#':			 I.TextStyle.Header1,
 			'##':			 I.TextStyle.Header2,
 			'###':			 I.TextStyle.Header3,
@@ -522,6 +890,9 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		Length[I.TextStyle.Bulleted] = 1;
 		Length[I.TextStyle.Checkbox] = 2;
 		Length[I.TextStyle.Numbered] = 2;
+		Length[I.TextStyle.ToggleHeader1] = 2;
+		Length[I.TextStyle.ToggleHeader2] = 3;
+		Length[I.TextStyle.ToggleHeader3] = 4;
 		Length[I.TextStyle.Header1] = 1;
 		Length[I.TextStyle.Header2] = 2;
 		Length[I.TextStyle.Header3] = 3;
@@ -535,8 +906,11 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		const menuOpenAdd = S.Menu.isOpen('blockAdd');
 		const menuOpenMention = S.Menu.isOpen('blockMention');
+		const menuOpenEmoji = S.Menu.isOpen('blockEmoji');
 		const oneSymbolBefore = range ? value[range.from - 1] : '';
 		const twoSymbolBefore = range ? value[range.from - 2] : '';
+		const threeSymbolBefore = range ? value[range.from - 3] : '';
+		const isAllowedMenuBase = isAllowedMenu;
 
 		if (range) {
 			isAllowedMenu = isAllowedMenu && (!range.from || (range.from == 1) || [ ' ', '\n', '(', '[', '"', '\'' ].includes(twoSymbolBefore));
@@ -545,6 +919,7 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		const canOpenMenuAdd = !menuOpenAdd && (oneSymbolBefore == '/') && isAllowedMenu;
 		const canOpenMenuMention = !menuOpenMention && (oneSymbolBefore == '@') && isAllowedMenu;
 		const canOpenMenuLink = !menuOpenMention && (oneSymbolBefore == '[') && (twoSymbolBefore == '[') && isAllowedMenu;
+		const canOpenMenuEmoji = !menuOpenEmoji && (twoSymbolBefore == ':') && /\S/.test(oneSymbolBefore) && isAllowedMenuBase && (!range || (range.from <= 2) || [ ' ', '\n', '(', '[', '"', '\'' ].includes(threeSymbolBefore));
 
 		preventMenu.current = false;
 
@@ -555,6 +930,10 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			parsed = getMarksFromHtml();
 			adjustMarks = parsed.adjustMarks;
 			marksRef.current = parsed.marks;
+		} else
+		if (!block.isTextCode()) {
+			parsed = Mark.fromUnicode(value, marksRef.current, false);
+			adjustMarks = parsed.adjustMarks;
 		};
 
 		if (menuOpenAdd || menuOpenMention) {
@@ -571,14 +950,38 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 					let part = value.substring(filter.from, filter.from + d);
 
 					// Also include the word after cursor (for when @ is typed before existing text)
-					const textAfterCursor = value.substring(filter.from + d);
-					const wordMatch = textAfterCursor.match(/^([^\s\n]*)/);
-					if (wordMatch) {
-						part += wordMatch[1];
+					if (menuOpenMention) {
+						const textAfterCursor = value.substring(filter.from + d);
+						const wordMatch = textAfterCursor.match(/^([^\s\n]*)/);
+						if (wordMatch) {
+							part += wordMatch[1];
+						};
 					};
 
 					part = part.replace(/^\//, '');
 					S.Common.filterSetText(part);
+				};
+			}, 30);
+			return;
+		};
+
+		if (menuOpenEmoji) {
+			window.clearTimeout(timeoutFilter.current);
+			timeoutFilter.current = window.setTimeout(() => {
+				if (!range) {
+					return;
+				};
+
+				const d = range.from - filter.from;
+
+				if (d >= 0) {
+					const part = value.substring(filter.from, filter.from + d).replace(/^:/, '');
+
+					if (part.includes(' ')) {
+						S.Menu.close('blockEmoji');
+					} else {
+						S.Common.filterSetText(part);
+					};
 				};
 			}, 30);
 			return;
@@ -604,10 +1007,16 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			return;
 		};
 
+		// Open emoji menu
+		if (canOpenMenuEmoji) {
+			U.Data.blockSetText(rootId, block.id, value, marksRef.current, true, () => onEmojiSearch());
+			return;
+		};
+
 		// Parse markdown commands
 		if (block.canHaveMarks() && (!isInsideTable && !block.isTextCode())) {
 			for (const k in Markdown) {
-				const newStyle = Markdown[k];
+				let newStyle = Markdown[k];
 
 				if (newStyle == content.style) {
 					continue;
@@ -624,9 +1033,35 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 					continue;
 				};
 
-				// If emoji markup is first do not count one space character in mark adjustment
+				// If current block is a toggle, heading markdown should create toggle headings
+				if (block.isTextToggle()) {
+					const toggleMap = {
+						[I.TextStyle.Header1]: I.TextStyle.ToggleHeader1,
+						[I.TextStyle.Header2]: I.TextStyle.ToggleHeader2,
+						[I.TextStyle.Header3]: I.TextStyle.ToggleHeader3,
+					};
+
+					if (toggleMap[newStyle]) {
+						newStyle = toggleMap[newStyle];
+					};
+				};
+
+				if (block.isTextHeader() && (newStyle == I.TextStyle.Toggle)) {
+					const toggleMap = {
+						[I.TextStyle.Header1]: I.TextStyle.ToggleHeader1,
+						[I.TextStyle.Header2]: I.TextStyle.ToggleHeader2,
+						[I.TextStyle.Header3]: I.TextStyle.ToggleHeader3,
+					};
+
+					if (toggleMap[block.content.style]) {
+						newStyle = toggleMap[block.content.style];
+					};
+				};
+
+				// If emoji or code markup is first do not count one space character in mark adjustment
 				const isFirstEmoji = Mark.getInRange(marksRef.current, I.MarkType.Emoji, { from: Length[newStyle], to: Length[newStyle] + 1 });
-				if (isFirstEmoji) {
+				const isFirstCode = Mark.getInRange(marksRef.current, I.MarkType.Code, { from: 0, to: 0 });
+				if (isFirstEmoji || isFirstCode) {
 					continue;
 				};
 
@@ -636,21 +1071,28 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				setValue(value);
 
 				U.Data.blockSetText(rootId, id, value, marksRef.current, true, () => {
-					C.BlockListTurnInto(rootId, [ id ], newStyle, () => {
-						focus.set(block.id, { from: 0, to: 0 });
-						focus.apply();
-					});
+					// Runs after a queued materialization of the virtual placeholder — resolve the id
+					const blockId = virtualBlock.resolve(id);
 
-					if (newStyle == I.TextStyle.Toggle) {
-						S.Block.toggle(rootId, id, true);
+					const finishTurnInto = () => {
+						C.BlockListTurnInto(rootId, [ blockId ], newStyle, () => {
+							focus.set(blockId, { from: 0, to: 0 });
+							focus.apply();
+						});
+
+						if ([ I.TextStyle.Toggle, I.TextStyle.ToggleHeader1, I.TextStyle.ToggleHeader2, I.TextStyle.ToggleHeader3 ].includes(newStyle)) {
+							S.Block.toggle(rootId, blockId, true);
+						};
 					};
 
 					if (newStyle == I.TextStyle.Code) {
 						const lang = match[2] || Storage.get('codeLang') || J.Constant.default.codeLang;
 
-						C.BlockListSetFields(rootId, [ 
-							{ blockId: block.id, fields: { ...block.fields, lang } } 
-						]);
+						C.BlockListSetFields(rootId, [
+							{ blockId, fields: { ...block.fields, lang } }
+						], finishTurnInto);
+					} else {
+						finishTurnInto();
 					};
 				});
 
@@ -678,7 +1120,7 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		placeholderCheck();
 
-		const text = block.canHaveMarks() ? parsed.text : value;
+		const text = parsed.text ?? value;
 
 		// When typing space adjust several markups to break it
 		keyboard.shortcut('space', e, () => {
@@ -707,9 +1149,32 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 			focus.set(focused, { from: range.from - diff, to: range.to - diff });
 			focus.apply();
+
+			// After markdown auto-conversion the caret lands on the closing tag
+			// boundary and the browser keeps typing inside the new mark — move it
+			// past the trailing ZWS anchor so continued typing stays unformatted
+			const editable = U.Dom.select('.editable', editableRef.current?.getNode());
+			if (editable) {
+				Mark.escapeMarkBoundary(editable);
+			};
 		};
 
-		setText(marksRef.current, false);
+		window.clearTimeout(timeoutText.current);
+
+		if (!keyboard.isComposition && virtualBlock.shouldFork(rootId, block, value)) {
+			// First content into an empty block forks the block identity via
+			// BlockReplace — fire the save immediately so the fork happens on the
+			// first keystroke; further keyups are buffered against the fork
+			setText(marksRef.current, false);
+		} else {
+			// Debounce the gRPC save so rapid typing doesn't saturate the main thread
+			// with synchronous middleware round-trips. The contenteditable DOM already
+			// reflects the user's input natively — we only need to persist periodically.
+			timeoutText.current = window.setTimeout(() => {
+				setText(marksRef.current, false);
+			}, 300);
+		};
+
 		onKeyUp(e, value, marksRef.current, range, props);
 
 		if (!keyboard.isSpecial(e) && !keyboard.withCommand(e)) {
@@ -718,13 +1183,17 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	};
 
 	const onMention = (d: number) => {
-		const range = getRange();
+		// This instance may already be unmounted when a queued trigger runs after
+		// an id fork/materialization — the swap left the correct range in the
+		// focus state
+		const range = getRange() || focus.state.range;
 		if (!range) {
 			return;
 		};
 
-		const win = $(window);
-		const element = $(`#block-${block.id}`);
+		// May run after a queued materialization of the virtual placeholder
+		const blockId = virtualBlock.resolve(block.id);
+		const element = `#block-${U.Common.esc(blockId)}`;
 
 		let value = getTextValue();
 
@@ -742,18 +1211,18 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				classNameWrap: 'fromBlock',
 				element,
 				recalcRect: () => {
-					const rect = U.Common.getSelectionRect();
-					return rect ? { ...rect, y: rect.y + win.scrollTop() } : null;
+					const rect = U.Dom.getSelectionRect();
+					return rect ? { ...rect, y: rect.y + window.scrollY } : null;
 				},
 				offsetX: () => {
-					const rect = U.Common.getSelectionRect();
+					const rect = U.Dom.getSelectionRect();
 					return rect ? 0 : J.Size.blockMenu;
 				},
 				noFlipX: false,
 				noFlipY: false,
 				data: {
 					rootId,
-					blockId: block.id,
+					blockId,
 					marks: marksRef.current,
 					skipIds: [ rootId ],
 					canAdd: true,
@@ -775,28 +1244,78 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		});
 	};
 
+	const onEmojiSearch = () => {
+		// See onMention: the instance may be unmounted when a queued trigger runs
+		const range = getRange() || focus.state.range;
+		if (!range) {
+			return;
+		};
+
+		// May run after a queued materialization of the virtual placeholder
+		const blockId = virtualBlock.resolve(block.id);
+
+		let value = getTextValue();
+
+		const firstChar = value.charAt(range.from - 1);
+
+		value = U.String.cut(value, range.from - 2, range.from);
+		S.Common.filterSet(range.from - 2, firstChar);
+
+		S.Menu.open('blockEmoji', {
+			classNameWrap: 'fromBlock',
+			element: `#block-${U.Common.esc(blockId)}`,
+			recalcRect: () => {
+				const rect = U.Dom.getSelectionRect();
+				return rect ? { ...rect, y: rect.y + window.scrollY } : null;
+			},
+			offsetX: () => {
+				const rect = U.Dom.getSelectionRect();
+				return rect ? 0 : J.Size.blockMenu;
+			},
+			noFlipX: false,
+			noFlipY: false,
+			data: {
+				rootId,
+				blockId,
+				marks: marksRef.current,
+				onChange: (native: string, marks: I.Mark[], from: number, to: number) => {
+					if (S.Menu.isAnimating('blockEmoji')) {
+						return;
+					};
+
+					marksRef.current = marks;
+					value = U.String.insert(value, ' ', from, from);
+
+					U.Data.blockSetText(rootId, block.id, value, marks, true, () => {
+						focus.setWithTimeout(block.id, { from: to, to }, 30);
+					});
+				},
+			},
+		});
+	};
+
 	const onSmile = () => {
-		const win = $(window);
 		const range = getRange();
+		const blockId = virtualBlock.resolve(block.id);
 
 		let value = getTextValue();
 
 		S.Menu.open('smile', {
-			element: `#block-${block.id}`,
+			element: `#block-${U.Common.esc(blockId)}`,
 			classNameWrap: 'fromBlock',
 			recalcRect: () => {
-				const rect = U.Common.getSelectionRect();
-				return rect ? { ...rect, y: rect.y + win.scrollTop() } : null;
+				const rect = U.Dom.getSelectionRect();
+				return rect ? { ...rect, y: rect.y + window.scrollY } : null;
 			},
 			offsetX: () => {
-				const rect = U.Common.getSelectionRect();
+				const rect = U.Dom.getSelectionRect();
 				return rect ? 0 : J.Size.blockMenu;
 			},
 			data: {
 				value: (iconEmoji || iconImage || ''),
 				noHead: true,
 				rootId,
-				blockId: block.id,
+				blockId,
 				onSelect: (icon: string) => {
 					const to = range.from + 1;
 
@@ -813,7 +1332,7 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 						focus.setWithTimeout(block.id, { from: to, to }, 30);
 					});
 				},
-				route: analytics.route.editor,
+				route: analytics.route.shortcut,
 			},
 		});
 	};
@@ -832,38 +1351,97 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		textRef.current = value;
 
-		const isRtl = U.String.checkRtl(value);
-		const cb = () => {
-			U.Data.blockSetText(rootId, block.id, value, marks, update, callBack);
+		// Track in-flight saves and their values so the store-echo suppression in
+		// the render effect can tell a stale echo of an earlier save from a genuine
+		// remote change (JS-9285). Echoes are always applied by the dispatcher
+		// before the command callback fires, so clearing on the last callback is safe
+		sentTextsRef.current.push(value);
+		pendingSavesRef.current++;
+
+		const onSave = () => {
+			pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+			if (!pendingSavesRef.current) {
+				sentTextsRef.current = [];
+			};
+			callBack?.();
 		};
 
+		const isRtl = U.String.checkRtl(value);
+
 		if (isRtl != checkRtl) {
-			U.Data.setRtl(rootId, block, isRtl, cb);
+			// Save text first so intermediate re-renders from setRtl have the correct text in store,
+			// preventing character loss and stale CSS direction
+			U.Data.blockSetText(rootId, block.id, value, marks, update, () => {
+				U.Data.setRtl(rootId, block, isRtl, onSave);
+			});
 		} else {
-			cb();
+			U.Data.blockSetText(rootId, block.id, value, marks, update, onSave);
 		};
 	};
 	
+	// An empty block is not worth announcing: the first keystroke can replace it (the
+	// trailing placeholder materializes into a real block), so a chip and a carriage
+	// would point at a block that is about to stop existing. Presence starts with the
+	// first character instead — presence.carriage arms it.
+	const canPublishPresence = (): boolean => {
+		return !virtualBlock.isVirtualId(block.id) && !!String(getTextValue() || '').length;
+	};
+
+	const publishPresence = (range: I.TextRange) => {
+		if (canPublishPresence()) {
+			presence.carriage(rootId, block.id, range);
+		} else {
+			presence.blurBlock(rootId, block.id);
+		};
+	};
+
 	const onFocusHandler = (e: any) => {
 		e.persist();
 
 		placeholderCheck();
 		keyboard.setFocus(true);
+
+		if (canPublishPresence()) {
+			presence.focusBlock(rootId, block.id, getRange());
+		};
+
 		onFocus?.(e);
 
 		// Calculate correct caret position accounting for rendered LaTeX elements
 		window.setTimeout(() => {
+			// If focus was already programmatically set to this block (e.g., after merge),
+			// trust that range instead of reading from browser (which may be stale)
+			if (focus.state.focused === block.id && focus.state.range) {
+				// Only restore source text if there's rendered LaTeX that needs converting back for editing
+				const html = getHtmlValue();
+				if (html.includes('<markuplatex')) {
+					const currentBlock = S.Block.getLeaf(rootId, id);
+					if (currentBlock) {
+						setValue(currentBlock.getText());
+					};
+				};
+
+				focus.apply();
+				return;
+			};
+
 			const selection = window.getSelection();
 
 			let range = getRange();
 
 			if (selection && selection.rangeCount > 0) {
 				const selRange = selection.getRangeAt(0);
-				const editable = editableRef.current?.getNode()?.find('.editable').get(0);
+				const editable = U.Dom.select('.editable', editableRef.current?.getNode());
 
 				if (editable && editable.contains(selRange.startContainer)) {
-					const from = U.Common.getSelectionOffsetWithLatex(editable, selRange.startContainer, selRange.startOffset);
-					const to = selRange.collapsed ? from : U.Common.getSelectionOffsetWithLatex(editable, selRange.endContainer, selRange.endOffset);
+					let from = U.Dom.getSelectionOffsetWithLatex(editable, selRange.startContainer, selRange.startOffset);
+					let to = selRange.collapsed ? from : U.Dom.getSelectionOffsetWithLatex(editable, selRange.endContainer, selRange.endOffset);
+
+					// Convert DOM offsets to model offsets (strip ZWS cursor anchors)
+					if (Mark.hasZws(editable)) {
+						from = Mark.domToModel(from, editable);
+						to = Mark.domToModel(to, editable);
+					};
 
 					range = { from, to };
 				};
@@ -884,14 +1462,23 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	};
 	
 	const onBlurHandler = (e: any) => {
+		// Don't clear focus when a from-block menu is open
+		// (e.g., OS keyboard layout switch triggers window blur on Linux)
+		if (S.Menu.isOpenList([ 'blockAdd', 'blockMention', 'blockEmoji' ])) {
+			return;
+		};
+
 		if (block.isTextTitle() || block.isTextDescription()) {
 			placeholderCheck();
 		} else {
 			placeholderHide();
 		};
 
+		// Flush any pending debounced save before the immediate save on blur
+		window.clearTimeout(timeoutText.current);
 		setText(marksRef.current, true);
 		focus.clear(true);
+		presence.blurBlock(rootId, block.id);
 		onBlur?.(e);
 
 		let key = '';
@@ -911,10 +1498,34 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	const onPasteHandler = (e: any) => {
 		e.persist();
 		e.preventDefault();
+		e.stopPropagation();
 
 		preventMenu.current = true;
-		setText(marksRef.current, true);
-		onPaste(e, props);
+
+		// Extract clipboard data synchronously because the browser clears
+		// e.clipboardData after the event handler returns
+		const cb = e.clipboardData;
+		const data: any = {
+			text: U.String.normalizeLineEndings(String(cb?.getData('text/plain') || '')),
+			html: String(cb?.getData('text/html') || ''),
+			anytype: JSON.parse(String(cb?.getData('application/json') || '{}')),
+			files: [],
+		};
+		
+		data.anytype.range = data.anytype.range || { from: 0, to: 0 };
+
+		const files = cb?.items ? U.Common.getDataTransferFiles(cb.items) : [];
+		const pasteWithData = (pasteData: any) => {
+			setText(marksRef.current, true, () => {
+				onPaste(e, props, pasteData);
+			});
+		};
+
+		if (files.length) {
+			U.Common.saveClipboardFiles(files, data, pasteWithData);
+		} else {
+			pasteWithData(data);
+		};
 	};
 	
 	const onCheckbox = () => {
@@ -950,9 +1561,11 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 	const onCopy = () => {
 		const length = block.getLength();
 
-		C.BlockCopy(rootId, [ block ], { from: 0, to: length }, (message: any) => {
+		C.BlockCopy(rootId, [ block ], { from: 0, to: length }, null, (message: any) => {
+			const text = String(message.textSlot || '').replace(/\n+$/, '');
+
 			U.Common.clipboardCopy({
-				text: message.textSlot,
+				text,
 				html: message.htmlSlot,
 				anytype: {
 					range: { from: 0, to: length },
@@ -970,11 +1583,18 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 
 		const selection = S.Common.getRef('selectionProvider');
-		const ids = selection?.getForClick('', false, true);
+
+		// Cross-block text selection is handled by the selection provider
+		if (selection?.isCrossSelecting() || selection?.getTextSelection()) {
+			return;
+		};
+
+		const ids = selection?.getForClick('', false, true) || [];
 		const range = getRange();
 		const value = getTextValue();
 
 		focus.set(block.id, range);
+		publishPresence(range);
 
 		if (readonly || S.Menu.isOpen('selectPasteUrl')) {
 			return;
@@ -982,8 +1602,7 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 		const currentFrom = focus.state.range.from;
 		const currentTo = focus.state.range.to;
-		const win = $(window);
-		const el = $(`#block-${block.id}`);
+		const el = `#block-${U.Common.esc(block.id)}`;
 
 		if (!currentTo || (currentFrom == currentTo) || !block.canHaveMarks() || ids.length) {
 			if (S.Menu.isOpen('blockContext') && !keyboard.isContextCloseDisabled) {
@@ -1019,18 +1638,21 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				return;
 			};
 
-			setText(marksRef.current, true, () => {
+			window.clearTimeout(timeoutText.current);
+			setText(marksRef.current, false, () => {
 				S.Menu.open('blockContext', {
 					classNameWrap: 'fromBlock',
 					element: el,
-					recalcRect: () => { 
-						const rect = U.Common.getSelectionRect();
-						return rect ? { ...rect, y: rect.y + win.scrollTop() } : null; 
+					recalcRect: () => {
+						const rect = U.Dom.getSelectionRect();
+						return rect ? { ...rect, y: rect.y + window.scrollY } : null;
 					},
 					type: I.MenuType.Horizontal,
 					offsetY: -8,
 					horizontal: I.MenuDirection.Center,
 					vertical: I.MenuDirection.Top,
+					noFlipY: true,
+					noBorderY: true,
 					passThrough: true,
 					onClose: () => keyboard.disableContextClose(false),
 					data: {
@@ -1045,12 +1667,17 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 				});
 
 				window.setTimeout(() => {
-					const pageContainer = U.Common.getPageFlexContainer(isPopup);
+					const pageContainer = U.Dom.getPageFlexContainer(isPopup);
+					const onMouseDown = () => {
+						if (pageContainer) {
+							U.Dom.removeEvent(pageContainer, 'mousedown', onMouseDown);
+						};
+						S.Menu.close('blockContext');
+					};
 
-					pageContainer.off('mousedown.context').on('mousedown.context', () => { 
-						pageContainer.off('mousedown.context');
-						S.Menu.close('blockContext'); 
-					});
+					if (pageContainer) {
+						U.Dom.addEvent(pageContainer, 'mousedown', onMouseDown);
+					};
 				}, S.Menu.getTimeout());
 			});
 		});
@@ -1101,10 +1728,47 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		// Use provided value and range if available, fallback to current
 		const v = value !== undefined ? value : getTextValue();
 		const r = range !== undefined ? range : getRange();
-		
-		// Populate marks before setValue to prevent formatting issue
-		marksRef.current = getMarksFromHtml().marks;
+
+		if (block.canHaveMarks() && r) {
+			const diff = v.length - textRef.current.length;
+
+			if (diff !== 0) {
+				// Adjust marks based on text length change at insertion point.
+				// We avoid re-reading marks from DOM HTML because during IME composition
+				// the browser may insert text inside mark elements (e.g., <markupcode>),
+				// causing marks to incorrectly expand and shift their visual position.
+				const insertStart = r.from - Math.max(0, diff);
+				marksRef.current = Mark.adjust(marksRef.current, insertStart, diff);
+			};
+		};
+
 		setValue(v, r);
+
+		// Dead-key layouts commit markdown symbols (e.g. the closing backtick)
+		// through an IME composition, so the keyup-driven markdown conversion can
+		// miss the commit or run with a stale focus range. Re-run the conversion
+		// on the settled value, using the fresh composition range for the caret
+		// math (JS-9071)
+		if (block.canHaveMarks() && r) {
+			const parsed = getMarksFromHtml();
+
+			marksRef.current = parsed.marks;
+
+			if (parsed.adjustMarks || (parsed.text != v)) {
+				const diff = v.length - parsed.text.length;
+				const next = { from: Math.max(0, r.from - diff), to: Math.max(0, r.to - diff) };
+
+				setValue(parsed.text, next);
+				focus.set(block.id, next);
+
+				// Move the caret past the trailing ZWS anchor so continued typing
+				// stays unformatted (same as the keyup conversion path)
+				const editable = U.Dom.select('.editable', editableRef.current?.getNode());
+				if (editable) {
+					Mark.escapeMarkBoundary(editable);
+				};
+			};
+		};
 	};
 
 	const onBeforeInput = (e: any) => {
@@ -1112,20 +1776,30 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			return;
 		};
 
-		const range = getRange();
-
-		let html = getHtmlValue();
-
-		if (!/<(font|span)/.test(html)) {
+		if (!/<(font|span)/.test(getHtmlValue())) {
 			return;
 		};
 
+		// Clean browser-inserted font/span tags (e.g. from umlaut/IME input).
+		// Must re-read html AFTER the input is processed (inside raf), otherwise
+		// the cleanup restores pre-input html and undoes the user's edit.
 		raf(() => {
+			let html = getHtmlValue();
+
+			if (!/<(font|span)/.test(html)) {
+				return;
+			};
+
+			const range = getRange();
+
 			html = html.replace(/<\/?font[^>]*>/g, '');
 			html = html.replace(/<span[^>]*>(.*?)<\/span>/g, '$1');
 
 			editableRef.current?.setValue(html);
-			editableRef.current?.setRange(range);
+
+			if (range) {
+				editableRef.current?.setRange(range);
+			};
 		});
 	};
 
@@ -1139,7 +1813,7 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		cv.push(`textColor textColor-${color}`);
 	};
 
-	if (checkRtl) {
+	if (isRtlFromText) {
 		cn.push('isRtl');
 	};
 
@@ -1206,12 +1880,12 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 
 					<div className="buttons">
 						<div className="btn" onClick={onToggleWrap}>
-							<Icon className="codeWrap" />
+							<Icon name="menu/action/wrap" className="codeWrap" />
 							<div className="txt">{fields.isUnwrapped ? translate('blockTextWrap') : translate('blockTextUnwrap')}</div>
 						</div>
 
 						<div className="btn" onClick={onCopy}>
-							<Icon className="copy" />
+							<Icon name="menu/action/copy" className="copy" />
 							<div className="txt">{translate('commonCopy')}</div>
 						</div>
 					</div>
@@ -1230,20 +1904,27 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			break;
 		};
 			
-		case I.TextStyle.Toggle: {
-			marker = { type: I.MarkerType.Toggle, onClick: onToggle };
+		case I.TextStyle.Toggle:
+		case I.TextStyle.ToggleHeader1:
+		case I.TextStyle.ToggleHeader2:
+		case I.TextStyle.ToggleHeader3: {
+			marker = { type: I.MarkerType.Toggle, onMouseDown: onToggle };
 			break;
 		};
 
 		case I.TextStyle.Checkbox: {
-			marker = { type: I.MarkerType.Checkbox, active: checked, onClick: onCheckbox };
+			marker = { type: I.MarkerType.Checkbox, active: checked, onMouseDown: onCheckbox };
 			break;
 		};
 
 	};
 
+	if (carriages.length) {
+		cn.push('withPresence');
+	};
+
 	return (
-		<div 
+		<div
 			ref={nodeRef}
 			className={cn.join(' ')}
 		>
@@ -1253,6 +1934,10 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 			</div>
 
 			{additional ? <div className="additional">{additional}</div> : ''}
+
+			{carriages.map((it: any) => (
+				<div key={it.id} className="presenceCarriage" style={it.style} />
+			))}
 
 			<Editable 
 				ref={editableRef}
@@ -1278,6 +1963,6 @@ const BlockText = observer(forwardRef<I.BlockRef, Props>((props, ref) => {
 		</div>
 	);
 
-}));
+});
 
 export default BlockText;

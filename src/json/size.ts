@@ -1,7 +1,7 @@
 export default {
 	editor: 704,
 	blockMenu: 48,
-	lastBlock: 80,
+	lastBlock: 150,
 	menuBorder: 10,
 	header: 52,
 
@@ -10,11 +10,15 @@ export default {
 	},
 
 	sidebar: {
-		default: { min: 240, max: 480, default: 336, threshold: 72 },
-		left: { min: 72, max: 480, default: 284 }
+		default: { min: 240, max: 480, default: 336 },
+		left: { 
+			min: 72, max: 480, default: 284, 
+			threshold: {
+				minimal: 160, 
+				close: 480,
+			},
+		},
 	},
-
-	vaultStripeMaxWidth: 160,
 
 	table: {
 		min: 50,
@@ -47,7 +51,7 @@ export default {
 			default: 192,
 			format1: 500,
 
-			min: 48,
+			min: 54,
 			max: 1000,
 			edit: 300,
 			small: 70,

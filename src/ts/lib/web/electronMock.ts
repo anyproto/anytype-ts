@@ -36,7 +36,7 @@ async function uploadFileToServer(file: File): Promise<string> {
 	}
 
 	const result = await response.json();
-	console.log('[WebFile] Uploaded:', file.name, '->', result.path);
+	console.log('[Web] Uploaded:', file.name, '->', result.path);
 	return result.path;
 }
 
@@ -144,6 +144,7 @@ class ElectronMock {
 			css: '',
 			activeIndex: 0,
 			isSingleTab: true,
+			activeTabId: this.tabId_,
 		}));
 
 		handlers.set('setConfig', (args) => {
@@ -155,11 +156,11 @@ class ElectronMock {
 		handlers.set('setTheme', (args) => {
 			this.config.theme = args[0];
 			this.storage.set('config', this.config);
-			document.body.classList.remove('themeDark', 'themeLight');
+			U.Dom.removeClass(document.body as HTMLElement, 'themeDark', 'themeLight');
 			if (args[0] === 'dark') {
-				document.body.classList.add('themeDark');
+				U.Dom.addClass(document.body as HTMLElement, 'themeDark');
 			} else if (args[0] === 'light') {
-				document.body.classList.add('themeLight');
+				U.Dom.addClass(document.body as HTMLElement, 'themeLight');
 			}
 			return true;
 		});
@@ -295,6 +296,9 @@ class ElectronMock {
 			});
 		});
 
+		// No OS-level global shortcuts in the browser - null tells callers to skip
+		handlers.set('getGlobalShortcutStatus', () => null);
+
 		['menu', 'initMenu', 'setHideTray', 'setMenuBarVisibility', 'setHardwareAcceleration'].forEach(cmd => {
 			handlers.set(cmd, () => {
 				console.log('[Web] Menu/system command not supported:', cmd);
@@ -302,7 +306,11 @@ class ElectronMock {
 			});
 		});
 
-		['openTab', 'openWindow', 'setActiveTab', 'removeTab', 'closeOtherTabs',
+		// Single tab in web mode — always return false (no tab to switch to)
+		handlers.set('switchToTabByRoute', () => false);
+		handlers.set('openRouteInTab', () => false);
+
+		['openTab', 'openWindow', 'setActiveTab', 'removeTab', 'closeOtherTabs', 'closeOtherWindows',
 			'reorderTabs', 'setTabsDimmer', 'winCommand', 'setAlwaysShowTabs'].forEach(cmd => {
 			handlers.set(cmd, () => {
 				console.log('[Web] Tab command not supported:', cmd);
@@ -310,17 +318,19 @@ class ElectronMock {
 			});
 		});
 
-		['showChallenge', 'hideChallenge'].forEach(cmd => {
+		['showLinkApproval', 'hideLinkApproval', 'linkApprovalResult', 'linkApprovalSpaces'].forEach(cmd => {
 			handlers.set(cmd, () => {
-				console.log('[Web] Challenge not supported:', cmd);
+				console.log('[Web] Link approval not supported:', cmd);
 				return true;
 			});
 		});
 
 		handlers.set('payloadBroadcast', noopTrue);
+		handlers.set('setBackground', noopTrue);
+		handlers.set('setHasPinSet', noopTrue);
 
 		// No-op handlers that return empty object
-		['systemInfo', 'linuxDistro', 'shortcutExport', 'shortcutImport'].forEach(cmd => {
+		['linuxDistro', 'shortcutExport', 'shortcutImport'].forEach(cmd => {
 			handlers.set(cmd, () => ({}));
 		});
 
@@ -446,7 +456,7 @@ class ElectronMock {
 					files
 				};
 			} catch (e) {
-				console.log('[showOpenDialog] Canceled or error:', e);
+				console.log('[Web] Canceled or error:', e);
 				return { canceled: true, filePaths: [] };
 			}
 		}
