@@ -39,6 +39,9 @@ type Story = StoryObj<typeof meta>;
 
 export const Manage: Story = {};
 
+/** A key heart has seen used: Connected, with its last use under Expires */
+export const ManageUsed: Story = { args: { connection: connection({ status: 'ok' }), lastUsedAt: Math.floor(Date.now() / 1000) - 3600 } };
+
 /** Only read, one space, an expiry */
 export const ManageReadOnly: Story = { args: { access: { grant: GRANT_READ_ONE, expireAt: 1900000000, present: true } } };
 

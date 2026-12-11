@@ -1,4 +1,5 @@
 import type * as I from 'Interface';
+import { DateFormat } from '../interface/block/dataview';
 import { LocalApiPermission } from '../interface/linkApproval';
 import { isValidLinkGrant } from './linkApprovalGrant';
 import Storage from './storage';
@@ -38,4 +39,27 @@ export const API_KEY_TOOLTIP_MAX_SPACES = 10;
 export const apiKeySpaceTooltip = (names: string[], max = API_KEY_TOOLTIP_MAX_SPACES): string => {
 	const list = names.slice(0, max).join(', ');
 	return names.length > max ? `${list}, …` : list;
+};
+
+/**
+ * A key's last use (heart's `lastUsedAt`, unix seconds): `text` is "Last used today / yesterday / Dec 9, 2026",
+ * `short` "Today / Yesterday / Dec 9, 2026" (a table cell), `full` the account's date format and the time. 0 is "no recorded use", not "never used": heart only tracks use
+ * since GO-7636, so an older key may have been used before it; such a key gets no text rather than a claim that may be false.
+ */
+export const apiKeyLastUsed = (t: number): { text: string; short: string; full: string } => {
+	if (!t) {
+		return { text: '', short: '', full: '' };
+	};
+
+	const day = (v: number) => U.Date.date('d.m.Y', v);
+	const date = U.Date.dateWithFormat(DateFormat.MonthAbbrBeforeDay, t);
+	const full = `${U.Date.dateWithFormat(S.Common.dateFormat, t)}, ${U.Date.timeWithFormat(S.Common.timeFormat, t)}`;
+
+	if (U.Date.isToday(t)) {
+		return { text: translate('apiKeyLastUsedToday'), short: translate('commonToday'), full };
+	};
+	if (day(t) == day(U.Date.now() - J.Constant.day)) {
+		return { text: translate('apiKeyLastUsedYesterday'), short: translate('commonYesterday'), full };
+	};
+	return { text: U.String.sprintf(translate('apiKeyLastUsed'), date), short: date, full };
 };

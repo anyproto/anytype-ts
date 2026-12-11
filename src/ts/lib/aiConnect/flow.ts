@@ -151,7 +151,7 @@ const rpc = <T>(start: (done: (v: T) => void) => void, fallback: T): Promise<T> 
 	};
 });
 
-interface AppRow { hash: string; apiKey: string; name?: string; createdAt?: number; grant?: LinkAppGrant; expireAt: number; isActive?: boolean };
+interface AppRow { hash: string; apiKey: string; name?: string; createdAt?: number; grant?: LinkAppGrant; expireAt: number; isActive?: boolean; lastUsedAt?: number };
 
 /**
  * The first 16 hex of sha256(key), as main's keyFingerprint: what the renderer keeps of a key it couldn't
@@ -168,9 +168,19 @@ const listApps = (): Promise<{ ok: boolean; list: AppRow[] }> => {
 	if (!isDesktop()) {
 		return Promise.resolve({ ok: false, list: [] });
 	};
+
+	const account = accountId();
+
 	return rpc<{ ok: boolean; list: AppRow[] }>(done => {
 		C.AccountLocalLinkListApps((message: any) => done(message?.error?.code ? { ok: false, list: [] } : { ok: true, list: message?.list || [] }));
-	}, { ok: false, list: [] });
+	}, { ok: false, list: [] }).then(res => {
+		// Each key's last use, for the rows and Manage ("Connected", "Last used"): only from a successful list of the
+		// account the store holds, still signed in
+		if (res.ok && (accountId() == account) && (S.AiConnect.accountId == account)) {
+			S.AiConnect.setLastUsed(res.list);
+		};
+		return res;
+	});
 };
 
 /** No timeout of its own: the real answer is always awaited by someone (a late key is released, V13) */

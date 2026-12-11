@@ -18,15 +18,18 @@ interface StoryProps {
 	loaded?: boolean;
 	loadFailed?: boolean;
 	cleanupFailed?: boolean;
+	/** Heart's last use by key hash (unix seconds) */
+	lastUsed?: Record<string, number>;
 };
 
 const nameOf = (item: I.AiAppCatalogItem) => item.name || translate(item.nameKey);
 
 /** The page's model from story data, rendered in the settings column. Every card shows its bundled mark (Util/AiAppIcon) */
-const Page = ({ detections, connections, scanOk, isDesktop, apiState, loading, loaded = true, loadFailed, cleanupFailed }: StoryProps) => {
+const Page = ({ detections, connections, scanOk, isDesktop, apiState, loading, loaded = true, loadFailed, cleanupFailed, lastUsed }: StoryProps) => {
 	const [ query, setQuery ] = useState('');
 	const map = Object.fromEntries(detections.map(it => [ it.appId, it ]));
-	const gallery = buildGallery({ catalog: CATALOG, detections: map, connections, scanOk, isDesktop, loaded, apiListening: (apiState == 'listening'), query, nameOf });
+	const lastUsedAt = (hash: string) => lastUsed?.[hash] || 0;
+	const gallery = buildGallery({ catalog: CATALOG, detections: map, connections, scanOk, isDesktop, loaded, apiListening: (apiState == 'listening'), query, nameOf, lastUsedAt });
 
 	return (
 		<div className="settingsPageContainer">
@@ -91,6 +94,19 @@ export const Connected: Story = {
 			connection({ id: 'claude-desktop', appId: 'claude-desktop', name: 'Claude Desktop', targetPath: '/Users/me/.claude-desktop/config', status: 'revokeFailed', removed: true, revokePending: [ 'hash-1' ] }),
 			CONNECTION_OTHER,
 		],
+	},
+};
+
+/** Keys heart has seen used: Cursor today (Connected), LM Studio a while ago; Claude Code's key never used (Added) */
+export const LastUsed: Story = {
+	args: {
+		detections: [ CURSOR, detection('claude-code'), detection('lmstudio') ],
+		connections: [
+			CONNECTION_CURSOR,
+			connection({ id: 'claude-code', appId: 'claude-code', name: 'Claude Code', appHash: 'hash-claude-code', targetPath: '/Users/me/.claude.json' }),
+			connection({ id: 'lmstudio', appId: 'lmstudio', name: 'LM Studio', appHash: 'hash-lmstudio', targetPath: '/Users/me/.lmstudio/mcp.json' }),
+		],
+		lastUsed: { [CONNECTION_CURSOR.appHash]: Math.floor(Date.now() / 1000) - 600, 'hash-lmstudio': 1762000000 },
 	},
 };
 

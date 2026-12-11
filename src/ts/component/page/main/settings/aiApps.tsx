@@ -37,7 +37,7 @@ const PageMainSettingsAiApps = forwardRef<I.PageRef, I.PageSettingsComponent>((p
 	const target = routeTarget(isPopup ? {} : keyboard.getMatch(false).params);
 	const desktop = flow.isDesktop();
 	const apiState = flow.apiState();
-	const { detectionMap, connectionList, scanOk, isLoading, isLoaded, loadFailed, cleanupFailed } = S.AiConnect;
+	const { detectionMap, connectionList, lastUsedMap, scanOk, isLoading, isLoaded, loadFailed, cleanupFailed } = S.AiConnect;
 
 	const gallery = buildGallery({
 		catalog: CATALOG,
@@ -49,6 +49,7 @@ const PageMainSettingsAiApps = forwardRef<I.PageRef, I.PageSettingsComponent>((p
 		apiListening: (apiState == 'listening'),
 		query,
 		nameOf,
+		lastUsedAt: hash => lastUsedMap.get(hash) || 0,
 	});
 
 	if (!visit.current) {

@@ -13,6 +13,8 @@ class AiConnectStore {
 	public accountId = '';
 	public detectionMap = observable.map<AiAppId, AiDetection>();
 	public connectionList: AiConnection[] = [];
+	/** Heart's last authenticated use of each key (unix seconds) by app hash, from the latest key list; absent: none recorded */
+	public lastUsedMap = observable.map<string, number>();
 	public scanOk = true;
 	public isLoading = false;
 	public isLoaded = false;
@@ -42,6 +44,7 @@ class AiConnectStore {
 			setLoading: action,
 			setChecked: action,
 			markFirstUse: action,
+			setLastUsed: action,
 			clear: action,
 			ensureAccount: action,
 		});
@@ -150,6 +153,16 @@ class AiConnectStore {
 		};
 	};
 
+	/** Takes the last use of every key from a successful key list: a key missing from it (revoked) loses its time */
+	setLastUsed (list: { hash: string; lastUsedAt?: number }[]) {
+		this.lastUsedMap.replace((list || []).filter(it => it?.hash && (Number(it.lastUsedAt) > 0)).map(it => [ it.hash, Number(it.lastUsedAt) ]));
+	};
+
+	/** Heart's last use of a key (unix seconds), 0: none recorded */
+	lastUsedAt (appHash: string): number {
+		return (appHash && this.lastUsedMap.get(appHash)) || 0;
+	};
+
 	/** Data of another account is dropped before this one's is loaded, so a failed load never shows it (W20) */
 	ensureAccount (accountId: string) {
 		if (this.accountId != accountId) {
@@ -161,6 +174,7 @@ class AiConnectStore {
 	clear () {
 		this.accountId = '';
 		this.detectionMap.clear();
+		this.lastUsedMap.clear();
 		this.connectionList = [];
 		this.scanOk = true;
 		this.isLoading = false;

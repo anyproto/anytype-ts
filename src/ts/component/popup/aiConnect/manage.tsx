@@ -4,6 +4,7 @@ import AppGrantFields from 'Component/form/appGrantFields';
 import AiAppIcon from 'Component/util/aiAppIcon';
 import ChevronDown from 'Component/util/icons/arrow/chevronDown';
 import { BUNDLE_STATUS, connectionState, revocationPending } from 'Lib/aiConnect/gallery';
+import { apiKeyLastUsed } from 'Lib/apiKey';
 import { isValidLinkGrant, linkApprovalGrant } from 'Lib/linkApprovalGrant';
 import { Icon } from 'Component';
 import { accessSummary, spaceSummary, tierInfoParam, tierLabel, tierNote, tierOptions, tr } from './text';
@@ -32,6 +33,8 @@ export interface AiConnectManageProps {
 	/** Stories: open an edit from the start */
 	initialEditing?: 'access' | 'tier' | null;
 	formatDate: (t: number) => string;
+	/** Heart's last use of the record's key (unix seconds), 0: none recorded */
+	lastUsedAt?: number;
 	onSaveAccess: (grant: I.LinkAppGrant) => void;
 	onSaveTier: (tier: I.AiTier) => void;
 	onReveal: () => void;
@@ -57,7 +60,7 @@ const EDIT_FOCUSABLE = 'select:not(:disabled), input:not(:disabled), button:not(
 /** A connection's details and the few things that can change (§5.5) */
 const AiConnectManage = (props: AiConnectManageProps) => {
 	const {
-		appName, appId, icon, connection, access, spaces, siblings, notice, busy, apiListening, moved, override, lookupFailed, initialEditing, formatDate,
+		appName, appId, icon, connection, access, spaces, siblings, notice, busy, apiListening, moved, override, lookupFailed, initialEditing, formatDate, lastUsedAt = 0,
 		onSaveAccess, onSaveTier, onReveal, onReconnect, onReplace, onDisconnect, onForget, onRetry, onRetryCheck, onRetryLookup, onManual, onContinue, onUseExtension, onClose,
 	} = props;
 	const [ editing, setEditing ] = useState<'access' | 'tier' | null>(initialEditing || null);
@@ -70,7 +73,7 @@ const AiConnectManage = (props: AiConnectManageProps) => {
 	const isBundle = (connection.method == 'package');
 	const grant = access?.grant || connection.grant;
 	const expireAt = access ? access.expireAt : connection.expireAt;
-	const state = override || connectionState(connection);
+	const state = override || connectionState(connection, (connection.removed ? 0 : lastUsedAt));
 	// Spaces this key can use that aren't in the picker now: kept unless the user removes them (V28)
 	const unavailable = (draft.spaceIds || []).filter(id => !spaces.some(space => space.id == id));
 	const removed = connection.removed;
@@ -262,8 +265,15 @@ const AiConnectManage = (props: AiConnectManageProps) => {
 
 				<div className="manageRow">
 					<dt>{translate('apiKeyExpires')}</dt>
-					<dd>{expireAt ? formatDate(expireAt) : translate('apiKeyNeverExpires')}</dd>
+					<dd>{expireAt ? formatDate(expireAt) : translate('apiKeyExpiry0')}</dd>
 				</div>
+
+				{(lastUsedAt && !connection.removed) ? (
+					<div className="manageRow">
+						<dt>{translate('apiKeyLastUsedLabel')}</dt>
+						<dd>{apiKeyLastUsed(lastUsedAt).full}</dd>
+					</div>
+				) : null}
 
 				{(connection.route != 'skill') ? (
 					<div className="manageRow">

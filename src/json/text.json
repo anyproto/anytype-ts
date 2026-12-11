@@ -1172,6 +1172,7 @@
 	"apiKeyExpiresOn": "Expires %s",
 	"apiKeyExpired": "Expired",
 	"apiKeyNeverExpires": "Never expires",
+	"apiKeyLastUsedLabel": "Last used",
 	"apiKeyLastUsed": "Last used %s",
 	"apiKeyLastUsedToday": "Last used today",
 	"apiKeyLastUsedYesterday": "Last used yesterday",

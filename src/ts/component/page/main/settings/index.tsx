@@ -87,6 +87,9 @@ const Components: any = {
 // .settingsPageContainer's 640px column.
 const SKIP_CONTAINER = [ 'set', 'relation', 'archive', 'spaceDeletionAudit' ];
 
+// Tables that use a wider column when the window has room for it
+const WIDE_CONTAINER = [ 'api' ];
+
 const PageMainSettingsIndex = forwardRef<{}, I.PageComponent>((props, ref) => {
 
 	const { isPopup } = props;
@@ -185,10 +188,12 @@ const PageMainSettingsIndex = forwardRef<{}, I.PageComponent>((props, ref) => {
 	);
 
 	if (!SKIP_CONTAINER.includes(id)) {
+		const cn = [ 'settingsPageContainer', (WIDE_CONTAINER.includes(id) ? 'isWide' : '') ];
+
 		content = (
 			<>
 				<Header {...props} component="mainSettings" />
-				<div className="settingsPageContainer" id="settingsPageContainer">
+				<div className={cn.join(' ')} id="settingsPageContainer">
 					{content}
 				</div>
 				<Footer component="mainObject" {...props} />

@@ -21,6 +21,7 @@
 }
 
 .settingsPageContainer { width: calc(100% - 64px); margin: 0 auto; min-width: 300px; max-width: 640px; }
+.settingsPageContainer.isWide { max-width: 960px; }
 .settingsPageContainer {
     // Sits under the page title, leading back to the index the format was picked
     // from. The chevron's own left bearing is what lines it up with the title.
@@ -442,6 +443,8 @@
 		.apiKeyAccess { display: block; width: 100%; min-width: 0; padding: 4px 0; border: 0; text-align: left; font: inherit; color: inherit; background: none; }
 		.colAccess .keyMeta { @include text-overflow-nw; }
 
+		// "Enabled" and its switch take a second line when the address and its button don't leave room for them
+		.localApiServer { flex-wrap: wrap; gap: 12px 16px; }
 		.localApiServer {
 			> .flex { gap: 0px 8px; }
 			> .flex {
@@ -462,10 +465,13 @@
 			.button.copyPrompt { flex-shrink: 0; margin-right: 0px; }
 		}
 
+		.itemsScroll { overflow-x: auto; }
+		.items { min-width: 640px; }
 		.items {
-            .row { grid-template-columns: minmax(0, 1fr) 70px 105px 105px minmax(0, 1fr) 28px; align-items: center; }
+			// Every column grows in proportion; the minimums are its layout at the 640px minimum width
+			.row { grid-template-columns: minmax(103px, 1.5fr) minmax(70px, 0.65fr) repeat(3, minmax(96px, 1fr)) minmax(103px, 1.5fr) 28px; align-items: center; }
 			.col { min-width: 0; }
-			.col.colExpire { @include text-overflow-nw; }
+			.col.colExpire, .col.colLastUsed { @include text-overflow-nw; }
 		}
 	}
 

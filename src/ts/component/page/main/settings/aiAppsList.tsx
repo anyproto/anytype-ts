@@ -3,6 +3,7 @@ import * as I from 'Interface';
 import { Title, Label, Loader, EmptyState, Filter } from 'Component';
 import AiAppIcon from 'Component/util/aiAppIcon';
 import type { Gallery, GalleryRow, RowAction } from 'Lib/aiConnect/gallery';
+import { apiKeyLastUsed } from 'Lib/apiKey';
 
 export interface AiAppsListProps {
 	gallery: Gallery;
@@ -74,6 +75,7 @@ const AiAppsList = (props: AiAppsListProps) => {
 	const renderRow = (row: GalleryRow) => {
 		const status = row.status;
 		const dotCn = [ 'localApiStatus', ((status?.dot == 'success') ? 'isSuccess' : 'isError') ];
+		const lastUsed = apiKeyLastUsed(row.lastUsedAt || 0);
 
 		return (
 			<div key={row.id} id={`aiAppRow-${row.appId}`} className="item aiAppRow">
@@ -85,7 +87,10 @@ const AiAppsList = (props: AiAppsListProps) => {
 					{status ? (
 						<div className="status">
 							{status.dot ? <span className={dotCn.join(' ')} aria-hidden="true" /> : null}
-							<span>{[ t(status.key, status.args), (status.suffix ? translate(status.suffix) : '') ].filter(it => it).join(' · ')}</span>
+							<span>
+								{[ t(status.key, status.args), (status.suffix ? translate(status.suffix) : '') ].filter(it => it).join(' · ')}
+								{lastUsed.text ? <span title={lastUsed.full}>{` · ${lastUsed.text}`}</span> : null}
+							</span>
 						</div>
 					) : null}
 					{row.alsoIn.length ? <div className="status">{t('aiAppsAlsoIn', [ row.alsoIn.join(', ') ])}</div> : null}

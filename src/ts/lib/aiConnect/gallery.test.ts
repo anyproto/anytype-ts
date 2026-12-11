@@ -197,3 +197,45 @@ describe('store', () => {
 		expect(store.getByApp('codex')?.id).toBe('codex');
 	});
 });
+
+describe('last use', () => {
+	const T = 1765400000;
+	const lastUsedAt = (hash: string) => ((hash == FIXTURE_CONNECTION.appHash) ? T : 0);
+
+	test('a key heart has seen used is Connected; error and unfinished states stay as they are', () => {
+		expect(connectionState(conn(), T)).toBe('connected');
+		expect(connectionState(conn({ status: 'pending' }), T)).toBe('pending');
+		expect(connectionState(conn({ nextStep: 'restart' }), T)).toBe('finish');
+		expect(connectionState(conn({ status: 'accessEnded' }), T)).toBe('accessEnded');
+	});
+
+	test('the row carries the time; no recorded use stays Added with none', () => {
+		const used = gallery({ detections: { cursor: CURSOR }, connections: [ conn() ], lastUsedAt });
+
+		expect(used.connected[0]).toMatchObject({ state: 'connected', lastUsedAt: T, status: { key: 'aiAppsStatusConnected' } });
+		expect(gallery({ detections: { cursor: CURSOR }, connections: [ conn() ] }).connected[0]).toMatchObject({ state: 'added', lastUsedAt: 0 });
+	});
+
+	test('a removed record shows no last use', () => {
+		const g = gallery({ detections: { cursor: CURSOR }, connections: [ conn({ removed: true, status: 'removed', revokePending: [ 'h' ] }) ], lastUsedAt });
+
+		expect(g.connected[0]).toMatchObject({ state: 'revokeFailed', lastUsedAt: 0 });
+	});
+
+	test('the store keeps the last use of listed keys only', () => {
+		const store = new AiConnectStore();
+
+		store.setLastUsed([ { hash: 'a', lastUsedAt: 5 }, { hash: 'b', lastUsedAt: 0 }, { hash: 'c' } ]);
+		expect(store.lastUsedAt('a')).toBe(5);
+		expect(store.lastUsedAt('b')).toBe(0);
+		expect(store.lastUsedAt('c')).toBe(0);
+		expect(store.lastUsedAt('')).toBe(0);
+
+		store.setLastUsed([ { hash: 'b', lastUsedAt: 7 } ]);
+		expect(store.lastUsedAt('a')).toBe(0);
+		expect(store.lastUsedAt('b')).toBe(7);
+
+		store.clear();
+		expect(store.lastUsedAt('b')).toBe(0);
+	});
+});
