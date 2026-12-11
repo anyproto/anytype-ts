@@ -1,9 +1,13 @@
 import { arrayMove } from '@dnd-kit/sortable';
+import { computed, onBecomeUnobserved, _isComputingDerivation, IComputedValue } from 'mobx';
 import * as I from 'Interface';
 import * as M from 'Model';
 import Storage from 'Lib/storage';
 
 class Dataview {
+
+	// "No value" visibility per group subscription, see isGroupHiddenEmpty
+	private hiddenEmptyMap: Map<string, IComputedValue<boolean>> = new Map();
 
 	/**
 	 * Gets the relations for a dataview, ordered and filtered for visibility.
@@ -556,6 +560,120 @@ class Dataview {
 		const ret = this.applyGroupOrder(rootId, blockId, viewId, groups);
 
 		return !withHidden ? ret.filter(it => !it.isHidden) : ret;
+	};
+
+	/**
+	 * Checks if a group is the "No value" group: the objects with no value for the group property.
+	 * @param {string} groupId - The group ID.
+	 * @returns {boolean} True if the group is "No value".
+	 */
+	isEmptyGroup (groupId: string): boolean {
+		return groupId == 'empty';
+	};
+
+	/**
+	 * Checks if a group is the "No value" group and has no objects, so boards and widgets don't draw it (GO-7638).
+	 * The group stays in the store and in the saved group order, only rendering skips it.
+	 * Its own record subscription decides, so it must stay subscribed while hidden.
+	 * @param {string} rootId - The root object ID.
+	 * @param {string} blockId - The block ID.
+	 * @param {string} groupId - The group ID.
+	 * @returns {boolean} True if the group is "No value" and has no objects.
+	 */
+	isGroupHiddenEmpty (rootId: string, blockId: string, groupId: string): boolean {
+		if (!this.isEmptyGroup(groupId)) {
+			return false;
+		};
+
+		const subId = S.Record.getGroupSubId(rootId, blockId, groupId);
+
+		// Records count too: an optimistic insert or drop shows the group before the counters arrive
+		const check = () => !S.Record.getMeta(subId, '').total && !S.Record.getRecordIds(subId, '').length;
+
+		// Outside a reactive context a computed would not cache between calls anyway,
+		// so check directly (also leaves no cache entry that nothing would ever evict)
+		if (!_isComputingDerivation()) {
+			return check();
+		};
+
+		let value = this.hiddenEmptyMap.get(subId);
+
+		// A computed value: components that read it re-render only when it flips, not on every count change.
+		// A whole-board re-render would remount a card name that is being edited
+		if (!value) {
+			// Safety bound, as in DetailStore.get: entries created inside a computed with no observers never
+			// fire onBecomeUnobserved. Live observers keep their computed values working after a clear
+			if (this.hiddenEmptyMap.size >= 1000) {
+				this.hiddenEmptyMap.clear();
+			};
+
+			const created = computed(check);
+
+			// Drop it once nothing renders it any more
+			onBecomeUnobserved(created, () => {
+				if (this.hiddenEmptyMap.get(subId) === created) {
+					this.hiddenEmptyMap.delete(subId);
+				};
+			});
+
+			this.hiddenEmptyMap.set(subId, created);
+			value = created;
+		};
+
+		return value.get();
+	};
+
+	/**
+	 * Gets the groups a board draws: no hidden groups and no "No value" group while it has no objects.
+	 * @param {string} rootId - The root object ID.
+	 * @param {string} blockId - The block ID.
+	 * @param {string} viewId - The view ID.
+	 * @returns {any[]} The list of groups.
+	 */
+	getVisibleGroups (rootId: string, blockId: string, viewId: string) {
+		return this.getGroups(rootId, blockId, viewId, false).filter(it => !this.isGroupHiddenEmpty(rootId, blockId, it.id));
+	};
+
+	/**
+	 * Moves a group in the full group list. Groups that aren't drawn, hidden by the user or "No value" with no
+	 * objects, keep their indexes, so they come back where they were; the drawn ones take the other slots
+	 * in their new order (GO-7638).
+	 * @param {any[]} groups - The full group list, as getGroups with hidden groups returns it.
+	 * @param {number} from - The index of the moved group in that list.
+	 * @param {number} to - The index to move it to in that list.
+	 * @param {(group: any) => boolean} isDrawn - Whether a group is drawn.
+	 * @returns {any[]} The new group list.
+	 */
+	moveGroup (groups: any[], from: number, to: number, isDrawn: (group: any) => boolean): any[] {
+		const drawn = arrayMove(groups, from, to).filter(isDrawn);
+
+		let i = 0;
+		return groups.map(it => isDrawn(it) ? drawn[i++] : it);
+	};
+
+	/**
+	 * Gets the rows of a board widget. Drawn: the visible groups, up to the limit. Mounted: the drawn ones plus
+	 * "No value" when it isn't drawn, so its own subscription keeps its count current (GO-7638).
+	 * @param {string} rootId - The root object ID.
+	 * @param {string} blockId - The block ID.
+	 * @param {string} viewId - The view ID.
+	 * @param {number} limit - The most rows to draw, 0 for no limit.
+	 * @returns {{ groups: any[], drawnIds: Set<string> }} The groups to mount, in order, and the IDs of the drawn ones.
+	 */
+	getWidgetGroups (rootId: string, blockId: string, viewId: string, limit: number): { groups: any[], drawnIds: Set<string> } {
+		const groups = this.getGroups(rootId, blockId, viewId, false);
+
+		let drawn = groups.filter(it => !this.isGroupHiddenEmpty(rootId, blockId, it.id));
+		if (limit && (drawn.length > limit)) {
+			drawn = drawn.slice(0, limit);
+		};
+
+		const drawnIds = new Set(drawn.map(it => it.id));
+
+		return {
+			groups: groups.filter(it => drawnIds.has(it.id) || this.isEmptyGroup(it.id)),
+			drawnIds,
+		};
 	};
 
 	/**

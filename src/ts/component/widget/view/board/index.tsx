@@ -23,10 +23,9 @@ const WidgetViewBoard = forwardRef<WidgetViewBoardRefProps, I.WidgetViewComponen
 		setSearchIds(searchIds);
 	};
 
-	let groups = Dataview.getGroups(rootId, blockId, view.id, false);
-	if (!isPreview && groups.length > limit) {
-		groups = groups.slice(0, limit);
-	};
+	// "No value" always stays mounted, even while it has no objects or is past the limit,
+	// so its own subscription keeps its count current for this view (GO-7638)
+	const { groups, drawnIds } = Dataview.getWidgetGroups(rootId, blockId, view.id, isPreview ? 0 : limit);
 
 	useEffect(() => load(searchIds), []);
 	useEffect(() => load(searchIds), [ view?.id ]);
@@ -39,9 +38,10 @@ const WidgetViewBoard = forwardRef<WidgetViewBoardRefProps, I.WidgetViewComponen
 		<div className="body">
 			{groups.map(group => (
 				<Group 
-					key={`widget-${view.id}-group-${block.id}-${group.id}`} 
+					key={`widget-${view.id}-group-${block.id}-${view.groupRelationKey}-${group.id}`}
 					{...props}
 					{...group}
+					isHiddenRow={!drawnIds.has(group.id)}
 					searchIds={searchIds}
 				/>
 			))}

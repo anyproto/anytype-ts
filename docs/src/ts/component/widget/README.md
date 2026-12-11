@@ -37,7 +37,7 @@ Main widget wrapper component. Handles:
 - `view/list/item.tsx` - List item
 - `view/gallery/index.tsx` - Gallery layout
 - `view/gallery/item.tsx` - Gallery item
-- `view/board/index.tsx` - Kanban board layout
+- `view/board/index.tsx` - Kanban board layout; the "No value" row is always mounted but hidden while it has no objects
 - `view/board/group.tsx` - Board group column
 - `view/board/item.tsx` - Board item
 - `view/calendar/index.tsx` - Calendar layout

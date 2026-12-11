@@ -627,8 +627,9 @@ const WidgetIndex = forwardRef<{}, Props>((props, ref) => {
 			const isAllowedView = [ I.ViewType.Board, I.ViewType.List, I.ViewType.Grid, I.ViewType.Gallery ].includes(viewType);
 
 			if (isAllowedView) {
-				if (view && view.isBoard()) {
-					total = Dataview.getGroups(rootId, J.Constant.blockId.dataview, viewId, false).length;
+				// Only the View layout draws a board as groups: Compact and List draw its objects
+				if (view && view.isBoard() && (layout == I.WidgetLayout.View)) {
+					total = Dataview.getVisibleGroups(rootId, J.Constant.blockId.dataview, viewId).length;
 				} else {
 					total = S.Record.getMeta(subId, '').total;
 				};

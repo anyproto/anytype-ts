@@ -30,7 +30,7 @@ Database-like component with multiple views. Supports filtering, sorting, groupi
 
 **Views (`view/`):**
 - `grid.tsx` — Spreadsheet grid with `grid/head/`, `grid/body/`, `grid/foot/` (each containing `cell.tsx` and `row.tsx`, body also has `add.tsx`)
-- `board.tsx` — Kanban with `board/card.tsx`, `board/column.tsx`
+- `board.tsx` — Kanban with `board/card.tsx`, `board/column.tsx`. The "No value" column (group `empty`) stays mounted but is hidden while it has no cards (`Dataview.isGroupHiddenEmpty`); a card drag shows it as a drop target
 - `gallery.tsx` — Gallery with `gallery/card.tsx`
 - `calendar.tsx` — Calendar with `calendar/item.tsx`
 - `list.tsx` — List with `list/row.tsx`

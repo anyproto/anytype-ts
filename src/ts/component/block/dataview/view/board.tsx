@@ -1,4 +1,5 @@
 import React, { forwardRef, useEffect, useRef, useImperativeHandle, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { arrayMove } from '@dnd-kit/sortable';
 
 import raf from 'raf';
@@ -9,9 +10,12 @@ import * as I from 'Interface';
 
 const PADDING = 46;
 
+// How far the pointer must move before a target that "No value" moved under it is taken
+const REVEAL_MOVE = 16;
+
 const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 
-	const { rootId, block, getView, getTarget, className, onViewSettings, isInline, isPopup, readonly, objectOrderUpdate, getWrapperWidth } = props;
+	const { rootId, block, getView, getTarget, className, onViewSettings, isInline, isPopup, readonly, objectOrderUpdate, getWrapperWidth, isAllowedObject } = props;
 	const view = getView();
 	const relation = S.Record.getRelationByKey(view.groupRelationKey);
 	const cn = [ 'viewContent', className ];
@@ -26,6 +30,12 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 	const cache = useRef({});
 	const isDraggingColumn = useRef(false);
 	const isDraggingCard = useRef(false);
+	const draggedRecord = useRef(null);
+	const lastDragPoint = useRef(null);
+	const revealTarget = useRef<{ id: string, isTop: boolean, point: { pageX: number, pageY: number } }>(null);
+	const revealOnDrag = useRef(false);
+	const emptyHiddenForDrag = useRef<boolean>(null);
+	const scrollFrame = useRef(0);
 	const ox = useRef(0);
 	const columnRefs = useRef(new Map());
 	const selectedRecordIds = useRef<string[]>([]);
@@ -95,6 +105,55 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 		if (stickyScrollRef.current) {
 			isSyncingScroll.current = stickyScrollRef.current.sync(scrollRef.current, isSyncingScroll.current);
 		};
+
+		// Columns move with the scroll: measure the drop targets again
+		if (isDraggingCard.current) {
+			recacheCardOnScroll();
+		};
+	};
+
+	// Measures the card drop targets at most once a frame while scrolling
+	const recacheCardOnScroll = () => {
+		if (scrollFrame.current) {
+			return;
+		};
+
+		scrollFrame.current = raf(() => {
+			scrollFrame.current = 0;
+
+			if (!isDraggingCard.current) {
+				return;
+			};
+
+			moveCardRects();
+
+			// Find the target under the last pointer position on the scrolled layout,
+			// so a drop before the next drag event doesn't use a target found before the scroll
+			hoverId.current = '';
+
+			if (lastDragPoint.current && draggedRecord.current) {
+				onDragMoveCard(lastDragPoint.current, draggedRecord.current);
+			};
+		});
+	};
+
+	// Updates the position of the measured card drop targets, add rows included, and drops the ones
+	// that are gone. Cheaper than initCacheCard, which orders every column's records again
+	const moveCardRects = () => {
+		const node = nodeRef.current;
+
+		for (const id in cache.current) {
+			const el = U.Dom.select(`#record-${U.Common.esc(id)}`, node);
+			if (!el || !el.offsetWidth) {
+				delete(cache.current[id]);
+				continue;
+			};
+
+			const rect = el.getBoundingClientRect();
+
+			cache.current[id].x = rect.left + window.scrollX;
+			cache.current[id].y = rect.top + window.scrollY;
+		};
 	};
 
 	const load = () => {
@@ -113,6 +172,64 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 	const getGroups = (withHidden: boolean) => {
 		const view = getView();
 		return view ? Dataview.getGroups(rootId, block.id, view.id, withHidden) : [];
+	};
+
+	// "No value" stays mounted while it has no cards, so its own subscription can tell when it gets some,
+	// but it isn't drawn then (GO-7638). During a drag it keeps the state the drag set, so columns don't move
+	// under the pointer: a card drag draws it as a drop target, so a value can still be cleared.
+	// The board doesn't read this while rendering: the column does, so a flip re-renders that column only.
+	// A board re-render would re-render every card and remount a card name that is being edited
+	const isGroupHiddenEmpty = (groupId: string): boolean => {
+		// Read even while a drag holds the state, so the column keeps observing it
+		const isHidden = Dataview.isGroupHiddenEmpty(rootId, block.id, groupId);
+
+		if (Dataview.isEmptyGroup(groupId) && (emptyHiddenForDrag.current !== null)) {
+			return emptyHiddenForDrag.current;
+		};
+
+		return isHidden;
+	};
+
+	// A column hid or showed itself: the board width follows the drawn columns
+	const onColumnHiddenChange = () => {
+		resize();
+	};
+
+	// Renders the "No value" column only, after the drag hold changed: a board render would render every card
+	const renderEmptyColumn = () => {
+		const empty = getGroups(false).find(it => Dataview.isEmptyGroup(it.id));
+
+		if (empty) {
+			columnRefs.current.get(empty.id)?.forceUpdate();
+		};
+	};
+
+	// Holds the current state of "No value" until the drag ends. Nothing to hold when the board
+	// doesn't draw it at all: a checkbox board has no "No value", and the user can hide it
+	const holdEmptyForDrag = () => {
+		const empty = getGroups(false).find(it => Dataview.isEmptyGroup(it.id));
+
+		emptyHiddenForDrag.current = empty ? isGroupHiddenEmpty(empty.id) : null;
+	};
+
+	// Re-renders only when the held state differs from the live one
+	const releaseEmptyForDrag = () => {
+		const held = emptyHiddenForDrag.current;
+
+		if (held === null) {
+			return;
+		};
+
+		emptyHiddenForDrag.current = null;
+
+		if (held !== getGroups(false).some(it => isGroupHiddenEmpty(it.id))) {
+			renderEmptyColumn();
+		};
+	};
+
+	// The columns that are drawn
+	const getVisibleGroups = () => {
+		return getGroups(false).filter(it => !isGroupHiddenEmpty(it.id));
 	};
 
 	const initCacheColumn = () => {
@@ -145,7 +262,7 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 	};
 
 	const initCacheCard = () => {
-		const groups = getGroups(false);
+		const groups = getVisibleGroups();
 		const node = nodeRef.current;
 
 		cache.current = {};
@@ -161,7 +278,9 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 			items.push({ id: `${group.id}-add`, isAdd: true });
 			items.forEach((item: any, i: number) => {
 				const el = U.Dom.select(`#record-${U.Common.esc(item.id)}`, node);
-				if (!el) {
+
+				// Skip targets that are not drawn yet: their empty rect sits at the origin
+				if (!el || !el.offsetWidth) {
 					return;
 				};
 
@@ -195,6 +314,14 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 		const columnsRect = columnsEl?.getBoundingClientRect();
 
 		ox.current = (columnsRect?.left ?? 0) + window.scrollX;
+
+		// Every drag starts with no target: a target left from the previous drag must not be dropped on
+		hoverId.current = '';
+		newGroupId.current = '';
+		newIndex.current = -1;
+		lastDragPoint.current = null;
+		revealTarget.current = null;
+		revealOnDrag.current = false;
 
 		U.Dom.addClass(target, 'isDragging');
 		clone.id = '';
@@ -262,6 +389,12 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 		};
 	};
 
+	// Chromium can send a last drag event at (0, 0), for example when the drag is cancelled. It means no target:
+	// hit-testing it would pick whatever sits near the page origin, which a hidden "No value" column can make a card
+	const isEndOfDragEvent = (e: any): boolean => {
+		return !e.clientX && !e.clientY;
+	};
+
 	const onDragStartColumn = (e: any, groupId: string) => {
 		if (readonly) {
 			e.preventDefault();
@@ -277,6 +410,7 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 		};
 
 		onDragStartCommon(e, columnEl);
+		holdEmptyForDrag();
 		initCacheColumn();
 		isDraggingColumn.current = true;
 
@@ -291,7 +425,7 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 	const onDragMoveColumn = (e: any, groupId: any) => {
 		const node = nodeRef.current;
 		const current = cache.current[groupId];
-		const groups = getGroups(false);
+		const groups = getVisibleGroups();
 
 		if (!current) {
 			return;
@@ -301,9 +435,15 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 
 		hoverId.current = '';
 
+		if (isEndOfDragEvent(e)) {
+			return;
+		};
+
 		for (const group of groups) {
 			const rect = cache.current[group.id];
-			if (!rect || (group.id == groupId)) {
+
+			// Skip columns that were not drawn when measured: their empty rect sits at the origin
+			if (!rect || !rect.width || (group.id == groupId)) {
 				continue;
 			};
 
@@ -351,21 +491,29 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 			const view = getView();
 			const update: any[] = [];
 			const current = cache.current[groupId];
+			const list = getGroups(true);
+			const isDrawn = (it: any) => !it.isHidden && !isGroupHiddenEmpty(it.id);
+			const getDrawnIds = (groups: any[]) => groups.filter(isDrawn).map(it => it.id).join(' ');
 
-			let groups = getGroups(true);
-			groups = arrayMove(groups, current.index, newIndex.current);
-			S.Record.groupsSet(rootId, block.id, groups);
+			// Hidden columns, "No value" included, keep their saved indexes (GO-7638)
+			const groups = Dataview.moveGroup(list, current.index, newIndex.current, isDrawn);
 
-			groups.forEach((it: any, i: number) => {
-				update.push({ ...it, groupId: it.id, index: i });
-			});
+			// A drop next to a hidden column can leave the drawn columns as they were: keep the saved order then
+			if (getDrawnIds(list) != getDrawnIds(groups)) {
+				S.Record.groupsSet(rootId, block.id, groups);
 
-			Dataview.groupUpdate(rootId, block.id, view.id, update);
-			C.BlockDataviewGroupOrderUpdate(rootId, block.id, { viewId: view.id, groups: update });
+				groups.forEach((it: any, i: number) => {
+					update.push({ ...it, groupId: it.id, index: i });
+				});
+
+				Dataview.groupUpdate(rootId, block.id, view.id, update);
+				C.BlockDataviewGroupOrderUpdate(rootId, block.id, { viewId: view.id, groups: update });
+			};
 		};
 
 		cache.current = {};
 		isDraggingColumn.current = false;
+		releaseEmptyForDrag();
 		onDragEndCommon(e);
 		resize();
 	};
@@ -389,8 +537,16 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 		};
 
 		onDragStartCommon(e, e.currentTarget as HTMLElement);
+		holdEmptyForDrag();
 		initCacheCard();
+
 		isDraggingCard.current = true;
+		draggedRecord.current = record;
+
+		// Draw "No value" as a drop target for the whole drag. With no cards its only target is the add row,
+		// which exists only when objects can be created here. The first drag event draws it: it knows where
+		// the pointer is, and changing the layout inside dragstart can cancel the drag
+		revealOnDrag.current = isAllowedObject() && (emptyHiddenForDrag.current === true);
 
 		dragHandlerRef.current = (e: Event) => onDragMoveCard(e, record);
 		dragEndHandlerRef.current = (e: Event) => onDragEndCard(e, record);
@@ -400,31 +556,101 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 		]);
 	};
 
-	const onDragMoveCard = (e: any, record: any) => {
-		const node = nodeRef.current;
-		const current = cache.current[record.id];
+	// Draws "No value" for a card drag, then measures the targets again. Drawing it moves the columns under a pointer
+	// that may not have moved: a target the move put under the pointer isn't taken until it moves on, see onDragMoveCard
+	const revealEmptyForDrag = (point: any, record: any) => {
+		const size = cache.current[record.id];
+		const rects = cache.current;
 
-		if (!current) {
+		emptyHiddenForDrag.current = false;
+
+		// Render it now, so the measuring below sees it drawn
+		flushSync(() => renderEmptyColumn());
+		initCacheCard();
+
+		if (!size) {
 			return;
 		};
 
-		let isTop = false;
-		
-		hoverId.current = '';
+		const before = getCardTarget(rects, point, record.id, size);
+		const after = getCardTarget(cache.current, point, record.id, size);
 
-		for (const i in cache.current) {
-			const rect = cache.current[i];
-			if (!rect || (rect.id == record.id)) {
+		if (after && (after.id != before?.id)) {
+			revealTarget.current = { id: after.id, isTop: isCardTargetTop(after, point), point: { pageX: point.pageX, pageY: point.pageY } };
+		};
+	};
+
+	// Whether a card goes above the target under the pointer: always for an add row
+	const isCardTargetTop = (target: any, point: any): boolean => {
+		return target.isAdd || (point.pageY <= target.y + target.height / 2);
+	};
+
+	// The card drop target under the pointer in a set of measured targets
+	const getCardTarget = (rects: any, e: any, recordId: string, current: any): any => {
+		for (const i in rects) {
+			const rect = rects[i];
+			if (!rect || (rect.id == recordId)) {
 				continue;
 			};
 
 			if (U.Common.rectsCollide({ x: e.pageX, y: e.pageY, width: current.width, height: current.height + 8 }, rect)) {
-				isTop = rect.isAdd || (e.pageY <= rect.y + rect.height / 2);
+				return rect;
+			};
+		};
 
-				hoverId.current = rect.id;
-				newGroupId.current = rect.groupId;
-				newIndex.current = isTop ? rect.index : rect.index + 1;
-				break;
+		return null;
+	};
+
+	const onDragMoveCard = (e: any, record: any) => {
+		const node = nodeRef.current;
+
+		if (!cache.current[record.id]) {
+			return;
+		};
+
+		let isTop = false;
+
+		hoverId.current = '';
+
+		if (isEndOfDragEvent(e)) {
+			lastDragPoint.current = null;
+			return;
+		};
+
+		lastDragPoint.current = { pageX: e.pageX, pageY: e.pageY, clientX: e.clientX, clientY: e.clientY };
+
+		if (revealOnDrag.current) {
+			revealOnDrag.current = false;
+			revealEmptyForDrag(e, record);
+		};
+
+		const current = cache.current[record.id];
+		if (!current) {
+			return;
+		};
+
+		const target = getCardTarget(cache.current, e, record.id, current);
+
+		if (target) {
+			isTop = isCardTargetTop(target, e);
+
+			hoverId.current = target.id;
+			newGroupId.current = target.groupId;
+			newIndex.current = isTop ? target.index : target.index + 1;
+		};
+
+		// A target that drawing "No value" moved under the pointer isn't taken until the pointer moves on: leaves it,
+		// crosses its middle or moves REVEAL_MOVE away from where it was then, so picking a card up and letting go
+		// doesn't move it into another column
+		const reveal = revealTarget.current;
+
+		if (reveal) {
+			const isMoved = (Math.abs(e.pageX - reveal.point.pageX) > REVEAL_MOVE) || (Math.abs(e.pageY - reveal.point.pageY) > REVEAL_MOVE);
+
+			if (!isMoved && (hoverId.current == reveal.id) && (isTop == reveal.isTop)) {
+				hoverId.current = '';
+			} else {
+				revealTarget.current = null;
 			};
 		};
 
@@ -453,13 +679,23 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 	const onDragEndCard = (e: any, record: any) => {
 		const current = cache.current[record.id];
 
-		if (!current) {
-			return;
-		};
+		// Hide "No value" again if it has no cards after the drop. The drop below runs first:
+		// the re-render comes after this handler, so a card dropped into "No value" keeps it drawn
+		releaseEmptyForDrag();
 
+		isDraggingCard.current = false;
+		draggedRecord.current = null;
+		revealOnDrag.current = false;
+
+		// Clean up even when the dragged card is gone from the measured targets,
+		// or selection and drop stay disabled
 		onDragEndCommon(e);
 		cache.current = {};
-		isDraggingCard.current = false;
+
+		if (!current) {
+			selectedRecordIds.current = [];
+			return;
+		};
 
 		if (
 			!hoverId.current ||
@@ -579,11 +815,10 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 	};
 
 	const onScrollView = () => {
-		const groups = getGroups(false);
 		const node = nodeRef.current;
 
 		if (isDraggingColumn.current) {
-			groups.forEach((group: any, i: number) => {
+			getVisibleGroups().forEach((group: any, i: number) => {
 				const rect = cache.current[group.id];
 				if (!rect) {
 					return;
@@ -600,24 +835,8 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 			});
 		} else
 		if (isDraggingCard.current) {
-			groups.forEach((group: any, i: number) => {
-				const column = columnRefs.current.get(group.id);
-				if (!column) {
-					return;
-				};
-
-				const items = column.getItems();
-				items.forEach((item: any, i: number) => {
-					const el = U.Dom.select(`#record-${U.Common.esc(item.id)}`, node);
-					if (!el) {
-						return;
-					};
-
-					const elRect = el.getBoundingClientRect();
-					cache.current[item.id].x = elRect.left + window.scrollX;
-					cache.current[item.id].y = elRect.top + window.scrollY;
-				});
-			});
+			// Move the measured targets with the scroll, add rows included
+			recacheCardOnScroll();
 		};
 	};
 
@@ -633,7 +852,7 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 		const container = U.Dom.getPageContainer(isPopup);
 		const cw = container?.clientWidth ?? 0;
 		const size = J.Size.dataview.board;
-		const groups = getGroups(false);
+		const groups = getVisibleGroups();
 		const width = groups.length * (size.card + size.margin) - size.margin;
 
 		if (!isInline) {
@@ -713,10 +932,12 @@ const ViewBoard = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 						<div id="columns" className="columns">
 							{groups.map((group: any, i: number) => (
 								<Column
-									key={`board-column-${group.id}`}
+									key={`board-column-${view.groupRelationKey}-${group.id}`}
 									ref={ref => columnRefs.current.set(group.id, ref)}
 									{...props}
 									{...group}
+									isHiddenEmpty={() => isGroupHiddenEmpty(group.id)}
+									onHiddenChange={onColumnHiddenChange}
 									onDragStartColumn={onDragStartColumn}
 									onDragStartCard={onDragStartCard}
 									getSubId={() => getSubId(group.id)}
