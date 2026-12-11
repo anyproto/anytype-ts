@@ -1027,6 +1027,7 @@ export const Mapper = {
 				expireAt: obj.expireAt,
 				scope: obj.scope as number,
 				isActive: obj.isActive,
+				lastUsedAt: Number(obj.lastUsedAt) || 0,
 				grant: obj.grant ? {
 					spaceIds: [ ...(obj.grant.spaceIds || []) ],
 					allSpaces: obj.grant.allSpaces === true,
