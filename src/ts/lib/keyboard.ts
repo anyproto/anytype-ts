@@ -2276,13 +2276,23 @@ class Keyboard {
 	};
 
 	/**
+	 * Returns true when a key event belongs to an IME composition, such as the Enter that confirms it.
+	 * Reads only the event itself: the shared isComposition flag can stay stuck when compositionend is lost.
+	 * keyCode 229 also covers browsers that fire compositionend before the confirming keydown (Safari).
+	 * @param {any} e - The keyboard event, native or React synthetic.
+	 */
+	isComposingEvent (e: any): boolean {
+		return Boolean(e.isComposing || e.nativeEvent?.isComposing || (e.keyCode == 229));
+	};
+
+	/**
 	 * Handles a keyboard shortcut.
 	 * @param {string} s - The shortcut name.
 	 * @param {any} e - The event object.
 	 * @param {function} callBack - The callback to execute if shortcut matches.
 	 */
 	shortcut (s: string, e: any, callBack: (pressed: string) => void) {
-		if (!e || !e.key || this.isShortcutEditing) {
+		if (!e || !e.key || this.isShortcutEditing || this.isComposingEvent(e)) {
 			return;
 		};
 
