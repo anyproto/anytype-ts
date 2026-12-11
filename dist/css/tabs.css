@@ -34,9 +34,14 @@ body.tabsHidden {
 	#tabsWrapper, #tabs, #tabsBackground, #marker { -webkit-app-region: no-drag; }
 }
 
+/*
+	Since Electron 44 (Chromium 152) app-region is inherited, and every box sends its own region in DOM order,
+	the last one winning. Overlays placed after the tabs must opt out with "initial" (no region at all),
+	otherwise they inherit drag from body and swallow tab clicks. "none" no longer works: it computes to no-drag.
+*/
 body::after {
 	content: ''; position: fixed; left: 0; top: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0);
-	pointer-events: none; transition: background 0.3s cubic-bezier(0.22, 1, 0.36, 1); z-index: 100;
+	pointer-events: none; transition: background 0.3s cubic-bezier(0.22, 1, 0.36, 1); z-index: 100; -webkit-app-region: initial;
 }
 body.showDimmer::after { background: rgba(0, 0, 0, 0.25); }
 
@@ -160,7 +165,7 @@ body.platform-win32.showMenuBar {
 
 #tabsBackground {
 	height: 100%; background: var(--color-shape-tertiary); top: 0px; position: absolute;
-	border-radius: 18px; z-index: 0; pointer-events: none;
+	border-radius: 18px; z-index: 0; pointer-events: none; -webkit-app-region: initial;
 }
 
 #marker {
