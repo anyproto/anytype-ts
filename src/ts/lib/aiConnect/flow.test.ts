@@ -800,6 +800,20 @@ describe('manage', () => {
 // ---------------------- check ---------------------- //
 
 describe('check', () => {
+	test('keeps each key\'s last use from the key list; a key gone from it loses its time', async () => {
+		h.heart.add('hash-old').lastUsedAt = 1765400000;
+		h.heart.add('hash-unused');
+		h.existing();
+
+		await flow.check('test');
+		expect(h.store.lastUsedAt('hash-old')).toBe(1765400000);
+		expect(h.store.lastUsedAt('hash-unused')).toBe(0);
+
+		h.heart.rows.delete('hash-old');
+		await flow.check('test');
+		expect(h.store.lastUsedAt('hash-old')).toBe(0);
+	});
+
 	test('single-flight: one pass at a time, a call during a pass gets a pass after it', async () => {
 		const d = h.main.holdNext('aiConnectList');
 		const a = flow.check('a');

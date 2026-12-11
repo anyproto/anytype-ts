@@ -109,6 +109,8 @@ export interface GalleryRow {
 	alsoIn: string[];
 	/** The one verb (the not-installed card also offers manual setup) */
 	actions: { id: RowAction; disabled: boolean }[];
+	/** Heart's last use of the row's key (unix seconds); absent or 0: none recorded, or no live key */
+	lastUsedAt?: number;
 };
 
 export interface Gallery {
@@ -134,10 +136,12 @@ export interface GalleryInput {
 	query: string;
 	/** Display name of a card (brand names, or the translation of its name key) */
 	nameOf: (item: AiAppCatalogItem) => string;
+	/** Heart's last use of a key by its app hash (unix seconds), 0: none recorded */
+	lastUsedAt?: (appHash: string) => number;
 };
 
 /** What a connection's row shows: a removed record first, error states, a failed probe, an unconfirmed delivery, an outstanding step */
-export const connectionState = (c: AiConnection): RowState => {
+export const connectionState = (c: AiConnection, lastUsedAt = 0): RowState => {
 	// Disconnected (cleanup done) and a revoke still outstanding: Retry, whatever the last status said
 	if (c.removed) {
 		return 'revokeFailed';
@@ -178,7 +182,8 @@ export const connectionState = (c: AiConnection): RowState => {
 	if (c.status == 'pending') {
 		return 'pending';
 	};
-	return c.firstUsedAt ? 'connected' : 'added';
+	// "Connected" once heart has seen the key used (`lastUsedAt`); before that the entry is only "Added"
+	return (c.firstUsedAt || lastUsedAt) ? 'connected' : 'added';
 };
 
 /**
@@ -284,7 +289,9 @@ export const buildGallery = (input: GalleryInput): Gallery => {
 	const named = list.map(c => {
 		const item = byId(c.appId);
 		const name = (c.appId == 'other') ? (c.name || (item ? nameOf(item) : '')) : (item ? nameOf(item) : c.name);
-		const state = connectionState(c);
+		// A removed record's key is on its way out: its last use says nothing about the connection any more
+		const lastUsedAt = (!c.removed && c.appHash) ? (input.lastUsedAt?.(c.appHash) || 0) : 0;
+		const state = connectionState(c, lastUsedAt);
 		const alsoIn = siblingCards(c, catalog, detections).map(id => nameOf(byId(id)));
 
 		const described = describe(state, name, item, apiListening, c);
@@ -292,7 +299,7 @@ export const buildGallery = (input: GalleryInput): Gallery => {
 		if (described.status && revocationPending(c)) {
 			described.status = { ...described.status, suffix: 'aiAppsStatusRevokePending' };
 		};
-		return strip({ id: c.id, appId: c.appId, name, connection: c, state, alsoIn, ...described });
+		return strip({ id: c.id, appId: c.appId, name, connection: c, state, alsoIn, ...described, lastUsedAt });
 	});
 	const connected = [
 		...named.filter(it => it.appId != 'other'),

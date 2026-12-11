@@ -363,6 +363,7 @@ content = (
 					apiListening={listening}
 					moved={!!moved && (moved.id == connection.id)}
 					formatDate={formatDate}
+					lastUsedAt={S.AiConnect.lastUsedAt(connection.appHash)}
 					onSaveAccess={grant => ctrl.saveAccess(grant)}
 					onSaveTier={tier => ctrl.saveTier(tier)}
 					onReveal={() => ctrl.revealConnection()}

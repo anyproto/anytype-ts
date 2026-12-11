@@ -1,7 +1,7 @@
 import React, { forwardRef, useState, useEffect, useRef } from 'react';
 import { Title, Icon, Button, EmptyState, Label, Switch, Input } from 'Component';
 import * as I from 'Interface';
-import { apiKeySpaceTooltip, apiKeySupportsV1 } from 'Lib/apiKey';
+import { apiKeyLastUsed, apiKeySpaceTooltip, apiKeySupportsV1 } from 'Lib/apiKey';
 import { approvalSpaces } from 'Lib/linkApproval';
 import { connectionForKey } from 'Lib/aiConnect/entry';
 import * as aiConnectFlow from 'Lib/aiConnect/flow';
@@ -26,24 +26,6 @@ const PageMainSettingsApi = forwardRef<I.PageRef, I.PageSettingsComponent>((prop
 	// always 3 characters in every locale); the title keeps the account's own date format.
 	const shortDate = (t: number) => U.Date.dateWithFormat(I.DateFormat.MonthAbbrBeforeDay, t);
 	const fullDate = (t: number) => U.Date.dateWithFormat(dateFormat, t);
-
-	// 0 is "no recorded use", not "never used": heart only tracks use since GO-7636, so older keys
-	// may have been used before it. Such a key shows nothing rather than a claim that may be false.
-	const lastUsed = (t: number): string => {
-		if (!t) {
-			return '';
-		};
-
-		if (U.Date.isToday(t)) {
-			return translate('apiKeyLastUsedToday');
-		};
-
-		if (U.Date.date('d.m.Y', t) == U.Date.date('d.m.Y', U.Date.now() - J.Constant.day)) {
-			return translate('apiKeyLastUsedYesterday');
-		};
-
-		return U.String.sprintf(translate('apiKeyLastUsed'), shortDate(t));
-	};
 
 	const load = () => {
 		C.AccountLocalLinkListApps((message: any) => {
@@ -205,22 +187,19 @@ const PageMainSettingsApi = forwardRef<I.PageRef, I.PageSettingsComponent>((prop
 		const spaceNames = (grant?.spaceIds || []).map(id => spaces.find(space => space.id == id)?.name || id);
 		const spaceSummary = grant?.allSpaces ? translate('apiKeyAllSpaces') : (spaceNames.length == 1 ? spaceNames[0] : translate('apiKeySpaceCount').replace('%s', String(spaceNames.length)));
 		const expired = item.expireAt && (item.expireAt <= Date.now() / 1000);
-		const expireDate = item.expireAt ? shortDate(item.expireAt) : translate('apiKeyNeverExpires');
+		// Under the Expires header "Never" says it all; the title keeps the full "Never expires"
+		const expireDate = item.expireAt ? shortDate(item.expireAt) : translate('apiKeyExpiry0');
 		const expireTitle = item.expireAt ? fullDate(item.expireAt) : translate('apiKeyNeverExpires');
 		const access = grant ? translate(grant.perm == I.LocalApiPermission.ReadWrite ? 'linkApprovalReadWrite' : 'linkApprovalRead') : translate('apiKeyUnrestricted');
 		const aiConnection = connectionForKey(item.hash, aiConnections);
-		const lastUsedText = lastUsed(item.lastUsedAt);
-		const lastUsedTitle = item.lastUsedAt ? `${fullDate(item.lastUsedAt)}, ${U.Date.timeWithFormat(S.Common.timeFormat, item.lastUsedAt)}` : '';
+		const lastUsed = apiKeyLastUsed(item.lastUsedAt);
 
 		return (
 			<div className="row">
 				<div className="col colObject">
 					<div className="appDetails">
 						<div className="name" title={name}>{name}</div>
-						<div className="keyMeta">
-							{scope}
-							{lastUsedText ? <span title={lastUsedTitle}>{` · ${lastUsedText}`}</span> : null}
-						</div>
+						<div className="keyMeta">{scope}</div>
 						{aiConnection ? <ApiKeyAiAppsLink onClick={() => Action.openAiApps({ connection: aiConnection.id }, analytics.route.settingsApi)} /> : null}
 					</div>
 				</div>
@@ -235,6 +214,7 @@ const PageMainSettingsApi = forwardRef<I.PageRef, I.PageSettingsComponent>((prop
 				<div className="col colDate" title={item.createdAt ? fullDate(item.createdAt) : ''}>
 					{item.createdAt ? shortDate(item.createdAt) : ''}
 				</div>
+				<div className="col colLastUsed" title={lastUsed.full}>{lastUsed.short}</div>
 				<div className="col colExpire" title={expireTitle}>
 					{expired ? translate('apiKeyExpired') : expireDate}
 				</div>
@@ -312,16 +292,20 @@ const PageMainSettingsApi = forwardRef<I.PageRef, I.PageSettingsComponent>((prop
 			</div>
 
 			{list.length ? (
-				<div className="items">
-					<div className="row isHead">
-						<div className="col colSpace">{translate('commonName')}</div>
-						<div className="col colKey">{translate('popupSettingsApiKey')}</div>
-						<div className="col colDate">{translate('popupSettingsApiCreated')}</div>
-						<div className="col colExpire">{translate('apiKeyExpires')}</div>
-						<div className="col colAccess">{translate('linkApprovalPermission')}</div>
-						<div className="col colMore" />
+				// Below its minimum width the table scrolls on its own instead of squeezing its columns
+				<div className="itemsScroll">
+					<div className="items">
+						<div className="row isHead">
+							<div className="col colSpace">{translate('commonName')}</div>
+							<div className="col colKey">{translate('popupSettingsApiKey')}</div>
+							<div className="col colDate">{translate('popupSettingsApiCreated')}</div>
+							<div className="col colLastUsed">{translate('apiKeyLastUsedLabel')}</div>
+							<div className="col colExpire">{translate('apiKeyExpires')}</div>
+							<div className="col colAccess">{translate('linkApprovalPermission')}</div>
+							<div className="col colMore" />
+						</div>
+						{list.map(item => <Row key={item.hash} {...item} />)}
 					</div>
-					{list.map(item => <Row key={item.hash} {...item} />)}
 				</div>
 			) : (
 				<EmptyState

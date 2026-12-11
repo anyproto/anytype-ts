@@ -13,7 +13,7 @@ export const GRANT = { spaceIds: [], allSpaces: true, perm: 1 };
 export const READ_ONE = { spaceIds: [ 'space-1' ], allSpaces: false, perm: 0 };
 export const SENTINEL = 'SENTINEL';
 
-export interface Row { hash: string; apiKey: string; name: string; createdAt?: number; grant: any; expireAt: number; isActive?: boolean };
+export interface Row { hash: string; apiKey: string; name: string; createdAt?: number; grant: any; expireAt: number; isActive?: boolean; lastUsedAt?: number };
 
 export const deferred = <T = any>() => {
 	let resolve: (v?: T) => void;
