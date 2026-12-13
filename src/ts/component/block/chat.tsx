@@ -14,7 +14,6 @@ import { chatStatus } from 'Lib/chatStatus';
 import { activityGaps, activityPublisher, chatRowGrouping, ChatRow, ChatRowGrouping } from 'Lib/chatStatus/timeline';
 import { STATUS_TTL } from 'Lib/chatStatus/model';
 import { StatusGroup, StatusFooter, TypingIndicator, activePublishers } from './chat/status';
-import { collectChatDependencyIds } from 'Lib/util/chatDependencies';
 import { reachedEdge, shouldRefetchForward } from 'Lib/util/chatWindow';
 
 interface RefProps {
@@ -717,7 +716,12 @@ const BlockChat = forwardRef<RefProps, I.BlockComponent>((props, ref) => {
 		const replyingId = form?.getReplyingId();
 		const reply = replyingId ? S.Chat.getMessageById(getSubId(), replyingId) : null;
 
-		return collectChatDependencyIds(list, reply, form?.getAttachments() || [], form?.getMarks() || []);
+		return U.Chat.collectDependencyIds(
+			list,
+			reply,
+			form?.getAttachments() || [],
+			form?.getMarks() || [],
+		);
 	};
 
 	const getReplyIds = (list: any[]) => {
