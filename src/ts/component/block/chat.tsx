@@ -14,6 +14,7 @@ import { chatStatus } from 'Lib/chatStatus';
 import { activityGaps, activityPublisher, chatRowGrouping, ChatRow, ChatRowGrouping } from 'Lib/chatStatus/timeline';
 import { STATUS_TTL } from 'Lib/chatStatus/model';
 import { StatusGroup, StatusFooter, TypingIndicator, activePublishers } from './chat/status';
+import { collectChatDependencyIds } from 'Lib/util/chatDependencies';
 import { reachedEdge, shouldRefetchForward } from 'Lib/util/chatWindow';
 
 interface RefProps {
@@ -711,35 +712,12 @@ const BlockChat = forwardRef<RefProps, I.BlockComponent>((props, ref) => {
 		return S.Chat.getList(getSubId());
 	};
 
-	const getDepsIds = (list: any[]) => {
-		const subId = getSubId();
-		const markTypes = [ I.MarkType.Object, I.MarkType.Mention ];
+	const getDepsIds = (list: readonly I.ChatMessage[]): string[] => {
+		const form = formRef.current;
+		const replyingId = form?.getReplyingId();
+		const reply = replyingId ? S.Chat.getMessageById(getSubId(), replyingId) : null;
 
-		let attachments = [];
-		let marks = [];
-
-		if (formRef.current) {
-			attachments = attachments.concat(formRef.current.getAttachments().filter(it => !it.isTmp).map(it => it.id));
-			marks = marks.concat(formRef.current.getMarks());
-
-			const replyingId = formRef.current.getReplyingId();
-
-			if (replyingId) {
-				const message = S.Chat.getMessageById(subId, replyingId);
-				if (message) {
-					list.push(message);
-				};
-			};
-		};
-
-		list.forEach(it => {
-			attachments = attachments.concat((it.attachments || []).map(it => it.target));
-			marks = marks.concat(it.content.marks || []);
-		});
-
-		marks = marks.filter(it => markTypes.includes(it.type) && it.param).map(it => it.param);
-
-		return attachments.concat(marks).filter(it => it);
+		return collectChatDependencyIds(list, reply, form?.getAttachments() || [], form?.getMarks() || []);
 	};
 
 	const getReplyIds = (list: any[]) => {
