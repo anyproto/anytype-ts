@@ -108,7 +108,12 @@ fi
 
 if [[ "$OS" =~ ^windows-.*$ ]]; then
     echo -n "Uncompressing... "
-    unzip $FILE || exit 1
+    # Runner images no longer always ship unzip; Windows' own tar (bsdtar) reads zip too.
+    if command -v unzip >/dev/null 2>&1; then
+        unzip $FILE || exit 1
+    else
+        /c/Windows/System32/tar.exe -xf $FILE || exit 1
+    fi
     echo "Done"
 
     echo "Moving... "
