@@ -713,8 +713,11 @@ const BlockChat = forwardRef<RefProps, I.BlockComponent>((props, ref) => {
 
 	const getDepsIds = (list: readonly I.ChatMessage[]): string[] => {
 		const form = formRef.current;
+		const subId = getSubId();
 		const replyingId = form?.getReplyingId();
-		const reply = replyingId ? S.Chat.getMessageById(getSubId(), replyingId) : null;
+
+		// The reply target can leave the window (e.g. jump to bottom); the composer keeps it in replyMap.
+		const reply = replyingId ? (S.Chat.getMessageById(subId, replyingId) || S.Chat.getReply(subId, replyingId)) : null;
 
 		return U.Chat.collectDependencyIds(
 			list,

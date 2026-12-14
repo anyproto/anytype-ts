@@ -1208,6 +1208,11 @@ const ChatForm = forwardRef<RefProps, Props>((props, ref) => {
 		checkTextMenu();
 	};
 
+	// The reply target can leave the loaded window (e.g. jump to bottom), so onReply also keeps it in replyMap.
+	const getReplyMessage = (): I.ChatMessage => {
+		return replyingId ? (S.Chat.getMessageById(subId, replyingId) || S.Chat.getReply(subId, replyingId)) : null;
+	};
+
 	const onReply = (message: I.ChatMessage) => {
 		if (readonly) {
 			return;
@@ -1218,6 +1223,7 @@ const ChatForm = forwardRef<RefProps, Props>((props, ref) => {
 
 		range.current = { from: length, to: length };
 
+		S.Chat.setReply(subId, message);
 		setRange(range.current);
 		setReplyingId(message.id);
 
@@ -1719,7 +1725,7 @@ const ChatForm = forwardRef<RefProps, Props>((props, ref) => {
 			return;
 		};
 
-		const message = S.Chat.getMessageById(subId, replyingId);
+		const message = getReplyMessage();
 		if (!message) {
 			return;
 		};
@@ -1844,7 +1850,7 @@ const ChatForm = forwardRef<RefProps, Props>((props, ref) => {
 		onClear = () => onEditClear();
 	} else
 	if (replyingId) {
-		const message = S.Chat.getMessageById(subId, replyingId);
+		const message = getReplyMessage();
 
 		if (message) {
 			const reply = getReplyContent(message);
