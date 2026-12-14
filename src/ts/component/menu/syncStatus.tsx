@@ -2,12 +2,21 @@ import React, { forwardRef, useRef, useEffect, useState, useImperativeHandle } f
 import { AutoSizer, CellMeasurer, InfiniteLoader, List, CellMeasurerCache } from 'react-virtualized';
 import { Title, Icon, IconObject, ObjectName, EmptySearch, UpsellBanner, Label } from 'Component';
 import * as I from 'Interface';
+import Storage from 'Lib/storage';
+import { deviceCount, deviceListNeedsAttention } from 'Lib/util/device';
+import MenuSyncStatusDevices from './syncStatus/devices';
+import MenuSyncStatusNetwork from './syncStatus/network';
 
 const HEIGHT = 28;
 const WARNING_HEIGHT = 52; // .dataLocationWarning: 44px padding box + 8px top margin
 const BANNER_SPACING = 18; // .upsellBanner: 14px top margin + 4px content gap, on top of its measured height
 const LIMIT = 12;
 const SUB_ID = 'syncStatusObjectsList';
+const TAB_KEY = 'syncStatusTab';
+const PANEL_HEIGHT = 52; // .content: 16px top padding + 28px .syncPanel + 8px bottom
+const SECTION_GAP = 4; // .content row gap
+const TAB_P2P = 'p2p';
+const TAB_NETWORK = 'network';
 
 const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
@@ -22,6 +31,45 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 	const clickHandler = useRef(null);
 	const emptyText = U.Data.isLocalNetwork() ? translate('menuSyncStatusEmptyLocal') : translate('menuSyncStatusEmpty');
 	const canModerate = U.Space.canMyParticipantModerate();
+	const deviceList = H.useDeviceList();
+	const [ tab, setTab ] = useState('');
+	const isTabDecided = useRef(false);
+	const panelRef = useRef<HTMLDivElement>(null);
+	const isPanelShownRef = useRef(false);
+	const hasDevices = !!deviceList && (deviceList.syncMode != I.DeviceSyncMode.Unknown) && (deviceList.statuses.length > 0);
+	const isDevicesOpen = hasDevices && (tab == TAB_P2P);
+
+	// The pills are tabs of one panel, one open at a time. The starting tab is decided once per showing,
+	// from the first device list response: the one that needs attention, or else the stored choice.
+	// The stored choice is not changed.
+	useEffect(() => {
+		if (!deviceList || isTabDecided.current) {
+			return;
+		};
+
+		const { status } = S.Auth.getSyncStatus(S.Common.space);
+		const hasP2P = (deviceList.syncMode != I.DeviceSyncMode.Unknown) && (deviceList.statuses.length > 0);
+		const stored = String(Storage.get(TAB_KEY)?.tab || '');
+
+		let start = '';
+		if ([ I.SyncStatusSpace.Error, I.SyncStatusSpace.Upgrade ].includes(status)) {
+			start = TAB_NETWORK;
+		} else
+		if (hasP2P && deviceListNeedsAttention(deviceList)) {
+			start = TAB_P2P;
+		} else
+		if ((stored == TAB_NETWORK) || ((stored == TAB_P2P) && hasP2P)) {
+			start = stored;
+		};
+
+		isTabDecided.current = true;
+		setTab(start);
+	}, [ deviceList ]);
+
+	// A tab closing unmounts its panel, so the menu is sized again here too.
+	useEffect(() => {
+		position();
+	}, [ tab ]);
 
 	useEffect(() => {
 		load();
@@ -101,7 +149,23 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		});
 	};
 
+	const onTabToggle = (id: string) => {
+		const next = (tab == id) ? '' : id;
+
+		setTab(next);
+		Storage.set(TAB_KEY, { tab: next });
+	};
+
 	const onPanelIconClick = (e, item) => {
+		if (item.tab) {
+			e.preventDefault();
+			e.stopPropagation();
+
+			onCloseInfo();
+			onTabToggle(item.tab);
+			return;
+		};
+
 		const menuParam = {
 			classNameWrap,
 			element: `#${getId()} #icon-${item.id}`,
@@ -195,17 +259,20 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 		let iconColor = 'darkGrey';
 		let message = '';
-		let label = '';
+		let count = Number(devicesCounter) || 0;
 
 		if (devicesCounter) {
 			message = U.String.sprintf(translate('menuSyncStatusP2PDevicesConnected'), devicesCounter, U.Common.plural(devicesCounter, translate('pluralDevice')));
-
-			if (devicesCounter > 1) {
-				label = devicesCounter;
-			};
 		} else {
 			message = translate('menuSyncStatusP2PNoDevicesConnected');
 		};
+
+		// With the device list, the pill folds it: the count is all devices, shown while folded.
+		if (hasDevices) {
+			count = isDevicesOpen ? 0 : deviceCount(deviceList.statuses);
+		};
+
+		const label = (count > 1) ? `${translate('menuSyncStatusLabelP2P')} · ${count}` : translate('menuSyncStatusLabelP2P');
 
 		switch (p2p) {
 			case I.P2PStatus.Connected: {
@@ -222,11 +289,13 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		return {
 			id: 'p2p',
 			label,
-			iconName: 'sync/p2p',
+			iconName: 'sync/devices',
 			iconColor,
 			title: translate('menuSyncStatusInfoP2pTitle'),
 			message,
-			buttons: []
+			buttons: [],
+			tab: hasDevices ? TAB_P2P : '',
+			isOpen: isDevicesOpen,
 		};
 	};
 
@@ -340,7 +409,7 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			};
 		};
 
-		return { id, label, iconName, iconColor, title, message, buttons };
+		return { id, label, iconName, iconColor, title, message, buttons, tab: TAB_NETWORK, isOpen: (tab == TAB_NETWORK) };
 	};
 
 	const vaultCheck = U.Common.checkVaultPath(S.Common.dataPath);
@@ -350,7 +419,18 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		const content = U.Dom.select('.content', getContainer());
 		const banner = U.Dom.select('.upsellBanner', content);
 		const bannerHeight = banner?.offsetHeight ? banner.offsetHeight + BANNER_SPACING : 0;
-		const height = (items.length ? items.length * HEIGHT + 64 : 160) + (vaultCheck.unsafe ? WARNING_HEIGHT : 0) + bannerHeight;
+		const panelHeight = panelRef.current?.offsetHeight ? panelRef.current.offsetHeight + SECTION_GAP : 0;
+
+		// With a tab open and no objects, the panel fills the menu instead of the empty state.
+		let listHeight = 160;
+		if (items.length) {
+			listHeight = items.length * HEIGHT + 64;
+		} else
+		if (isPanelShownRef.current) {
+			listHeight = PANEL_HEIGHT;
+		};
+
+		const height = listHeight + panelHeight + (vaultCheck.unsafe ? WARNING_HEIGHT : 0) + bannerHeight;
 
 		U.Dom.css(content, { height: `${height}px` });
 	};
@@ -384,9 +464,37 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 	const items = getItems();
 	const icons = getIcons();
+	const syncStatus = S.Auth.getSyncStatus(S.Common.space);
+	const isRestricted = syncStatus.p2p == I.P2PStatus.NotPossible;
+	const iconNetwork = icons.find(it => it.tab == TAB_NETWORK);
+	const isNetworkOpen = !!iconNetwork && (tab == TAB_NETWORK);
+	const isPanelShown = isDevicesOpen || isNetworkOpen;
+	const showPanel = isPanelShown || (hasDevices && isRestricted);
+
+	isPanelShownRef.current = isPanelShown;
+
+	// When this device last found its spaces equal with a node: heart keeps it on this device's row.
+	const lastSyncedAt = Number(deviceList?.statuses.find(it => it.isCurrent)?.lastCloudSyncAt) || 0;
+
+	// Open, the panel is what the pill opens into, like a tab. The network pill is the last one,
+	// so its tab sits on the panel's right edge.
+	const cnPanel = [ 'syncTabPanel' ];
+	if (isPanelShown) {
+		cnPanel.push('isOpen');
+	};
+	if (isNetworkOpen) {
+		cnPanel.push('isLast');
+	};
+
+	// With a tab open, the other pills drop their background.
+	const cnIcons = [ 'icons' ];
+	if (isPanelShown) {
+		cnIcons.push('withOpenTab');
+	};
 
 	const PanelIcon = (item) => {
-		const { id, iconName, iconColor, label } = item;
+		const { id, iconName, iconColor, label, isOpen } = item;
+		const withArrow = !!item.tab;
 		const cn = [ 'iconWrapper' ];
 		const cni = [ 'inner' ];
 
@@ -394,8 +502,16 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			cn.push(`c-${iconColor}`);
 		};
 
-		if (label) {
+		if (label || withArrow) {
 			cni.push('withLabel');
+		};
+
+		if (withArrow) {
+			cn.push('withArrow');
+		};
+
+		if (isOpen) {
+			cn.push('isOpen');
 		};
 
 		return (
@@ -408,6 +524,7 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 				<div className={cni.join(' ')}>
 					<Icon name={iconName} color={iconColor} />
 					{label ? <Label text={label} /> : ''}
+					{withArrow ? <Icon name="arrow/chevronDown" className="arrow" color={iconColor} /> : ''}
 				</div>
 			</div>
 		);
@@ -477,10 +594,35 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			<div className="syncPanel">
 				<Title text={translate('menuSyncStatusTitle')} />
 
-				<div className="icons">
+				<div className={cnIcons.join(' ')}>
 					{icons.map((icon, idx) => <PanelIcon key={idx} {...icon} />)}
 				</div>
 			</div>
+
+			{showPanel ? (
+				<div ref={panelRef} className={cnPanel.join(' ')}>
+					{isNetworkOpen ? (
+						<MenuSyncStatusNetwork
+							message={iconNetwork.message}
+							buttons={iconNetwork.buttons}
+							lastSyncedAt={lastSyncedAt}
+							onResize={() => position()}
+						/>
+					) : (
+						<MenuSyncStatusDevices
+							list={deviceList}
+							localPeerIds={S.Auth.getLocalPeerIds()}
+							isOpen={isDevicesOpen}
+							isRestricted={isRestricted}
+							menuId={getId()}
+							classNameWrap={classNameWrap}
+							onResize={() => position()}
+							onEditStart={() => unbind()}
+							onEditEnd={() => rebind()}
+						/>
+					)}
+				</div>
+			) : ''}
 
 			{vaultCheck.unsafe ? (
 				<div className="dataLocationWarning" onClick={() => Action.vaultLocationWarning(vaultCheck, { route: analytics.route.syncStatus })}>
@@ -491,7 +633,7 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 
 			<UpsellBanner components={[ 'storage' ]} className="fromSyncMenu" route={analytics.route.syncStatus} />
 
-			{!isLoading && !items.length ? (
+			{!isLoading && !items.length && !isPanelShown ? (
 				<EmptySearch text={emptyText} />
 			) : ''}
 

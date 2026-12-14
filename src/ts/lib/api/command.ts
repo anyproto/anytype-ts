@@ -1971,6 +1971,14 @@ export const DeviceList = (callBack?: (message: any) => void) => {
 	dispatcher.request('DeviceList', {}, callBack);
 };
 
+export const DeviceSetName = (deviceId: string, name: string, callBack?: (message: any) => void) => {
+	dispatcher.request('DeviceSetName', { deviceId, name }, callBack);
+};
+
+export const DeviceSetHidden = (deviceId: string, hidden: boolean, callBack?: (message: any) => void) => {
+	dispatcher.request('DeviceSetHidden', { deviceId, hidden }, callBack);
+};
+
 // ---------------------- CHAT ---------------------- //
 
 export const ChatAddMessage = (objectId: string, message: any, callBack?: (message: any) => void) => {

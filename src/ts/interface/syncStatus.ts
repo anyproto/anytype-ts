@@ -36,6 +36,7 @@ export interface SyncStatus {
 	syncingCounter: number;
 	devicesCounter: number;
 	notSyncedCounter: number;
+	localPeerIds?: string[];
 };
 
 export enum P2PStatus {

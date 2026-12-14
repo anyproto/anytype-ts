@@ -1,3 +1,4 @@
+import * as I from 'Interface';
 
 /**
  * Response handlers for gRPC command responses.
@@ -742,9 +743,10 @@ export const SpaceSetOrder = (response: any) => {
 	};
 };
 
-export const DeviceList = (response: any) => {
+export const DeviceList = (response: any): I.DeviceList => {
 	return {
-		devices: (response.devices || []).map((it: any) => Mapper.From.DeviceInfo(it)),
+		statuses: (response.statuses || []).map((it: any) => Mapper.From.DeviceStatus(it)),
+		syncMode: Number(response.syncMode) || I.DeviceSyncMode.Unknown,
 	};
 };
 
