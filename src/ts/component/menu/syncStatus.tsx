@@ -13,6 +13,7 @@ const BANNER_SPACING = 18; // .upsellBanner: 14px top margin + 4px content gap, 
 const LIMIT = 12;
 const SUB_ID = 'syncStatusObjectsList';
 const TAB_KEY = 'syncStatusTab';
+const HEADER_HEIGHT = 28; // .syncPanel on one line
 const PANEL_HEIGHT = 52; // .content: 16px top padding + 28px .syncPanel + 8px bottom
 const SECTION_GAP = 4; // .content row gap
 const TAB_P2P = 'p2p';
@@ -420,6 +421,10 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 		const banner = U.Dom.select('.upsellBanner', content);
 		const bannerHeight = banner?.offsetHeight ? banner.offsetHeight + BANNER_SPACING : 0;
 		const panelHeight = panelRef.current?.offsetHeight ? panelRef.current.offsetHeight + SECTION_GAP : 0;
+		const header = U.Dom.select('.syncPanel', content);
+
+		// The heights below count the header as one line; in long translations it wraps onto two.
+		const headerExtra = header?.offsetHeight ? Math.max(0, header.offsetHeight - HEADER_HEIGHT) : 0;
 
 		// With a tab open and no objects, the panel fills the menu instead of the empty state.
 		let listHeight = 160;
@@ -430,7 +435,7 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			listHeight = PANEL_HEIGHT;
 		};
 
-		const height = listHeight + panelHeight + (vaultCheck.unsafe ? WARNING_HEIGHT : 0) + bannerHeight;
+		const height = listHeight + headerExtra + panelHeight + (vaultCheck.unsafe ? WARNING_HEIGHT : 0) + bannerHeight;
 
 		U.Dom.css(content, { height: `${height}px` });
 	};
