@@ -6,14 +6,15 @@
 		.content { 
 			padding: 16px 0px 0px 0px; height: 100%; max-height: unset; display: flex; flex-direction: column; gap: 4px 0px;
 		}
-		.syncPanel { height: 28px; padding: 0px 16px; display: flex; justify-content: space-between; align-items: center; }
+		/* Long translations do not fit on one line: the pills then move under the title, still on the right, above the tab panel */
+		.syncPanel { min-height: 28px; padding: 0px 16px; display: flex; flex-wrap: wrap; gap: 8px 8px; justify-content: space-between; align-items: center; flex-shrink: 0; }
 
 		.dataLocationWarning { @include dataLocationWarning; margin: 8px 16px 0px 16px; flex-shrink: 0; }
 
 		.title { @include text-paragraph; font-weight: 600; padding: 0; color: var(--color-text-primary); }
 		.ReactVirtualized__List { padding: 8px 0px; }
 
-		.icons { display: flex; flex-direction: row; align-items: center; gap: 0px 8px; }
+		.icons { display: flex; flex-direction: row; align-items: center; gap: 0px 8px; flex-shrink: 0; margin-left: auto; }
 		.icons {
 			.iconWrapper { display: flex; position: relative; align-items: center; justify-content: center; min-width: 28px; height: 28px; }
 
@@ -21,7 +22,7 @@
 				.iconBg { width: 100%; min-width: 28px; height: 100%; position: absolute; z-index: 0; border-radius: 18px; background: var(--color-shape-tertiary); }
 				.inner { display: flex; gap: 0px 4px; width: 100%; height: 100%; align-items: center; justify-content: center; z-index: 1; }
 				.inner.withLabel { padding: 0px 6px; }
-				.label { @include text-small; color: var(--color-text-secondary); font-weight: 500; padding-right: 2px; }
+				.label { @include text-small; color: var(--color-text-secondary); font-weight: 500; padding-right: 2px; white-space: nowrap; }
 			}
 
 			.iconWrapper.c-accent100 {
@@ -39,6 +40,116 @@
 
 			.iconWrapper:hover {
 				.iconBg { opacity: 0.7; }
+			}
+
+			/* The chevron has more empty space in its box than the icon, so the left side gets 2px more to look even */
+			.iconWrapper.withArrow {
+				.inner.withLabel { padding-left: 8px; }
+				.icon.arrow { margin: 0px; transition: transform $transitionCommon; }
+			}
+			/* Open, the pill is a tab: its background runs down through the 4px gap into the panel, with concave corners at the join */
+			.iconWrapper.withArrow.isOpen {
+				.iconBg { top: 0px; bottom: -4px; height: auto; border-radius: 14px 14px 0px 0px; background: var(--color-shape-tertiary); opacity: 1; }
+				.iconBg::before, .iconBg::after { content: ""; position: absolute; bottom: 0px; width: 8px; height: 8px; }
+				.iconBg::before { left: -8px; background: radial-gradient(circle at 0% 0%, transparent 7.5px, var(--color-shape-tertiary) 8px); }
+				.iconBg::after { right: -8px; background: radial-gradient(circle at 100% 0%, transparent 7.5px, var(--color-shape-tertiary) 8px); }
+				.icon.arrow { transform: rotateZ(180deg); }
+			}
+			/* The last pill sits on the panel's right edge: its side runs straight down, no corner on that side */
+			.iconWrapper.withArrow.isOpen:last-child {
+				.iconBg::after { display: none; }
+			}
+		}
+		.icons.withOpenTab {
+			.iconWrapper:not(.isOpen) {
+				.iconBg { background: none; }
+			}
+		}
+
+		/* The panel lines up with the header: its edges under the title and the last pill */
+		.syncTabPanel { flex-shrink: 0; }
+		.syncTabPanel.isOpen { margin: 0px 16px; padding: 4px 0px; border-radius: 12px; background: var(--color-shape-tertiary); }
+		.syncTabPanel.isOpen.isLast { border-top-right-radius: 0px; }
+		.syncTabPanel.isOpen {
+			.restricted { padding: 0px 8px; }
+			.item { padding: 4px 8px; background: none; }
+			.item::before { left: 4px; width: calc(100% - 8px); }
+		}
+
+		.syncNetwork { display: flex; flex-direction: column; }
+		.syncNetwork {
+			.networkRow { display: flex; align-items: center; justify-content: space-between; gap: 0px 8px; padding: 4px 8px; }
+			.networkRow {
+				.label { flex-shrink: 0; color: var(--color-text-secondary); }
+				.value { @include text-overflow-nw; color: var(--color-text-primary); text-align: right; }
+				.value.isAccent { color: var(--color-system-accent-100); }
+				.value.isError { color: var(--color-red); }
+			}
+			.note { @include text-small; display: flex; align-items: center; gap: 0px 4px; color: var(--color-text-secondary); padding: 0px 8px 4px 8px; }
+			.note {
+				.icon.lock { margin: 0px; color: inherit; }
+			}
+		}
+
+		.syncDevices { display: flex; flex-direction: column; }
+		.syncDevices {
+			.restricted { @include text-small; color: var(--color-text-secondary); padding: 0px 16px; }
+
+			.item.device { display: flex; flex-direction: column; }
+			.item.device {
+				.sides { display: flex; align-items: center; gap: 0px 6px; }
+				.side.left { display: flex; align-items: center; gap: 0px 6px; flex-grow: 1; overflow: hidden; }
+				.side.left {
+					.icon.kind { margin: 0px; flex-shrink: 0; color: var(--color-text-secondary); }
+					.info { display: flex; align-items: baseline; gap: 0px 6px; overflow: hidden; }
+					.info {
+						.name { @include text-overflow-nw; color: var(--color-text-primary); }
+						.suffix { flex-shrink: 0; color: var(--color-text-secondary); }
+					}
+					.input { flex-grow: 1; height: 20px; line-height: 20px; padding: 0px; }
+				}
+
+				.side.right { flex-shrink: 0; display: flex; align-items: center; }
+				.side.right {
+					.status { display: flex; align-items: center; gap: 0px 4px; color: var(--color-text-secondary); }
+					.status.isAccent { color: var(--color-system-accent-100); }
+					.status {
+						.icon.lan { margin: 0px; color: inherit; }
+					}
+					.icon.more { display: none; position: static; width: 20px !important; height: 20px !important; margin: 0px; }
+					.icon.more:hover { background-color: unset !important; }
+				}
+
+				.warning { @include text-small; color: var(--color-orange); padding-left: 26px; }
+			}
+
+			.item.device:hover, .item.device.hover {
+				.side.right {
+					.status { display: none; }
+					.icon.more { display: flex; }
+				}
+			}
+			.item.device.isEditing:hover::before { background: none !important; }
+
+			.item.device.isHidden {
+				.side.left {
+					.icon.kind { color: var(--color-text-tertiary); }
+					.info {
+						.name, .suffix { color: var(--color-text-tertiary); }
+					}
+				}
+				.side.right {
+					.status, .status.isAccent { color: var(--color-text-tertiary); }
+				}
+			}
+
+			.item.toggle { display: flex; align-items: center; }
+			.item.toggle {
+				.label { color: var(--color-text-secondary); }
+				.icon.arrow { color: var(--color-text-secondary); transition: transform $transitionCommon; }
+			}
+			.item.toggle.isOpen {
+				.icon.arrow { transform: rotateZ(90deg); }
 			}
 		}
 

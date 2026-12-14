@@ -1570,6 +1570,11 @@ class Dispatcher {
 					break;
 				};
 
+				case 'DeviceListChanged': {
+					U.Dom.eventDispatch(window, 'deviceListChanged');
+					break;
+				};
+
 				case 'MembershipV2Update': {
 					membership.onStatusEvent(mapped.data, mapped.fetchState);
 					break;
@@ -1955,7 +1960,7 @@ class Dispatcher {
 		const { config } = S.Common;
 		const { event, sync, file, subscribe } = config.flagsMw;
 		const fileEvents = [ 'FileLocalUsage', 'FileSpaceUsage' ];
-		const syncEvents = [ 'SpaceSyncStatusUpdate', 'P2pStatusUpdate', 'ThreadStatus', 'AccountRecoveryUpdate' ];
+		const syncEvents = [ 'SpaceSyncStatusUpdate', 'P2pStatusUpdate', 'DeviceListChanged', 'ThreadStatus', 'AccountRecoveryUpdate' ];
 		const subscribeEvents = [ 'SubscriptionAdd', 'SubscriptionRemove', 'SubscriptionCounters', 'SubscriptionPosition' ];
 
 		let check = false;

@@ -824,13 +824,25 @@ export const Mapper = {
 			};
 		},
 
-		DeviceInfo: (obj: any): any => {
+		DeviceStatus: (obj: any): I.DeviceStatus => {
 			return {
-				id: obj.id,
-				name: obj.name,
-				addDate: obj.addDate,
-				isConnected: obj.isConnected,
-				archived: obj.archived,
+				id: String(obj.id || ''),
+				nickname: String(obj.nickname || ''),
+				model: String(obj.model || ''),
+				chip: String(obj.chip || ''),
+				kind: Number(obj.kind) || I.DeviceKind.Unknown,
+				hostname: String(obj.hostname || ''),
+				platform: String(obj.platform || ''),
+				osVersion: String(obj.osVersion || ''),
+				appVersion: String(obj.appVersion || ''),
+				isCurrent: Boolean(obj.isCurrent),
+				online: Boolean(obj.online),
+				active: Boolean(obj.active),
+				hidden: Boolean(obj.hidden),
+				lastCloudSyncAt: Number(obj.lastCloudSyncAt) || 0,
+				lastSyncedAt: Number(obj.lastSyncedAt) || 0,
+				syncing: Boolean(obj.syncing),
+				pendingSince: Number(obj.pendingSince) || 0,
 			};
 		},
 
@@ -2020,7 +2032,12 @@ export const Mapper = {
 				id: obj.spaceId,
 				p2p: obj.status,
 				devicesCounter: obj.devicesCounter,
+				localPeerIds: obj.localDiscoveryPeerIds || [],
 			};
+		},
+
+		DeviceListChanged: () => {
+			return {};
 		},
 
 		ImportFinish: (obj: any) => {

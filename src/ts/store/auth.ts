@@ -184,6 +184,7 @@ class AuthStore {
 				syncingCounter: observable,
 				devicesCounter: observable,
 				notSyncedCounter: observable,
+				localPeerIds: observable.ref,
 			});
 		} else {
 			set(obj, v);
@@ -279,6 +280,7 @@ class AuthStore {
 			syncingCounter: 0,
 			devicesCounter: 0,
 			notSyncedCounter: 0,
+			localPeerIds: [],
 		};
 	};
 
@@ -289,6 +291,20 @@ class AuthStore {
 	 */
 	getSyncStatus (spaceId?: string): I.SyncStatus {
 		return this.syncStatusMap.get(spaceId || S.Common.space) || this.getDefaultSyncStatus();
+	};
+
+	/**
+	 * Gets the peer ids found on the local network, across all spaces.
+	 * @returns {Set<string>} The LAN peer ids.
+	 */
+	getLocalPeerIds (): Set<string> {
+		const ret = new Set<string>();
+
+		for (const status of this.syncStatusMap.values()) {
+			(status.localPeerIds || []).forEach(id => ret.add(id));
+		};
+
+		return ret;
 	};
 
 	/**
