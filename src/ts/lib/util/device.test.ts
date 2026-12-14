@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as I from 'Interface';
 import {
-	groupDevices, deviceCount, deviceListNeedsAttention, deviceBaseName, deviceIdSuffix, deviceDuplicateNames,
+	groupDevices, deviceOnlineCount, deviceListNeedsAttention, deviceBaseName, deviceIdSuffix, deviceDuplicateNames,
 	deviceRowStatus, deviceWarningSince, deviceIsLan, deviceKindIcon, DeviceStatusKey,
 } from './device';
 
@@ -40,9 +40,18 @@ describe('groupDevices', () => {
 		expect(groups.hidden.map(it => it.id)).toEqual([ 'd', 'e' ]);
 	});
 
-	it('counts the main group, this device included', () => {
-		expect(deviceCount([ device({ isCurrent: true }), device({}), device({ active: false }), device({ hidden: true }) ])).toBe(2);
-		expect(deviceCount([])).toBe(0);
+	it('counts the other online devices of the main group, never this device', () => {
+		const list = [
+			device({ isCurrent: true, online: true }),
+			device({ online: true }),
+			device({}),
+			device({ active: false, online: true }),
+			device({ hidden: true, online: true }),
+		];
+
+		expect(deviceOnlineCount(list)).toBe(1);
+		expect(deviceOnlineCount([ device({ isCurrent: true, online: true }) ])).toBe(0);
+		expect(deviceOnlineCount([])).toBe(0);
 	});
 });
 

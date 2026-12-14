@@ -3,7 +3,7 @@ import { AutoSizer, CellMeasurer, InfiniteLoader, List, CellMeasurerCache } from
 import { Title, Icon, IconObject, ObjectName, EmptySearch, UpsellBanner, Label } from 'Component';
 import * as I from 'Interface';
 import Storage from 'Lib/storage';
-import { deviceCount, deviceListNeedsAttention } from 'Lib/util/device';
+import { deviceOnlineCount, deviceListNeedsAttention } from 'Lib/util/device';
 import MenuSyncStatusDevices from './syncStatus/devices';
 import MenuSyncStatusNetwork from './syncStatus/network';
 
@@ -268,12 +268,12 @@ const MenuSyncStatus = forwardRef<I.MenuRef, I.Menu>((props, ref) => {
 			message = translate('menuSyncStatusP2PNoDevicesConnected');
 		};
 
-		// With the device list, the pill folds it: the count is all devices, shown while folded.
+		// With the device list, the pill folds it: the count is the other devices online now, shown while folded.
 		if (hasDevices) {
-			count = isDevicesOpen ? 0 : deviceCount(deviceList.statuses);
+			count = isDevicesOpen ? 0 : deviceOnlineCount(deviceList.statuses);
 		};
 
-		const label = (count > 1) ? `${translate('menuSyncStatusLabelP2P')} · ${count}` : translate('menuSyncStatusLabelP2P');
+		const label = (count > 0) ? `${translate('menuSyncStatusLabelP2P')} · ${count}` : translate('menuSyncStatusLabelP2P');
 
 		switch (p2p) {
 			case I.P2PStatus.Connected: {

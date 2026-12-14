@@ -57,10 +57,11 @@ export const groupDevices = (statuses: I.DeviceStatus[]): DeviceGroups => {
 };
 
 /**
- * The count shown on the folded P2P pill: all devices of the main group, this device included.
+ * The count shown on the folded P2P pill: the other devices of the main group with a live LAN or relay
+ * connection right now. This device is never counted.
  */
-export const deviceCount = (statuses: I.DeviceStatus[]): number => {
-	return groupDevices(statuses).visible.length;
+export const deviceOnlineCount = (statuses: I.DeviceStatus[]): number => {
+	return groupDevices(statuses).visible.filter(it => !it.isCurrent && it.online).length;
 };
 
 /**
