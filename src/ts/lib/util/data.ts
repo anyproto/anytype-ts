@@ -1302,7 +1302,7 @@ class UtilData {
 			community: I.Usecase.GetStartedCommunity,
 			private: I.Usecase.GetStartedPrivate,
 		};
-		const usecase = usecases[category] || I.Usecase.GetStarted;
+		const usecase = usecases[category] || I.Usecase.GetStartedPrivate;
 
 		C.ObjectImportUseCase(spaceId, usecase, (message: any) => {
 			if (message.startingId) {
