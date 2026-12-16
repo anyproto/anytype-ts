@@ -1280,19 +1280,37 @@ class UtilData {
 
 						Renderer.send('keytarSet', message.account.id, phrase);
 						Renderer.send('closeOtherWindows');
-						C.ObjectImportUseCase(S.Common.space, I.Usecase.GetStarted, (message: any) => {
-							if (message.startingId) {
-								S.Auth.startingId.set(S.Common.space, message.startingId);
-							};
-
-							callBack?.();
-						});
-
 						analytics.event('CreateAccount', { middleTime: message.middleTime });
-						analytics.event('CreateSpace', { middleTime: message.middleTime, usecase: I.Usecase.GetStarted, spaceType: I.SpaceType.Data });
+
+						callBack?.();
 					});
 				});
 			});
+		});
+	};
+
+	/**
+	 * Imports the get started use case matching the onboarding channel category.
+	 * @param {string} [category] - Onboarding channel id: team, friends, community or private.
+	 * @param {() => void} [callBack] - Called when the import is finished.
+	 */
+	accountImport(category?: string, callBack?: () => void) {
+		const spaceId = S.Common.space;
+		const usecases = {
+			team: I.Usecase.GetStartedTeam,
+			friends: I.Usecase.GetStartedFriends,
+			community: I.Usecase.GetStartedCommunity,
+			private: I.Usecase.GetStartedPrivate,
+		};
+		const usecase = usecases[category] || I.Usecase.GetStartedPrivate;
+
+		C.ObjectImportUseCase(spaceId, usecase, (message: any) => {
+			if (message.startingId) {
+				S.Auth.startingId.set(spaceId, message.startingId);
+			};
+
+			analytics.event('CreateSpace', { middleTime: message.middleTime, usecase, spaceType: I.SpaceType.Data });
+			callBack?.();
 		});
 	};
 

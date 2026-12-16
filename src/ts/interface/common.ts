@@ -226,9 +226,12 @@ export enum EdgeType {
 
 export enum Usecase {
 	None		 = 0,
-	GetStarted	 = 1,
 	DataSpace	 = 2,
 	ChatSpace	 = 5,
+	GetStartedTeam		 = 7,
+	GetStartedFriends	 = 8,
+	GetStartedCommunity	 = 9,
+	GetStartedPrivate	 = 10,
 };
 
 export enum HomePredefinedId {
