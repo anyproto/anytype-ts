@@ -20,6 +20,9 @@ const CHANNELS = [
 	{ id: 'private', hasChat: false, bubbleWidth: 358 },
 ];
 
+// Get started import state, per space. Survives remounts when the user goes back to the select screen.
+const importState: Map<string, { done: boolean, callbacks: (() => void)[] }> = new Map();
+
 const PageAuthOnboard = forwardRef<I.PageRef, I.PageComponent>((props, ref) => {
 
 	const { account } = S.Auth;
@@ -81,7 +84,33 @@ const PageAuthOnboard = forwardRef<I.PageRef, I.PageComponent>((props, ref) => {
 		return stage <= lastStage;
 	};
 
+	// Imports the use case for the chosen category once per space; the callback fires when the import is done
+	const runImport = (callBack: () => void) => {
+		const spaceId = S.Common.space;
+		const state = importState.get(spaceId);
+
+		if (state) {
+			state.done ? callBack() : state.callbacks.push(callBack);
+			return;
+		};
+
+		const item = { done: false, callbacks: [ callBack ] };
+
+		importState.set(spaceId, item);
+
+		U.Data.accountImport(selectedRef.current, () => {
+			item.done = true;
+			item.callbacks.forEach(cb => cb());
+			item.callbacks = [];
+		});
+	};
+
 	const onAuth = () => {
+		// Make sure the use case is imported (and starting object known) before leaving onboarding
+		runImport(() => onAuthDone());
+	};
+
+	const onAuthDone = () => {
 		U.Router.switchSpace(S.Common.space, '', false, {
 			onRouteChange: () => {
 				Onboarding.startCommon(props.isPopup);
@@ -117,6 +146,7 @@ const PageAuthOnboard = forwardRef<I.PageRef, I.PageComponent>((props, ref) => {
 
 		switch (stage) {
 			case Stage.ChannelType: {
+				runImport(() => {});
 				Animation.from(() => setStage(nextStage(stage)));
 
 				analytics.event('ClickOnboarding', { step: 'Channel', type: U.String.toUpperCamelCase(selectedRef.current) });
