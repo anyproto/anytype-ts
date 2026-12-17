@@ -1,6 +1,6 @@
 {
 	"name": "anytype",
-	"version": "0.57.14-beta",
+	"version": "0.58.0",
 	"description": "Anytype",
 	"main": "electron.js",
 	"scripts": {
