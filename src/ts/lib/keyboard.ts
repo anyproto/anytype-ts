@@ -1416,10 +1416,11 @@ class Keyboard {
 
 		if (clearTheme) {
 			U.Dom.addBodyClass('theme', '');
+			U.Dom.addClass(html, 'printClearTheme');
 		};
 
 		// Set background color for dark mode to ensure it's captured in PDF
-		if (U.Dom.hasClass(html, 'themeDark') && !clearTheme) {
+		if ((U.Dom.hasClass(html, 'themeDark') || S.Common.windowChrome?.colors) && !clearTheme) {
 			const bgColor = getComputedStyle(body).getPropertyValue('--color-bg-primary').trim();
 			if (bgColor) {
 				U.Dom.css(html, { backgroundColor: bgColor });
@@ -1454,7 +1455,7 @@ class Keyboard {
 		const html = document.documentElement;
 		const body = document.body;
 
-		U.Dom.removeClass(html, 'withPopup printMedia print save');
+		U.Dom.removeClass(html, 'withPopup printMedia printClearTheme print save');
 		U.Dom.css(html, { backgroundColor: '' });
 		U.Dom.css(body, { backgroundColor: '' });
 

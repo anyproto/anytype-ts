@@ -6,6 +6,7 @@ import Api from './api';
 import ConfigManager from './config';
 import UpdateManager from './update';
 import WindowManager from './window';
+import WindowChrome from './windowChrome';
 import Util from './util';
 import { getSafeStorage } from './safeStorage';
 import { AppWindow, TabView } from './types';
@@ -269,8 +270,8 @@ class MenuManager {
 					Separator,
 
 					{ role: 'minimize', label: Util.translate('electronMenuMinimise') },
-					{ label: Util.translate('electronMenuZoomIn'), accelerator: this.getAccelerator('zoomIn'), click: () => Api.setZoom(this.win, this.getView().webContents.getZoomLevel() + 1) },
-					{ label: Util.translate('electronMenuZoomOut'), accelerator: this.getAccelerator('zoomOut'), click: () => Api.setZoom(this.win, this.getView().webContents.getZoomLevel() - 1) },
+					{ label: Util.translate('electronMenuZoomIn'), accelerator: this.getAccelerator('zoomIn'), click: () => Api.setZoom(this.win, (Number(ConfigManager.config.zoom) || 0) + 1) },
+					{ label: Util.translate('electronMenuZoomOut'), accelerator: this.getAccelerator('zoomOut'), click: () => Api.setZoom(this.win, (Number(ConfigManager.config.zoom) || 0) - 1) },
 					{ label: Util.translate('electronMenuZoomDefault'), accelerator: this.getAccelerator('zoomReset'), click: () => Api.setZoom(this.win, 0) },
 					{
 						label: Util.translate('electronMenuFullScreen'), accelerator: this.getAccelerator('toggleFullScreen'), type: 'checkbox', checked: this.win.isFullScreen(),
@@ -669,7 +670,8 @@ class MenuManager {
 				}
 			},
 
-			(is.windows || is.linux) ? {
+			// A window that draws its own title bar on Linux has no menu bar to show
+			(is.windows || (is.linux && !WindowChrome.drawsTitleBar)) ? {
 				label: Util.translate('electronMenuShowMenu'), type: 'checkbox', checked: config.showMenuBar, click: () => {
 					const { config } = ConfigManager;
 

@@ -12,6 +12,8 @@ import MenuManager from './menu';
 import Util from './util';
 import { getExternalUrl } from './lib/trustedUrl';
 import { getSafeStorage } from './safeStorage';
+import WindowChrome from './windowChrome';
+import { fitZoom } from './lib/windowChrome';
 import { AppWindow, TabView, TabData, CreateMainOptions, CreateTabOptions, SavedTabState, SavedWindowsState, Bounds } from './types';
 import type { LinkApprovalSpace } from '../../src/ts/interface/linkApproval';
 
@@ -35,7 +37,6 @@ class WindowManager {
 
 	create (options: Partial<CreateMainOptions> & Record<string, any>, param: Record<string, any>): AppWindow {
 
-		const { showMenuBar } = ConfigManager.config;
 		const theme = Util.getTheme();
 		const bgColor = Util.getBgColor(theme);
 
@@ -66,6 +67,8 @@ class WindowManager {
 				MenuManager.setWindow(win);
 			};
 
+			Util.send(win, 'window-focus', true);
+
 			// Restore focus to active tab's webContents when window regains focus
 			// Use setImmediate to avoid focus race conditions when multiple windows exist
 			setImmediate(() => {
@@ -79,15 +82,17 @@ class WindowManager {
 			});
 		});
 
+		win.on('blur', () => Util.send(win, 'window-focus', false));
+		win.on('maximize', () => Util.send(win, 'window-maximize', true));
+		win.on('unmaximize', () => Util.send(win, 'window-maximize', false));
+
 		win.on('enter-full-screen', () => {
 			win.setMenuBarVisibility(false);
 			win.setAutoHideMenuBar(true);
 			Util.send(win, 'enter-full-screen');
 		});
 		win.on('leave-full-screen', () => {
-			const { showMenuBar } = ConfigManager.config;
-			win.setMenuBarVisibility(showMenuBar);
-			win.setAutoHideMenuBar(!showMenuBar);
+			this.updateMenuBar(win);
 			Util.send(win, 'leave-full-screen');
 		});
 		win.on('swipe', (e: Electron.Event, direction: string) => Util.send(win, 'commandGlobal', 'mouseNavigation', direction));
@@ -101,10 +106,17 @@ class WindowManager {
 			return { action: 'deny' as const };
 		});
 
-		win.setMenuBarVisibility(showMenuBar);
-		win.setAutoHideMenuBar(!showMenuBar);
+		this.updateMenuBar(win);
 
 		return win;
+	};
+
+	updateMenuBar (win: AppWindow): void {
+		const { showMenuBar } = ConfigManager.config;
+
+		win.setMenuBarVisibility(showMenuBar);
+		// Alt opens the main menu where the strip has one, not the menu bar
+		win.setAutoHideMenuBar(!showMenuBar && !WindowChrome.isManaged());
 	};
 
 	createMain (options: CreateMainOptions): AppWindow {
@@ -134,6 +146,12 @@ class WindowManager {
 		} else
 		if (is.linux) {
 			param.icon = image;
+			Object.assign(param, WindowChrome.getWindowParam());
+
+			if (WindowChrome.isTiling()) {
+				delete param.minWidth;
+				delete param.minHeight;
+			};
 		};
 
 		if (!isChild) {
@@ -198,6 +216,8 @@ class WindowManager {
 				const tabBarHeight = this.getTabBarHeight(win);
 				activeView.setBounds({ x: 0, y: tabBarHeight, width: bounds.width, height: bounds.height - tabBarHeight });
 			};
+
+			this.fitZoom(win);
 		};
 
 		win.on('resize', updateViewBounds);
@@ -526,6 +546,10 @@ class WindowManager {
 		win.views.push(view);
 		win.activeTabId = win.activeTabId || id;
 
+		if (WindowChrome.isTiling()) {
+			view.webContents.setZoomMode('isolated');
+		};
+
 		view.webContents.setWindowOpenHandler(({ url }: { url: string }) => {
 			const target = getExternalUrl(url);
 
@@ -548,8 +572,8 @@ class WindowManager {
 			view.webContents.on('before-input-event', (e: Electron.Event, input: Electron.Input) => {
 				const { showMenuBar } = ConfigManager.config;
 
-				// Only handle Alt toggle if menu bar is hidden by config
-				if (showMenuBar) {
+				// Only handle Alt toggle if menu bar is hidden by config or the strip has the main menu
+				if (showMenuBar && !WindowChrome.isManaged()) {
 					return;
 				};
 
@@ -572,17 +596,25 @@ class WindowManager {
 					altKeyUsedWithOther = false;
 				};
 			});
+
+			// Alt held for a click or a scroll is a modifier too
+			view.webContents.on('before-mouse-event', (e: Electron.Event, mouse: Electron.MouseInputEvent) => {
+				if (altKeyPressed && [ 'mouseDown', 'mouseWheel' ].includes(mouse.type)) {
+					altKeyUsedWithOther = true;
+				};
+			});
 		};
 
 		// Re-apply tab state after every load (initial and reload after resume)
 		view.webContents.on('did-finish-load', () => {
 			view.isLoaded = true;
-			const hasPinnedTab = win.views && win.views.some((it: TabView) => it.data && it.data.isPinned);
-			const isSingleTab = win.views && (win.views.length == 1) && !hasPinnedTab;
-			Util.sendToTab(win, view.id, 'set-single-tab', isSingleTab);
+			Util.sendToTab(win, view.id, 'set-single-tab', this.isSingleTab(win));
 
 			// Apply zoom level from config
 			const zoom = Number(ConfigManager.config.zoom) || 0;
+			if (WindowChrome.isTiling()) {
+				this.fitZoom(win);
+			} else
 			if (zoom) {
 				view.webContents.setZoomLevel(zoom);
 			};
@@ -621,6 +653,33 @@ class WindowManager {
 		this.updateTabBarVisibility(win);
 
 		return view;
+	};
+
+	/**
+	 * Hyprland and sway give a tile's size to a window whatever minimum it asks for. Pages that would come out
+	 * narrower than their layout needs zoom out as a whole there, each window by its own width.
+	 */
+	fitZoom (win: AppWindow): void {
+		if (!WindowChrome.isTiling()) {
+			return;
+		};
+
+		const bounds = this.getBounds(win);
+		if (!bounds || win.isQuickSearch) {
+			return;
+		};
+
+		// The zoom level is a power of 1.2
+		const factor = fitZoom(Math.pow(1.2, Number(ConfigManager.config.zoom) || 0), bounds.width, MIN_WIDTH);
+
+		(win.views || []).forEach((view: TabView) => {
+			if (!view.webContents || view.webContents.isDestroyed() || (Math.abs(view.webContents.getZoomFactor() - factor) < 0.001)) {
+				return;
+			};
+
+			view.webContents.setZoomFactor(factor);
+			Util.sendToTab(win, view.id, 'zoom');
+		});
 	};
 
 	getBounds (win: AppWindow): Bounds | null {
@@ -682,6 +741,11 @@ class WindowManager {
 
 		view.data = Object.assign(view.data || {}, data);
 		Util.send(win, 'update-tab', { id: view.id, data: view.data });
+
+		// Signing in or out shows or hides the only tab of a title bar
+		if (('token' in data) && WindowChrome.isManaged()) {
+			this.updateTabBarVisibility(win);
+		};
 	};
 
 	removeTab (win: AppWindow, id: string, updateActive: boolean): void {
@@ -879,16 +943,26 @@ class WindowManager {
 	};
 
 	sendUpdateTabs (win: AppWindow): void {
-
-		const alwaysShow = ConfigManager.config.alwaysShowTabs;
-		const hasPinnedTab = win.views && win.views.some((it: TabView) => it.data && it.data.isPinned);
-		const isVisible = alwaysShow || hasPinnedTab || (win.views && win.views.length > 1);
-
 		Util.send(win, 'update-tabs',
 			win.views.map((it: TabView) => ({ id: it.id, data: it.data })),
 			win.activeTabId,
-			isVisible
+			this.hasTabs(win)
 		);
+	};
+
+	/** The strip has tabs to show. As a title bar it is there anyway, so a signed in window shows its only tab too */
+	hasTabs (win: AppWindow): boolean {
+		const { alwaysShowTabs } = ConfigManager.config;
+		const views = win.views || [];
+		const isTitleBar = WindowChrome.isManaged() && views.some((it: TabView) => it.data && it.data.token);
+
+		return alwaysShowTabs || isTitleBar || (views.length > 1) || views.some((it: TabView) => it.data && it.data.isPinned);
+	};
+
+	/** The page has the window for itself, with no strip above it */
+	isSingleTab (win: AppWindow): boolean {
+		const views = win.views || [];
+		return !WindowChrome.isManaged() && (views.length == 1) && !views.some((it: TabView) => it.data && it.data.isPinned);
 	};
 
 	reorderTabs (win: AppWindow, tabIds: string[]): void {
@@ -1008,16 +1082,18 @@ class WindowManager {
 			return 0;
 		};
 
+		// The strip is the title bar, with or without tabs in it
+		if (WindowChrome.isManaged()) {
+			return WindowChrome.getStripHeight();
+		};
+
 		// Hide tabs when PIN check is required
 		if (Api.hasPinSet && !Api.isPinChecked) {
 			return 0;
 		};
 
-		const alwaysShow = ConfigManager.config.alwaysShowTabs;
 		const configShowMenuBar = ConfigManager.config.showMenuBar;
-		const hasMultipleTabs = win.views && win.views.length > 1;
-		const hasPinnedTab = win.views && win.views.some((it: TabView) => it.data && it.data.isPinned);
-		const shouldShowTabs = alwaysShow || hasPinnedTab || hasMultipleTabs;
+		const shouldShowTabs = this.hasTabs(win);
 
 		// Check for temporary menu bar visibility (Alt key toggle)
 		const showMenuBar = win.tempMenuBarVisible !== undefined ? win.tempMenuBarVisible : configShowMenuBar;
@@ -1038,20 +1114,14 @@ class WindowManager {
 			return;
 		};
 
-
-
-		const alwaysShow = ConfigManager.config.alwaysShowTabs;
-		const hasMultipleTabs = win.views && (win.views.length > 1);
-		const hasPinnedTab = win.views && win.views.some((it: TabView) => it.data && it.data.isPinned);
 		const isPinCheckRequired = Api.hasPinSet && !Api.isPinChecked;
-		const isVisible = !isPinCheckRequired && (alwaysShow || hasPinnedTab || hasMultipleTabs);
-		const isSingleTab = win.views && (win.views.length == 1) && !hasPinnedTab;
+		const isVisible = !isPinCheckRequired && this.hasTabs(win);
 
 		// Send to tabs.html window (tab bar UI)
 		Util.send(win, 'update-tab-bar-visibility', isVisible);
 
 		// Send to all renderer views (for body class)
-		Util.sendToAllTabs(win, 'set-single-tab', isSingleTab);
+		Util.sendToAllTabs(win, 'set-single-tab', this.isSingleTab(win));
 
 		// Update active view bounds
 		const view = Util.getActiveView(win);

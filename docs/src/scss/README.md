@@ -27,12 +27,13 @@ SCSS stylesheets organized to mirror the component structure. Uses native CSS ne
 | `popup/` | `common.scss`, `about.scss`, `aiOnboarding.scss`, `apiCreate.scss`, `confirm.scss`, `export.scss`, `help.scss`, `introduceChats.scss`, `invite.scss`, `logout.scss`, `membership.scss`, `objectManager.scss`, `onboarding.scss`, `page.scss`, `phrase.scss`, `pin.scss`, `preview.scss`, `prompt.scss`, `relation.scss`, `search.scss`, `settings.scss`, `share.scss`, `shortcut.scss`, `spaceCreate.scss`, `upload.scss`, `usecase.scss` | Popup modal styles |
 | `widget/` | `common.scss`, `object.scss`, `space.scss`, `tree.scss`, `view/` (common, board, calendar, gallery, graph, list) | Widget styles |
 | `media/` | `print.scss` | Print media query styles |
-| `theme/` | `dark/` (`common.scss`, `block.scss`, `menu.scss`, `page.scss`, `popup.scss`) | Dark mode theme overrides |
+| `theme/` | `dark/` (`common.scss`, `block.scss`, `menu.scss`, `page.scss`, `popup.scss`), `omarchy.scss` | Dark mode theme overrides, Omarchy style (square corners) and colors |
 
 ## Conventions
 
 - CSS supports native nesting (no need for SCSS `&` in most cases)
 - Do NOT use `cursor: pointer` -- the app does not use custom cursors
 - Theme colors via CSS custom properties (`var(--color-bg-primary)`, etc.)
+- `border-radius` in px is multiplied by `--radius-scale` at build time (`vite.radius-scale.ts`), which `theme/omarchy.scss` sets to 0; write plain px
 - Never combine a selector's own properties and nested children in the same block
 - Use tabs for indentation

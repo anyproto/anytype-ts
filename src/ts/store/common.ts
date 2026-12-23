@@ -30,6 +30,7 @@ class CommonStore {
 	public cellId = '';
 	public themeId = '';
 	public nativeThemeIsDark = false;
+	public windowChromeObj: I.WindowChrome | null = null;
 	public defaultType = null;
 	public pinTimeId = null;
 	public isFullScreen = false;
@@ -158,6 +159,7 @@ class CommonStore {
 			spaceStorageObj: observable,
 			themeId: observable,
 			nativeThemeIsDark: observable,
+			windowChromeObj: observable.ref,
 			defaultType: observable,
 			isFullScreen: observable,
 			singleTabValue: observable,
@@ -202,6 +204,7 @@ class CommonStore {
 			gateway: computed,
 			theme: computed,
 			nativeTheme: computed,
+			windowChrome: computed,
 			space: computed,
 			isOnline: computed,
 			showRelativeDates: computed,
@@ -231,6 +234,7 @@ class CommonStore {
 			toastClear: action,
 			themeSet: action,
 			nativeThemeSet: action,
+			windowChromeSet: action,
 			spaceSet: action,
 			importSpaceIdSet: action,
 			spaceStorageSet: action,
@@ -434,6 +438,10 @@ class CommonStore {
 
 	get nativeTheme (): string {
 		return this.nativeThemeIsDark ? 'dark' : '';
+	};
+
+	get windowChrome (): I.WindowChrome | null {
+		return this.windowChromeObj;
 	};
 
 	get space (): string {
@@ -1054,6 +1062,10 @@ class CommonStore {
 	getThemeClass (): string {
 		let ret = '';
 
+		// The colors of an Omarchy theme are made for one of the two
+		if (this.windowChrome?.colors) {
+			ret = this.windowChrome.theme;
+		} else
 		if (this.themeId == 'system') {
 			ret = this.nativeThemeIsDark ? 'dark' : '';
 		} else {
@@ -1088,6 +1100,22 @@ class CommonStore {
 	 */
 	nativeThemeSet (isDark: boolean) {
 		this.nativeThemeIsDark = isDark;
+	};
+
+	/**
+	 * Sets what the app's title bar and colors take from a Linux desktop.
+	 * @param {I.WindowChrome | null} v - The state from the main process, null on every other system.
+	 */
+	windowChromeSet (v: I.WindowChrome | null) {
+		this.windowChromeObj = v || null;
+	};
+
+	/**
+	 * Gets the colors of the canvas graph, which can't read CSS variables.
+	 * @returns {Record<string, string>} The graph colors of the current theme.
+	 */
+	getGraphColors (): Record<string, string> {
+		return { ...(J.Theme[this.getThemeClass()]?.graph || {}), ...(this.windowChrome?.graph || {}) };
 	};
 
 	/**

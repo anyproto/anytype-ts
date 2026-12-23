@@ -66,6 +66,65 @@ $(() => {
 
 	body.toggleClass('showMenuBar', showMenuBar);
 
+	// Linux title bar: the main menu, the window buttons and the size of the strip (electron/ts/windowChrome.ts)
+	const mainMenu = $('#mainMenu');
+	let windowChrome = electron.getWindowChrome();
+	let isMaximized = Boolean(windowChrome && electron.isMaximized());
+
+	// Adwaita's symbolic icons on their 16px grid, Breeze's in its 18-unit frame
+	const windowGlyphs = {
+		gnome: {
+			minimize: '<path d="M4.5 10.5H11.5" stroke-width="1.6" stroke-linecap="round" />',
+			maximize: '<rect x="4.7" y="4.7" width="6.6" height="6.6" rx="1.2" stroke-width="1.5" />',
+			restore: '<rect x="4" y="6.2" width="5.8" height="5.8" rx="1.2" stroke-width="1.4" /><path d="M6.6 4.2H10.4C11.3 4.2 12 4.9 12 5.8V9.4" stroke-width="1.4" />',
+			close: '<path d="M4.8 4.8L11.2 11.2M11.2 4.8L4.8 11.2" stroke-width="1.6" stroke-linecap="round" />',
+		},
+		kde: {
+			minimize: 'M4 7L9 12L14 7',
+			maximize: 'M4 11L9 6L14 11',
+			restore: 'M4 9L9 4L14 9L9 14Z',
+			close: 'M5 5L13 13M13 5L5 13',
+		},
+	};
+
+	const renderWindowButton = (id) => {
+		const { desktop } = windowChrome;
+		const glyph = windowGlyphs[desktop][(id == 'maximize') && isMaximized ? 'restore' : id];
+
+		const icon = desktop == 'kde' ? `
+			<svg width="20" height="20" viewBox="-1 -1 20 20" fill="none">
+				<circle class="circle" cx="9" cy="9" r="9" />
+				<path class="glyph" d="${glyph}" stroke="currentColor" stroke-width="1.01" stroke-linecap="round" />
+			</svg>
+		` : `
+			<div class="bg"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor">${glyph}</svg></div>
+		`;
+
+		return $(`<div class="windowButton ${id}">${icon}</div>`).on('click', () => electron.Api(winId, id));
+	};
+
+	const renderWindowChrome = () => {
+		const { left, right } = windowChrome?.buttons || {};
+
+		$('#windowButtonsLeft').empty().append((left || []).map(renderWindowButton));
+		$('#windowButtonsRight').empty().append((right || []).map(renderWindowButton));
+	};
+
+	const openMainMenu = () => {
+		// An open popup or menu of the page keeps Alt for itself
+		if (body.hasClass('showDimmer')) {
+			return;
+		};
+
+		const { left, bottom } = mainMenu.get(0).getBoundingClientRect();
+
+		tooltipReset();
+		electron.Api(winId, 'mainMenu', { x: left, y: bottom });
+	};
+
+	renderWindowChrome();
+	mainMenu.on('click', openMainMenu);
+
 	// Alt key toggle for hidden menu bar (Windows/Linux behavior)
 	// Single press of Alt toggles the menu bar visibility
 	if ((electron.platform === 'win32') || (electron.platform === 'linux')) {
@@ -93,6 +152,11 @@ $(() => {
 		};
 
 		const toggleMenuBar = () => {
+			if (windowChrome) {
+				openMainMenu();
+				return;
+			};
+
 			body.hasClass('altVisible') ? hideMenuBar() : showMenuBar();
 		};
 
@@ -102,7 +166,7 @@ $(() => {
 			};
 
 			// Only toggle if Alt was pressed alone (not as modifier)
-			if (altKeyPressed && !altKeyUsedWithOther && menuBarHiddenByConfig) {
+			if (altKeyPressed && !altKeyUsedWithOther && (menuBarHiddenByConfig || windowChrome)) {
 				toggleMenuBar();
 			};
 
@@ -138,7 +202,7 @@ $(() => {
 
 		// Handle Alt key toggle from main process (when focus is on tab content)
 		electron.on('alt-key-toggle', () => {
-			if (!menuBarHiddenByConfig) {
+			if (!menuBarHiddenByConfig && !windowChrome) {
 				return;
 			};
 
@@ -574,8 +638,22 @@ $(() => {
 	electron.on('tab-context-menu-closed', () => {
 		isContextMenuOpen = false;
 	});
-	electron.on('set-theme', (e, theme) => $('html').toggleClass('themeDark', theme == 'dark'));
-	electron.on('native-theme', (e, isDark) => $('html').toggleClass('themeDark', isDark));
+	// The theme in effect, which is neither the setting ("system") nor the system's own while an Omarchy theme is worn
+	const updateTheme = () => $('html').toggleClass('themeDark', electron.getTheme() == 'dark');
+
+	electron.on('set-theme', updateTheme);
+	electron.on('native-theme', updateTheme);
+	electron.on('window-chrome', (e, state) => {
+		windowChrome = state;
+		updateTheme();
+		renderWindowChrome();
+		resize();
+	});
+	electron.on('window-maximize', (e, v) => {
+		isMaximized = v;
+		renderWindowChrome();
+	});
+	electron.on('window-focus', (e, v) => body.toggleClass('isInactive', !v));
 	electron.on('set-tabs-dimmer', (e, show) => body.toggleClass('showDimmer', show));
 	electron.on('set-menu-bar-visibility', (e, show) => {
 		menuBarHiddenByConfig = !show;

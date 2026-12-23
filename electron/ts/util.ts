@@ -5,6 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import sanitize from 'sanitize-filename';
 import ConfigManager from './config';
+import WindowChrome from './windowChrome';
 import Constant from '../json/constant.json';
 import { AppWindow, TabView } from './types';
 import { isTrustedUrl } from './lib/trustedUrl';
@@ -87,6 +88,11 @@ class Util {
 	};
 
 	getTheme (): string {
+		const desktopTheme = WindowChrome.getTheme();
+		if (desktopTheme !== null) {
+			return desktopTheme;
+		};
+
 		const theme = ConfigManager.config.theme;
 
 		switch (theme) {
@@ -105,7 +111,7 @@ class Util {
 			'': '#fff',
 			dark: '#171717',
 		};
-		return bg[theme];
+		return WindowChrome.getBgColor() || bg[theme];
 	};
 
 	electronPath (): string {
@@ -178,6 +184,12 @@ class Util {
 	};
 
 	setNativeThemeSource (): void {
+		const desktopTheme = WindowChrome.getTheme();
+		if (desktopTheme !== null) {
+			nativeTheme.themeSource = desktopTheme ? 'dark' : 'light';
+			return;
+		};
+
 		const { theme } = ConfigManager.config;
 
 		switch (theme) {

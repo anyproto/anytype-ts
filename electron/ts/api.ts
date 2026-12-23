@@ -10,6 +10,7 @@ import checkDiskSpace from 'check-disk-space';
 import MenuManager from './menu';
 import ConfigManager from './config';
 import WindowManager from './window';
+import WindowChrome from './windowChrome';
 import UpdateManager from './update';
 import Server from './server';
 import Util from './util';
@@ -90,7 +91,7 @@ class Api {
 			languages: win.webContents.session.availableSpellCheckerLanguages,
 			css: Util.getCss(),
 			activeTabId: win.activeTabId,
-			isSingleTab: win.views && (win.views.length == 1) && !win.views.some((it: TabView) => it.data && it.data.isPinned),
+			isSingleTab: WindowManager.isSingleTab(win),
 		};
 	};
 
@@ -259,7 +260,14 @@ class Api {
 	};
 
 	setTheme (win: AppWindow, theme: string): void {
-		this.setConfig(win, { theme });
+		const isDesktopTheme = WindowChrome.useColors();
+
+		// The user asked for something else than the colors of the Omarchy theme, which would hide the choice
+		this.setConfig(win, isDesktopTheme ? { theme, omarchyColors: false } : { theme });
+
+		if (isDesktopTheme) {
+			this.windowChromeChanged();
+		};
 
 		Util.setNativeThemeSource();
 
@@ -293,12 +301,56 @@ class Api {
 		zoom = Number(zoom) || 0;
 		zoom = Math.max(-5, Math.min(5, zoom));
 
+		// Every tab has a zoom of its own there, see WindowManager.fitZoom
+		if (WindowChrome.isTiling()) {
+			this.setConfig(win, { zoom });
+			WindowManager.list.forEach((w: AppWindow) => WindowManager.fitZoom(w));
+			return;
+		};
+
 		const view = Util.getActiveView(win);
 		if (view && view.webContents) {
 			view.webContents.setZoomLevel(zoom);
 			Util.sendToActiveTab(win, 'zoom');
 		};
 		this.setConfig(win, { zoom });
+	};
+
+	/** Tells every window what its title bar and colors are now: a switch in Settings, a new Omarchy theme, other window buttons */
+	windowChromeChanged (): void {
+		const state = WindowChrome.getState();
+
+		Util.setNativeThemeSource();
+		this.setBackground(null);
+
+		for (const win of WindowManager.list) {
+			if (!win || win.isDestroyed()) {
+				continue;
+			};
+
+			for (const contents of [ win.webContents, ...(win.views || []).map(it => it.webContents) ]) {
+				if (contents && !contents.isDestroyed()) {
+					// The preload script applies it, then the page reads it. Two channels, a page drops every listener of its own
+					contents.send('window-chrome-apply', state);
+					contents.send('window-chrome', state);
+				};
+			};
+
+			WindowManager.updateTabBarVisibility(win);
+		};
+	};
+
+	setOmarchyColors (win: AppWindow, v: boolean): void {
+		this.setConfig(win, { omarchyColors: v }, () => this.windowChromeChanged());
+	};
+
+	setOmarchyStyle (win: AppWindow, v: boolean): void {
+		this.setConfig(win, { omarchyStyle: v }, () => this.windowChromeChanged());
+	};
+
+	/** A live window can't get its title bar back, so the choice comes with a restart */
+	setSystemTitleBar (win: AppWindow, v: boolean): void {
+		this.setConfig(win, { systemTitleBar: v }, () => this.exit(win, '', true, false));
 	};
 
 	setHideTray (win: AppWindow, show: boolean): void {
@@ -321,8 +373,7 @@ class Api {
 			// Update tab bar height when menu bar visibility changes
 			WindowManager.updateTabBarVisibility(win);
 
-			win.setMenuBarVisibility(show);
-			win.setAutoHideMenuBar(!show);
+			WindowManager.updateMenuBar(win);
 		});
 	};
 
@@ -864,6 +915,14 @@ class Api {
 		MenuManager.menu.popup({ x: 12, y: 44 });
 	};
 
+	/** The main menu of a Linux title bar, under its button */
+	mainMenu (win: AppWindow, param: { x: number; y: number }): void {
+		const { x, y } = param || {};
+
+		MenuManager.setWindow(win);
+		MenuManager.menu.popup({ window: win, x: Math.round(Number(x) || 0), y: Math.round(Number(y) || 0) });
+	};
+
 	minimize (win: AppWindow): void {
 		win.minimize();
 	};
@@ -882,14 +941,10 @@ class Api {
 
 	getTabs (win: AppWindow): { tabs: { id: string; data: TabData }[]; id: string; isVisible: boolean } {
 
-		const alwaysShow = ConfigManager.config.alwaysShowTabs;
-		const hasMultipleTabs = win.views && (win.views.length > 1);
-		const hasPinnedTab = win.views && win.views.some((it: TabView) => it.data && it.data.isPinned);
-
 		return {
 			tabs: (win.views || []).map((it: TabView) => ({ id: it.id, data: it.data })),
 			id: win.activeTabId || win.views?.[0]?.id,
-			isVisible: alwaysShow || hasPinnedTab || hasMultipleTabs,
+			isVisible: WindowManager.hasTabs(win),
 		};
 	};
 

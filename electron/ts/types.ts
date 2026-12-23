@@ -27,6 +27,7 @@ export interface TabData {
 	spaceId?: string;
 	spaceType?: number;
 	isPinned?: boolean;
+	token?: string;
 };
 
 /** Options for creating a new main window */
@@ -71,6 +72,11 @@ export interface AppConfig {
 	channel?: string;
 	theme?: string;
 	showMenuBar?: boolean;
+	/** The main menu button took the menu bar's place once (electron/ts/windowChrome.ts) */
+	menuBarMoved?: boolean;
+	omarchyColors?: boolean;
+	omarchyStyle?: boolean;
+	systemTitleBar?: boolean;
 	alwaysShowTabs?: boolean;
 	hardwareAcceleration?: boolean;
 	hideTray?: boolean;

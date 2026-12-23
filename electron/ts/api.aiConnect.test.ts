@@ -25,7 +25,7 @@ vi.mock('keytar', () => ({ default: {} }));
 vi.mock('check-disk-space', () => ({ default: async () => ({ free: 0, size: 0 }) }));
 vi.mock('./menu', () => ({ default: {} }));
 vi.mock('./config', () => ({ default: { config: {}, set: (c: any, cb: () => void) => cb() } }));
-vi.mock('./window', () => ({ default: { sendToAllTabs: vi.fn(), list: [] } }));
+vi.mock('./window', () => ({ default: { sendToAllTabs: vi.fn(), isSingleTab: () => false, list: [] } }));
 vi.mock('./update', () => ({ default: {} }));
 vi.mock('./server', () => ({ default: {} }));
 vi.mock('./util', () => ({ default: { log: vi.fn(), send: vi.fn(), dataPath: () => '', isDarkTheme: () => false, getCss: () => '' } }));

@@ -274,6 +274,11 @@ const App: FC = () => {
 			S.Common.themeSet(theme);
 		});
 
+		Renderer.on('window-chrome', (e: any, state: I.WindowChrome) => {
+			S.Common.windowChromeSet(state);
+			S.Common.themeSet(S.Common.theme);
+		});
+
 		Renderer.on('set-hide-sidebar', (e: any, v: boolean) => {
 			S.Common.hideSidebarSet(v);
 			sidebar.init(false);
@@ -335,6 +340,7 @@ const App: FC = () => {
 		Renderer.remove('shutdownStart');
 		Renderer.remove('zoom');
 		Renderer.remove('native-theme');
+		Renderer.remove('window-chrome');
 		Renderer.remove('set-pinned');
 		Renderer.remove('pin-check');
 		Renderer.remove('reload');
@@ -382,6 +388,7 @@ const App: FC = () => {
 
 		// Resolve the system theme before themeSet updates CSS and the native background.
 		S.Common.nativeThemeSet(isDark);
+		S.Common.windowChromeSet(electron.getWindowChrome?.());
 
 		if (config) {
 			S.Common.configSet(config, true);

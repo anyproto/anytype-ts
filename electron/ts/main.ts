@@ -22,6 +22,7 @@ import ConfigManager from './config';
 import UpdateManager from './update';
 import MenuManager from './menu';
 import WindowManager from './window';
+import WindowChrome from './windowChrome';
 import Server from './server';
 import DownloadManager from './download';
 import { registerChatStatus } from './chatStatus';
@@ -178,6 +179,7 @@ ipcMain.on('storeDelete', (e: Electron.IpcMainEvent, key: string) => {
 });
 ipcMain.on('getTheme', (e: Electron.IpcMainEvent) => { e.returnValue = Util.getTheme(); });
 ipcMain.on('getBgColor', (e: Electron.IpcMainEvent) => { e.returnValue = Util.getBgColor(Util.getTheme()); });
+ipcMain.on('getWindowChrome', (e: Electron.IpcMainEvent) => { e.returnValue = WindowChrome.getState(); });
 ipcMain.on('getConfig', (e: Electron.IpcMainEvent) => { e.returnValue = ConfigManager.config || {}; });
 
 if (!is.development && !app.requestSingleInstanceLock()) {
@@ -261,6 +263,7 @@ async function maybeStartStartupTrace () {
 function waitForLibraryAndCreateWindows () {
 	const { userDataPath } = ConfigManager.config;
 
+	WindowChrome.init(() => Api.windowChromeChanged());
 	Util.setNativeThemeSource();
 
 	let currentPath = app.getPath('userData');

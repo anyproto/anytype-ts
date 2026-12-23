@@ -85,6 +85,74 @@ body.platform-win32.showMenuBar {
 
 .container { padding: 8px; }
 
+/* Title bar on Linux: Omarchy, GNOME and KDE. The preload script sets the attributes (electron/js/preload.cjs) */
+#mainMenu, .windowButtons { display: none; }
+
+html[data-window-chrome] {
+	/* It is the title bar whether or not it has tabs to show */
+	body.tabsHidden { -webkit-app-region: drag; }
+
+	#strip { display: flex; align-items: center; height: var(--strip-height); }
+	#strip {
+		.container { flex: 1 1 auto; min-width: 0; }
+	}
+
+	/* The margin always drags the window, however many tabs are open */
+	#mainMenu {
+		display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex-shrink: 0; margin: 0px 8px 0px 32px;
+		border-radius: 50%; color: var(--color-text-secondary); -webkit-app-region: no-drag; transition: background-color 0.1s ease-in-out;
+	}
+	#mainMenu:hover { background-color: var(--color-shape-highlight-medium); color: var(--color-text-primary); }
+
+	.windowButtons:not(:empty) { display: flex; align-self: stretch; flex-shrink: 0; }
+	.windowButton {
+		display: flex; align-items: center; justify-content: center; box-sizing: content-box; -webkit-app-region: no-drag;
+	}
+	.windowButton * { pointer-events: none; }
+}
+
+/* Adwaita: round buttons. The outermost one reaches the window's edge */
+html[data-window-chrome='gnome'] {
+	.windowButton { width: 34px; }
+	.windowButton {
+		.bg {
+			display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%;
+			background: color-mix(in srgb, currentColor 10%, transparent);
+		}
+	}
+	.windowButton:hover {
+		.bg { background: color-mix(in srgb, currentColor 15%, transparent); }
+	}
+	.windowButton:active {
+		.bg { background: color-mix(in srgb, currentColor 30%, transparent); }
+	}
+
+	#windowButtonsLeft .windowButton:first-child { padding-left: 7px; }
+	#windowButtonsRight .windowButton:last-child { padding-right: 7px; }
+
+	/* GNOME dims the title bar of a window that is not in use */
+	body.isInactive #strip > * { opacity: 0.5; }
+}
+
+/* Breeze: a glyph that turns into a filled circle under the pointer. The close color is KDE's own, in every theme */
+html[data-window-chrome='kde'] {
+	.windowButton { width: 24px; }
+	.windowButton {
+		.circle { fill: transparent; }
+	}
+	.windowButton:hover {
+		.circle { fill: currentColor; }
+		.glyph { stroke: var(--color-bg-primary); }
+	}
+	.windowButton.close:hover {
+		.circle { fill: #da4453; }
+		.glyph { stroke: #fff; }
+	}
+
+	#windowButtonsLeft .windowButton:first-child { padding-left: 10px; }
+	#windowButtonsRight .windowButton:last-child { padding-right: 10px; }
+}
+
 #tabsWrapper { position: relative; transition: opacity 0.15s ease-in-out; width: 100%; overflow: hidden; }
 #tabsWrapper.isHidden { opacity: 0; pointer-events: none; -webkit-app-region: no-drag; }
 
@@ -188,6 +256,25 @@ html.themeDark {
 		.icon.window-max { background-image: url('../img/theme/dark/icon/window/max.svg'); }
 		.icon.window-close { background-image: url('../img/theme/dark/icon/window/close.svg'); }
 	}
+}
+
+/* Omarchy: square and slimmer, like the desktop's own bars. "Use Omarchy style" in Settings takes the attribute off */
+html[data-omarchy-style] {
+	.container { padding: 4px; }
+
+	#tabs {
+		.tab { padding: 4px 4px 4px 10px; }
+		.tab.isAdd { padding: 0px; }
+		.tab.isAdd {
+			.icon { border-radius: 0px; }
+		}
+
+		.tab.isPinned { width: 28px; height: 28px; min-width: 28px; max-width: 28px; flex-basis: 28px; padding: 0px; border-radius: 0px; }
+		.sortable-drag, .sortable-drag.isPinned { border-radius: 0px; }
+	}
+
+	#tabsBackground, #marker, .icon.withBackground { border-radius: 0px; }
+	#mainMenu { margin-right: 4px; border-radius: 0px; }
 }
 
 /* Tab drag outside window visual feedback */

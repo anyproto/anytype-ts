@@ -25,6 +25,7 @@ Type definitions for the entire application. Accessed via `I.*` import alias.
 | `syncStatus.ts` | Sync status interfaces |
 | `animation.ts` | Animation interfaces |
 | `sparkOnboarding.ts` | Onboarding flow interfaces |
+| `windowChrome.ts` | Linux title bar state: desktop, window buttons, Omarchy theme colors |
 
 ## Block Interfaces (`block/`)
 

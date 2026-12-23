@@ -36,7 +36,7 @@ const MediaExcalidraw = forwardRef<{}, Props>(({
 	data.elements = data.elements || [];
 	data.appState = data.appState || {};
 	data.appState.collaborators = new Map();
-	data.appState.viewBackgroundColor = J.Theme[theme]?.graph?.bg || '#ffffff';
+	data.appState.viewBackgroundColor = S.Common.getGraphColors().bg || '#ffffff';
 
 	return (
 		<div
