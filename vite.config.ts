@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react-swc';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 import AutoImport from 'unplugin-auto-import/vite';
 import { autoObserverPlugin } from './vite.auto-observer';
+import { radiusScalePlugin } from './vite.radius-scale';
 import path from 'path';
 import fs from 'fs';
 
@@ -87,7 +88,7 @@ export default defineConfig(({ mode }) => {
 					],
 				},
 			},
-			postcss: {},
+			postcss: { plugins: [ radiusScalePlugin() ] },
 		},
 
 		build: {

@@ -1,0 +1,21 @@
+/*
+	"Use Omarchy style": Omarchy draws its boxes square, so the app does too. Every corner given in pixels is scaled by
+	--radius-scale (vite.radius-scale.ts), circles and full pills keep theirs. The preload script sets the attribute.
+*/
+
+html[data-omarchy-style] { --radius-scale: 0; }
+html[data-omarchy-style] {
+	/* Chat bubbles stay round, what is in them does not */
+	.blockChat .message .bubble { --radius-scale: 1; }
+	.blockChat .message .bubble > * { --radius-scale: 0; }
+
+	/* So do signing in, avatars and icons, and the controls that are pills or dots by nature */
+	.pageAuth, .pageIndex,
+	.iconObject, .aiAppIcon,
+	.switch, .tagItem, .chatCounter { --radius-scale: 1; }
+}
+
+/* "Use Omarchy theme colors": fills are picked for white labels (readableFill in electron/ts/lib/windowChrome.ts) */
+html[data-omarchy-colors] {
+	:is(.pageAuth, .pageIndex) .buttons .button.accent:not(.disabled) { color: #fff; }
+}

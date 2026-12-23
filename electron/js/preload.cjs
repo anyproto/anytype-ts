@@ -1,4 +1,4 @@
-const { ipcRenderer, contextBridge, webUtils } = require('electron');
+const { ipcRenderer, contextBridge, webUtils, webFrame } = require('electron');
 const { app, getCurrentWindow, getGlobal, dialog } = require('@electron/remote');
 const fs = require('fs');
 const os = require('os');
@@ -130,6 +130,58 @@ const storageInfo = (input) => {
 	};
 };
 
+// --- Linux window chrome ---
+// The page gets the marks of its desktop and the colors of the Omarchy theme here, before it first paints: as
+// attributes, since the page rewrites its class list, and as a stylesheet, so printing can leave the colors out.
+let windowChrome = (process.platform == 'linux') ? ipcRenderer.sendSync('getWindowChrome') : null;
+let windowChromeCss = '';
+
+const applyWindowChrome = () => {
+	const root = document.documentElement;
+	const { desktop, stripHeight, colors, useStyle } = windowChrome || {};
+	const attributes = {
+		'data-window-chrome': desktop,
+		'data-omarchy-style': useStyle ? 'true' : '',
+		'data-omarchy-colors': colors ? 'true' : '',
+	};
+
+	for (const [ key, value ] of Object.entries(attributes)) {
+		value ? root.setAttribute(key, value) : root.removeAttribute(key);
+	};
+
+	if (windowChromeCss) {
+		webFrame.removeInsertedCSS(windowChromeCss);
+		windowChromeCss = '';
+	};
+
+	if (desktop) {
+		const vars = Object.entries(colors || {}).map(([ key, value ]) => `${key}: ${value};`).join(' ');
+
+		windowChromeCss = webFrame.insertCSS(`
+			html[data-window-chrome] { --strip-height: ${stripHeight}px; }
+			html[data-omarchy-colors]:not(.printClearTheme) { ${vars} }
+		`);
+	};
+};
+
+if (windowChrome) {
+	if (document.documentElement) {
+		applyWindowChrome();
+	} else {
+		new MutationObserver((list, observer) => {
+			if (document.documentElement) {
+				observer.disconnect();
+				applyWindowChrome();
+			};
+		}).observe(document, { childList: true });
+	};
+};
+
+ipcRenderer.on('window-chrome-apply', (e, state) => {
+	windowChrome = state;
+	applyWindowChrome();
+});
+
 contextBridge.exposeInMainWorld('Electron', {
 	version: {
 		app: app.getVersion(),
@@ -172,6 +224,8 @@ contextBridge.exposeInMainWorld('Electron', {
 	getTheme: () => ipcRenderer.sendSync('getTheme'),
 	getBgColor: () => ipcRenderer.sendSync('getBgColor'),
 	getConfig: () => ipcRenderer.sendSync('getConfig'),
+	// Linux title bar and Omarchy colors (electron/ts/windowChrome.ts), null everywhere else
+	getWindowChrome: () => windowChrome,
 	tabId: () => {
 		const arg = process.argv.find(arg => arg.startsWith('--tab-id='));
 		return arg ? arg.split('=')[1] : null;
@@ -184,6 +238,7 @@ contextBridge.exposeInMainWorld('Electron', {
 	currentWindow: () => getCurrentWindow(),
 	isFocused: () => getCurrentWindow().isFocused(),
 	isFullScreen: () => getCurrentWindow().isFullScreen(),
+	isMaximized: () => getCurrentWindow().isMaximized(),
 	focus: () => {
 		getCurrentWindow().focus();
 		app.focus({ steal: true });

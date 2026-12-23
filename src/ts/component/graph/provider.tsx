@@ -36,6 +36,7 @@ const Graph = forwardRef<GraphRefProps, Props>(({
 
 	const nodeRef = useRef(null);
 	const worker = useRef(null);
+	const { windowChrome } = S.Common;
 	const theme = S.Common.getThemeClass();
 	const elementId = [ 'graph', id ].join('-') + U.Dom.getEventNamespace(isPopup);
 	const previewId = useRef('');
@@ -198,7 +199,7 @@ const Graph = forwardRef<GraphRefProps, Props>(({
 			edges: edges.current,
 			zoom: graphData.zoom,
 			colors: {
-				...J.Theme[theme].graph || {},
+				...S.Common.getGraphColors(),
 				icon: J.Theme.icon,
 			},
 		}, [ transfer ]);
@@ -820,8 +821,8 @@ const Graph = forwardRef<GraphRefProps, Props>(({
 	}, []);
 
 	useEffect(() => {
-		send('updateTheme', { theme, colors: J.Theme[theme].graph || {} });
-	}, [ theme ]);
+		send('updateTheme', { theme, colors: S.Common.getGraphColors() });
+	}, [ theme, windowChrome ]);
 
 	useImperativeHandle(ref, () => ({
 		init,
