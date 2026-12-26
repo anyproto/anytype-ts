@@ -9,6 +9,7 @@ import HeadRow from './grid/head/row';
 import BodyRow from './grid/body/row';
 import AddRow from './grid/body/add';
 import FootRow from './grid/foot/row';
+import { getPinnedGridHeaderTop } from './gridHeaderPosition';
 import * as I from 'Interface';
 
 const PADDING = 46;
@@ -26,6 +27,7 @@ const ViewGrid = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 	const isSyncingScroll = useRef(false);
 	const scrollRef = useRef(null);
 	const scrollWrapRef = useRef(null);
+	const toolbarObserverRef = useRef<ResizeObserver | null>(null);
 	const view = getView();
 	const relations = getVisibleRelations();
 	const relationsRef = useRef(relations);
@@ -68,6 +70,11 @@ const ViewGrid = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 
 	const scrollHorizontalHandlerRef = useRef<(() => void) | null>(null);
 
+	const getToolbar = (): HTMLElement | null => {
+		const toolbar = (nodeRef.current as HTMLElement)?.closest('.blockDataview')?.querySelector<HTMLElement>('.dataviewToolbar');
+		return toolbar?.closest('#page.isFull.pageMainSet .editorWrapper:is(.isSet, .isCollection)') ? toolbar : null;
+	};
+
 	const rebind = () => {
 		const scroll = scrollRef.current;
 		const container = U.Dom.getScrollContainer(isPopup);
@@ -81,6 +88,12 @@ const ViewGrid = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 		scrollVerticalHandlerRef.current = () => raf(() => onScrollVertical());
 		if (container) {
 			U.Dom.addEvent(container, 'scroll', scrollVerticalHandlerRef.current);
+		};
+
+		const toolbar = getToolbar();
+		if (!isInline && !isPopup && toolbar) {
+			toolbarObserverRef.current = new ResizeObserver(() => onScrollVertical());
+			toolbarObserverRef.current.observe(toolbar);
 		};
 
 		stickyScrollbarRef.current?.bind(scroll, isSyncingScroll.current);
@@ -98,6 +111,8 @@ const ViewGrid = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 			U.Dom.removeEvent(container, 'scroll', scrollVerticalHandlerRef.current);
 			scrollVerticalHandlerRef.current = null;
 		};
+		toolbarObserverRef.current?.disconnect();
+		toolbarObserverRef.current = null;
 		stickyScrollbarRef.current?.unbind();
 	};
 
@@ -138,7 +153,26 @@ const ViewGrid = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 		const { left, top } = rowHead.getBoundingClientRect();
 		const sx = scroll?.scrollLeft ?? 0;
 
+		// The view toolbar sits outside the horizontal scroller. Use its actual
+		// height (including wrapped filter chips) instead of a fixed extra offset.
+		const toolbar = getToolbar();
+		const pageHeader = toolbar?.closest('#page')?.querySelector('#header');
+		const rect = toolbar && pageHeader && (getComputedStyle(toolbar).position == 'sticky') ? toolbar.getBoundingClientRect() : null;
+		const pinnedTop = getPinnedGridHeaderTop(top, J.Size.header, rect ? {
+			pageHeaderBottom: pageHeader.getBoundingClientRect().bottom,
+			toolbarTop: rect.top,
+			toolbarBottom: rect.bottom,
+			gridBottom: node.getBoundingClientRect().bottom,
+			rowHeight: rowHead.offsetHeight,
+		} : undefined);
+
 		let clone = U.Dom.select('#rowHeadClone', node);
+
+		if (pinnedTop === null) {
+			clone?.remove();
+			U.Dom.toggleClass(rowHead, 'fixed', false);
+			return;
+		};
 
 		if (!clone) {
 			clone = document.createElement('div');
@@ -165,18 +199,14 @@ const ViewGrid = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 			};
 		};
 
-		if (top <= J.Size.header) {
-			U.Dom.css(clone, {
-				left: `${left + sx}px`,
-				top: `${J.Size.header}px`,
-				width: `${rowHead.offsetWidth + 2}px`,
-				transform: `translate3d(${-sx}px,0px,0px)`,
-			});
-		} else {
-			clone.remove();
-		};
+		U.Dom.css(clone, {
+			left: `${left + sx}px`,
+			top: `${pinnedTop}px`,
+			width: `${rowHead.offsetWidth + 2}px`,
+			transform: `translate3d(${-sx}px,0px,0px)`,
+		});
 
-		U.Dom.toggleClass(rowHead, 'fixed', top <= J.Size.header);
+		U.Dom.toggleClass(rowHead, 'fixed', true);
 	};
 
 	const resizeColumns = (relationKey: string, width: number) => {
@@ -469,6 +499,9 @@ const ViewGrid = forwardRef<I.ViewRef, I.ViewComponent>((props, ref) => {
 		};
 
 		resizeColumns('', 0);
+		if (getToolbar()) {
+			onScrollVertical();
+		};
 	};
 
 	const cache = useRef(new CellMeasurerCache({ fixedWidth: true, defaultHeight: HEIGHT }));

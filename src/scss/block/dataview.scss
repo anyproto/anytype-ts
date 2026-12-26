@@ -247,6 +247,8 @@
 			}
 		}
 
+		.dataviewToolbar { display: contents; }
+
 		.content {
 			.scroll { overflow-x: auto; overflow-y: visible; min-height: 300px; }
 			.scroll::-webkit-scrollbar { display: none; }

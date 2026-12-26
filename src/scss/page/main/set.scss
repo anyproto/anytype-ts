@@ -6,3 +6,16 @@
 	.layoutPlug.layoutFormatList.viewGrid { padding-top: 39px; }
 	.layoutPlug.layoutFormatList.viewList { padding-top: 22px; padding-left: 14px; }
 }
+
+/* Keep full-page query/collection controls outside the horizontal view scroller.
+ * The common page header is 52px tall. Short windows retain the scrolling layout. */
+@media screen and (min-height: 360px) {
+	html:not(.printMedia) #page.isFull.pageMainSet .editorWrapper:is(.isSet, .isCollection) .block.blockDataview:not(.isInline) {
+		.dataviewToolbar {
+			display: block; position: sticky; top: 52px; z-index: 11; background: var(--color-bg-primary); -webkit-app-region: no-drag;
+		}
+
+		/* A long set of wrapped chips must not consume the whole viewport. */
+		.dataviewToolbar > .dataviewFilters { max-height: 35vh; overflow-y: auto; }
+	}
+}
