@@ -187,6 +187,9 @@ html {
 		.pageFlex { padding: 0px; }
 
 		&.platformMac:not(.isFullScreen) {
+			// Reserve at least the existing 84 native points when page zoom is reduced.
+			--macos-window-controls-inset: max(84px, calc(84px / var(--macos-page-zoom, 1)));
+
 			#dragPanel {
 				display: block; position: fixed; top: 0px; left: 0px; width: 100%; height: 52px; z-index: -1;
 				user-select: none; pointer-events: all; background: var(--color-shape-primary); -webkit-app-region: drag;
@@ -200,11 +203,11 @@ html {
 				.side.left .name { display: none; }
 			}
 
-			#header:not(.withSidebarTotalLeft) > .side.left { padding-left: 84px; }
-			.pageFlex:not(.withSidebarTotalLeft) .pageMainVoid .wrapper > .side.left { left: 84px; }
-			#sidebar {
-				#subPageWrapper {
-					.sidebarPage > .head { padding-left: 84px; }
+			#header:not(.withSidebarTotalLeft) > .side.left { padding-left: var(--macos-window-controls-inset); }
+			.pageFlex:not(.withSidebarTotalLeft) .pageMainVoid .wrapper > .side.left { left: var(--macos-window-controls-inset); }
+			#sidebarLeft {
+				#subPageWrapper:not(.withSidebarLeft) {
+					.sidebarPage > .head { padding-left: var(--macos-window-controls-inset); }
 				}
 			}
 		}

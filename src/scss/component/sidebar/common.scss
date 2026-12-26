@@ -105,10 +105,6 @@ html.platformMac {
 	.sidebar .subPageWrapper.sidebarAnimation .sidebarPage > .head .side.left {
 		transition: padding-left $transitionSidebarTime $easeDecelerate;
 	}
-
-	&.isSingleTab .sidebar .subPageWrapper:not(.withSidebarLeft) .sidebarPage > .head {
-		padding-left: 84px;
-	}
 }
 
 html.platformLinux {
