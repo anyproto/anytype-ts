@@ -1826,10 +1826,13 @@ const BlockDataview = forwardRef<I.BlockRef, Props>((props, ref) => {
 		const blockNode = getBlockNode();
 		const wrapper = getEditorWrapper();
 		const container = U.Dom.getScrollContainer(isPopup);
+		const toolbar = blockNode ? U.Dom.select('.dataviewToolbar', blockNode) : null;
 		const hoverArea = blockNode ? U.Dom.select('.hoverArea', blockNode) : null;
+		// The pinned toolbar includes any visible filter/sort chips.
+		const controls = toolbar?.offsetHeight ? toolbar : hoverArea;
 
-		if (hoverArea && container) {
-			const rect = hoverArea.getBoundingClientRect();
+		if (controls && container) {
+			const rect = controls.getBoundingClientRect();
 			const top = rect.bottom;
 			const containerBottom = container.getBoundingClientRect().bottom;
 			const height = containerBottom - top;
@@ -1926,29 +1929,31 @@ const BlockDataview = forwardRef<I.BlockRef, Props>((props, ref) => {
 			onKeyUp={onKeyUpHandler}
 			onFocus={onFocus}
 		>
-			<div className="hoverArea">
-				<Controls
-					ref={controlsRef}
-					{...props}
-					{...dataviewProps}
-					onFilterChange={onFilterChange}
-				/>
-				<Selection
-					ref={selectRef}
-					{...props}
-					{...dataviewProps}
-					multiSelectAction={multiSelectAction}
-				/>
-			</div>
+			<div className="dataviewToolbar" onScrollCapture={!isInline && !isPopup ? () => S.Menu.resizeAll() : undefined}>
+				<div className="hoverArea">
+					<Controls
+						ref={controlsRef}
+						{...props}
+						{...dataviewProps}
+						onFilterChange={onFilterChange}
+					/>
+					<Selection
+						ref={selectRef}
+						{...props}
+						{...dataviewProps}
+						multiSelectAction={multiSelectAction}
+					/>
+				</div>
 
-			{showFilters ? (
-				<Filters
-					ref={filtersRef}
-					{...props}
-					{...dataviewProps}
-					onClear={closeFilters}
-				/>
-			) : ''}
+				{showFilters ? (
+					<Filters
+						ref={filtersRef}
+						{...props}
+						{...dataviewProps}
+						onClear={closeFilters}
+					/>
+				) : ''}
+			</div>
 
 			<div className="dragOverlay">
 				<div className="inner">
