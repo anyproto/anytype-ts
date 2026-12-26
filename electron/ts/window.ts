@@ -11,6 +11,7 @@ import UpdateManager from './update';
 import MenuManager from './menu';
 import Util from './util';
 import { getExternalUrl } from './lib/trustedUrl';
+import { getMacWindowButtonPosition } from './lib/macWindowChrome';
 import { getSafeStorage } from './safeStorage';
 import { AppWindow, TabView, TabData, CreateMainOptions, CreateTabOptions, SavedTabState, SavedWindowsState, Bounds } from './types';
 import type { LinkApprovalSpace } from '../../src/ts/interface/linkApproval';
@@ -125,7 +126,7 @@ class WindowManager {
 			param.frame = false;
 			param.titleBarStyle = 'hidden';
 			param.icon = path.join(Util.imagePath(), 'icon.icns');
-			param.trafficLightPosition = { x: 12, y: 19 };
+			param.trafficLightPosition = getMacWindowButtonPosition(1);
 		} else
 		if (is.windows) {
 			param.frame = false;
@@ -186,7 +187,11 @@ class WindowManager {
 			win.show();
 		});
 		win.on('enter-full-screen', () => MenuManager.initMenu());
-		win.on('leave-full-screen', () => MenuManager.initMenu());
+		win.on('leave-full-screen', () => {
+			MenuManager.initMenu();
+			this.updateMacWindowButtons(win);
+		});
+		win.webContents.on('did-finish-load', () => this.updateMacWindowButtons(win));
 		const updateViewBounds = () => {
 			const bounds = this.getBounds(win);
 			if (!bounds) {
@@ -666,6 +671,7 @@ class WindowManager {
 
 		win.webContents.send('set-active-tab', id);
 		Util.sendToAllTabs(win, 'set-active-tab', id);
+		this.updateMacWindowButtons(win);
 	};
 
 	updateTab (win: AppWindow, id: string, data: Partial<TabData>): void {
@@ -1033,6 +1039,24 @@ class WindowManager {
 		return height;
 	};
 
+	updateMacWindowButtons (win: AppWindow): void {
+		if (!is.macos || !win || win.isDestroyed() || win.isQuickSearch || win.isApproval || win.isFullScreen()) {
+			return;
+		};
+
+		const tabBarHeight = this.getTabBarHeight(win);
+		const contents = tabBarHeight ? win.webContents : Util.getActiveView(win)?.webContents;
+		if (!contents || contents.isDestroyed()) {
+			return;
+		};
+
+		const position = getMacWindowButtonPosition(contents.getZoomFactor(), tabBarHeight || undefined);
+		const current = win.getWindowButtonPosition();
+		if (!current || (position.x != current.x) || (position.y != current.y)) {
+			win.setWindowButtonPosition(position);
+		};
+	};
+
 	updateTabBarVisibility (win: AppWindow): void {
 		if (!win || win.isDestroyed()) {
 			return;
@@ -1066,6 +1090,7 @@ class WindowManager {
 				height: bounds.height - tabBarHeight,
 			});
 		};
+		this.updateMacWindowButtons(win);
 	};
 
 	sendToAll (...args: [string, ...any[]]): void {

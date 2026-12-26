@@ -298,6 +298,10 @@ class Api {
 			view.webContents.setZoomLevel(zoom);
 			Util.sendToActiveTab(win, 'zoom');
 		};
+		if (is.macos) {
+			// Chromium shares page zoom between webContents of the same origin.
+			WindowManager.list.forEach(w => WindowManager.updateMacWindowButtons(w));
+		};
 		this.setConfig(win, { zoom });
 	};
 

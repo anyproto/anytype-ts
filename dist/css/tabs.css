@@ -45,7 +45,7 @@ body::after {
 }
 body.showDimmer::after { background: rgba(0, 0, 0, 0.25); }
 
-body.platform-darwin:not(.isFullScreen) { padding-left: 84px; }
+body.platform-darwin:not(.isFullScreen) { padding-left: max(84px, calc(84px / var(--macos-page-zoom, 1))); }
 body.platform-win32.showMenuBar {
 	#menuBar { display: flex; }
 }

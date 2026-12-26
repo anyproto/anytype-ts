@@ -1,4 +1,4 @@
-const { ipcRenderer, contextBridge, webUtils } = require('electron');
+const { ipcRenderer, contextBridge, webUtils, webFrame } = require('electron');
 const { app, getCurrentWindow, getGlobal, dialog } = require('@electron/remote');
 const fs = require('fs');
 const os = require('os');
@@ -6,6 +6,20 @@ const path = require('path');
 const mime = require('mime-types');
 const { execFile, execFileSync } = require('child_process');
 const Probe = require('./storageProbe.cjs');
+
+// Native window controls do not participate in page zoom. Use the actual zoom
+// factor (not devicePixelRatio, which also changes between displays) to keep
+// the CSS titlebar reserve in native points. Zoom resizes the CSS viewport.
+if (process.platform == 'darwin') {
+	const updateWindowControlsZoom = () => {
+		const factor = webFrame.getZoomFactor();
+		if (document.documentElement && Number.isFinite(factor) && (factor > 0)) {
+			document.documentElement.style.setProperty('--macos-page-zoom', String(factor));
+		};
+	};
+	window.addEventListener('DOMContentLoaded', updateWindowControlsZoom, { once: true });
+	window.addEventListener('resize', updateWindowControlsZoom);
+};
 const tmpPath = () => app.getPath('temp');
 const commonPath = () => {
 	const dir = path.join(app.getPath('userData'), 'common');
