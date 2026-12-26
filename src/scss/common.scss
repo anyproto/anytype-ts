@@ -205,7 +205,7 @@ html {
 
 			#header:not(.withSidebarTotalLeft) > .side.left { padding-left: var(--macos-window-controls-inset); }
 			.pageFlex:not(.withSidebarTotalLeft) .pageMainVoid .wrapper > .side.left { left: var(--macos-window-controls-inset); }
-			#sidebar {
+			#sidebarLeft {
 				#subPageWrapper:not(.withSidebarLeft) {
 					.sidebarPage > .head { padding-left: var(--macos-window-controls-inset); }
 				}
