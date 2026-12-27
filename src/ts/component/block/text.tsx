@@ -8,6 +8,7 @@ import Storage from 'Lib/storage';
 import { focus } from 'Lib/focus';
 import { presence } from 'Lib/presence';
 import { virtualBlock } from 'Lib/virtualBlock';
+import { convertMarkdownBlock } from 'Lib/markdownBlock';
 
 // Prism language plugins expect `Prism` on the global scope
 (window as any).Prism = Prism;
@@ -885,21 +886,6 @@ const BlockText = forwardRef<I.BlockRef, Props>((props, ref) => {
 		};
 		Markdown[langKey] = I.TextStyle.Code;
 
-		const Length: any = {};
-
-		Length[I.TextStyle.Bulleted] = 1;
-		Length[I.TextStyle.Checkbox] = 2;
-		Length[I.TextStyle.Numbered] = 2;
-		Length[I.TextStyle.ToggleHeader1] = 2;
-		Length[I.TextStyle.ToggleHeader2] = 3;
-		Length[I.TextStyle.ToggleHeader3] = 4;
-		Length[I.TextStyle.Header1] = 1;
-		Length[I.TextStyle.Header2] = 2;
-		Length[I.TextStyle.Header3] = 3;
-		Length[I.TextStyle.Toggle] = 1;
-		Length[I.TextStyle.Quote] = 1;
-		Length[I.TextStyle.Code] = 3;
-
 		let value = getTextValue();
 		let cmdParsed = false;
 		let isAllowedMenu = !preventMenu.current && !keyboard.isSpecial(e) && !block.isTextCode() && !block.isTextTitle() && !block.isTextDescription();
@@ -1033,41 +1019,14 @@ const BlockText = forwardRef<I.BlockRef, Props>((props, ref) => {
 					continue;
 				};
 
-				// If current block is a toggle, heading markdown should create toggle headings
-				if (block.isTextToggle()) {
-					const toggleMap = {
-						[I.TextStyle.Header1]: I.TextStyle.ToggleHeader1,
-						[I.TextStyle.Header2]: I.TextStyle.ToggleHeader2,
-						[I.TextStyle.Header3]: I.TextStyle.ToggleHeader3,
-					};
-
-					if (toggleMap[newStyle]) {
-						newStyle = toggleMap[newStyle];
-					};
-				};
-
-				if (block.isTextHeader() && (newStyle == I.TextStyle.Toggle)) {
-					const toggleMap = {
-						[I.TextStyle.Header1]: I.TextStyle.ToggleHeader1,
-						[I.TextStyle.Header2]: I.TextStyle.ToggleHeader2,
-						[I.TextStyle.Header3]: I.TextStyle.ToggleHeader3,
-					};
-
-					if (toggleMap[block.content.style]) {
-						newStyle = toggleMap[block.content.style];
-					};
-				};
-
-				// If emoji or code markup is first do not count one space character in mark adjustment
-				const isFirstEmoji = Mark.getInRange(marksRef.current, I.MarkType.Emoji, { from: Length[newStyle], to: Length[newStyle] + 1 });
-				const isFirstCode = Mark.getInRange(marksRef.current, I.MarkType.Code, { from: 0, to: 0 });
-				if (isFirstEmoji || isFirstCode) {
+				const converted = convertMarkdownBlock(value, marksRef.current, match, newStyle, content.style);
+				if (!converted) {
 					continue;
 				};
 
-				value = value.replace(reg, (s: string, p: string) => s.replace(p, ''));
-
-				marksRef.current = (newStyle == I.TextStyle.Code) ? [] : Mark.adjust(marksRef.current, 0, -(Length[newStyle] + 1));
+				newStyle = converted.style;
+				value = converted.text;
+				marksRef.current = converted.marks;
 				setValue(value);
 
 				U.Data.blockSetText(rootId, id, value, marksRef.current, true, () => {
