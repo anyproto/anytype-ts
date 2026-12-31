@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { J, translate } from 'Lib';
 import * as I from 'Interface';
 import UtilDate from './date';
 
@@ -72,6 +73,26 @@ describe('UtilDate', () => {
 			const md = UtilDate.getMonthDays(2024);
 
 			expect(md[4]).toBe(30);
+		});
+	});
+
+	describe('Saturday week start', () => {
+		it('aligns the calendar grid with Saturday-first weekday headers', () => {
+			vi.stubGlobal('S', { Common: { firstDay: 6 } });
+			vi.stubGlobal('J', J);
+			vi.stubGlobal('translate', translate);
+
+			try {
+				const headers = UtilDate.getWeekDays().map(day => day.id);
+				const days = UtilDate.getCalendarMonth(UtilDate.timestamp(2026, 1, 1));
+
+				expect(headers).toEqual([6, 7, 1, 2, 3, 4, 5]);
+				expect(days.slice(0, 7).map(day => day.wd)).toEqual(headers);
+				expect(days[0]).toMatchObject({ y: 2025, m: 12, d: 27 });
+				expect(days[days.length - 1]).toMatchObject({ y: 2026, m: 2, d: 6, wd: 5 });
+			} finally {
+				vi.unstubAllGlobals();
+			};
 		});
 	});
 

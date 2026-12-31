@@ -11,6 +11,7 @@ const PageMainSettingsLanguage = forwardRef<{}, I.PageSettingsComponent>((props,
 	const firstDayOptions = [
 		{ id: 1, name: translate('day1') },
 		{ id: 7, name: translate('day7') },
+		{ id: 6, name: translate('day6') },
 	];
 
 	const getSpellingLanguages = () => {
